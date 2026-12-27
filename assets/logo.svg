@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Verstack</title>
+  <!-- The tile -->
+  <path fill="#0e0d0c" d="M924 512C924 712 929 813 871 871C813 929 712 924 512 924C312 924 211 929 153 871C95 813 100 712 100 512C100 312 95 211 153 153C211 95 312 100 512 100C712 100 813 95 871 153C929 211 924 312 924 512Z"/>
+  <!-- The brackets < and > make the top plate of a stack -->
+  <path fill="#f6f1ea" d="M485 245L242 419L485 593V489L387 419L485 349ZM539 245L782 419L539 593V489L637 419L539 349Z"/>
+  <!-- The plate below is the letter V -->
+  <path fill="#ff7a1a" d="M242 471L512 664L782 471V605L512 798L242 605Z"/>
+</svg>

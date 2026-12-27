@@ -6,7 +6,10 @@
 
 Next: the contracts of `text`, `project` and `syntax`, then the code of `text` and `project`.
 
-Not finished: the program has no logger, so an error at the start of the window prints nothing. Step 6 adds it.
+Not finished, for step 6:
+
+- The program has no logger, so an error at the start of the window prints nothing.
+- The icon `assets/icon.icns` shows in the Dock only when Verstack is a macOS application bundle. No command builds one yet.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 
