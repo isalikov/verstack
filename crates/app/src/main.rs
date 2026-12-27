@@ -245,6 +245,8 @@ struct MainWindow {
     file: Option<Entity<OpenFile>>,
     /// The files that the last ⌘S did not save.
     message: Option<SharedString>,
+    /// Question Q1 is open. GPUI shows one question at a time.
+    asking: bool,
     _watcher: Option<verstack_project::Watcher>,
     _subscriptions: Vec<Subscription>,
     _open: Task<()>,
@@ -305,6 +307,7 @@ impl MainWindow {
             documents,
             file: None,
             message: None,
+            asking: false,
             _watcher: None,
             _subscriptions: subscriptions,
             _open: open,
@@ -324,10 +327,13 @@ impl MainWindow {
             .map(|_| cx.new(|cx| Editor::new(buffer.clone(), style.clone(), window, cx)))
             .collect();
         for editor in &editors {
-            // The window part asks question Q1 first. Until it exists, a reload is undone without a question.
-            let subscription = cx.subscribe(editor, |_, editor, ask: &AskUndoReload, cx| {
-                editor.update(cx, |editor, cx| editor.undo_reload(ask.0, cx));
-            });
+            let subscription = cx.subscribe_in(
+                editor,
+                window,
+                |this, editor, ask: &AskUndoReload, window, cx| {
+                    this.ask_undo_reload(editor.clone(), ask.0, window, cx)
+                },
+            );
             self._subscriptions.push(subscription);
         }
         self._subscriptions
@@ -335,6 +341,51 @@ impl MainWindow {
         editors[0].read(cx).focus_handle(cx).focus(window, cx);
         self.content = Content::Editors(editors);
         self.file = Some(file);
+    }
+
+    /// Question Q1 of section 6. Only "Undo Reload" undoes the reload. A second ⌘Z while the question is open does
+    /// nothing.
+    fn ask_undo_reload(
+        &mut self,
+        editor: Entity<Editor>,
+        step: verstack_text::StepId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if self.asking {
+            return;
+        }
+        let path = file.read(cx).path();
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let detail = format!(
+            "“{name}” changed on disk, and Verstack loaded the new text. Undo puts back the text from before the \
+             reload. The next save writes that text to the disk."
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Undo Reload from Disk?",
+            Some(&detail),
+            &["Undo Reload", "Cancel"],
+            cx,
+        );
+        self.asking = true;
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.asking = false;
+                if answer == Ok(0) {
+                    editor.update(cx, |editor, cx| editor.undo_reload(step, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn save_all(&mut self, cx: &mut Context<Self>) {

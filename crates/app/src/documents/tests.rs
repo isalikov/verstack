@@ -1,8 +1,16 @@
-use std::{cell::Cell, collections::HashMap, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    rc::Rc,
+};
+
+use futures::{FutureExt as _, future::LocalBoxFuture};
 
 use gpui_kit::{
-    EntityInputHandler as _, Focusable as _, Hsla, Keystroke, TestAppContext, TestDispatcher, font,
-    px,
+    EntityInputHandler as _, Focusable as _, Hsla, Keystroke, TestAppContext, TestDispatcher,
+    VisualTestContext, font, px,
 };
 use verstack_editor::{AskUndoReload, Editor, EditorStyle, actions};
 use verstack_text::StepId;
@@ -24,10 +32,17 @@ enum Step {
     Remove,
     FileMode(u32),
     FolderMode(u32),
+    /// The folder of the file becomes a file, and the file is gone.
+    FolderToFile,
+    /// From now on, while a save or a close waits, another program writes the file after each job of the queue and
+    /// the watcher reports it. At most 100 times: then the flags say "save waited".
+    Busy,
     /// The watcher reports the file.
     Report,
     CheckAll,
+    /// ⌘S. If the save leaves unsaved changes, the flags give the reasons.
     Save,
+    /// The last view closes. If the file stays open, the flags give the reason.
     Close,
     /// Another view opens the path. The state at the end is the state of the file that the last open gave.
     Open,
@@ -69,9 +84,11 @@ const SEEDS: u64 = 4;
 /// and the state.
 fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, String) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.txt");
+    let folder = dir.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("a.txt");
     fs::write(&path, content).unwrap();
-    let real = dir.path().canonicalize().unwrap().join("a.txt");
+    let real = folder.canonicalize().unwrap().join("a.txt");
 
     let mut app = TestAppContext::build(TestDispatcher::new(seed), None);
     let documents = app.new(|_| Documents::default());
@@ -91,6 +108,32 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
         })
     });
     cx.run_until_parked();
+
+    // The writer of `Busy`, and what the last save or close gave.
+    let (busy, writes) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let waiting = Rc::new(Cell::new(false));
+    let unsaved = Rc::new(RefCell::new(Vec::<Reason>::new()));
+    let _writer = cx.update(|_, cx| {
+        let (busy, writes, waiting) = (busy.clone(), writes.clone(), waiting.clone());
+        let (documents, path, real) = (documents.clone(), path.clone(), real.clone());
+        cx.observe(&file, move |_, cx| {
+            if busy.get() && waiting.get() && writes.get() < 100 {
+                writes.set(writes.get() + 1);
+                fs::write(&path, b"two\n").unwrap();
+                documents.update(cx, |documents, cx| {
+                    documents.changed(project::Change::Paths(vec![real.clone()]), cx)
+                });
+            }
+        })
+    });
+    let wait = |reasons: LocalBoxFuture<'static, Vec<Reason>>, cx: &mut VisualTestContext| {
+        waiting.set(true);
+        let (waiting, unsaved) = (waiting.clone(), unsaved.clone());
+        cx.foreground_executor().spawn(async move {
+            *unsaved.borrow_mut() = reasons.await;
+            waiting.set(false);
+        })
+    };
 
     let mut tasks = Vec::new();
     let mut opened = None;
@@ -116,24 +159,34 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
             Remove => fs::remove_file(&path).unwrap(),
             FileMode(mode) => fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap(),
             FolderMode(mode) => {
-                fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap()
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap()
             }
+            FolderToFile => {
+                fs::remove_file(&path).ok();
+                fs::remove_dir(&folder).unwrap();
+                fs::write(&folder, b"").unwrap();
+            }
+            Busy => busy.set(true),
             Report => documents.update(cx, |documents, cx| {
                 documents.changed(project::Change::Paths(vec![real.clone()]), cx)
             }),
             CheckAll => documents.update(cx, |documents, cx| documents.check_all(cx)),
-            Save => tasks.push(
-                documents
-                    .update(cx, |documents, cx| documents.save_all(cx))
-                    .map(drop)
-                    .boxed_local(),
-            ),
-            Close => tasks.push(
-                documents
-                    .update(cx, |documents, cx| documents.close(&file, cx))
-                    .map(drop)
-                    .boxed_local(),
-            ),
+            Save => {
+                let save = documents.update(cx, |documents, cx| documents.save_all(cx));
+                let reasons = async move {
+                    let unsaved = save.await;
+                    unsaved.into_iter().map(|unsaved| unsaved.reason).collect()
+                };
+                tasks.push(wait(reasons.boxed_local(), cx));
+            }
+            Close => {
+                let close = documents.update(cx, |documents, cx| documents.close(&file, cx));
+                let reasons = async move {
+                    let unsaved = close.await.err();
+                    unsaved.map(|unsaved| unsaved.reason).into_iter().collect()
+                };
+                tasks.push(wait(reasons.boxed_local(), cx));
+            }
             Open => {
                 opened =
                     Some(documents.update(cx, |documents, cx| documents.open(path.clone(), cx)))
@@ -153,7 +206,7 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
         }
     }
     cx.run_until_parked();
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     let file = opened.map_or(file, |open| open.now_or_never().unwrap().unwrap());
 
     let (text, mut flags) = cx.update(|_, cx| {
@@ -181,6 +234,9 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
         if file.read(cx).buffer.read(cx).marked().is_some() {
             flags.push("composing");
         }
+        if writes.get() == 100 {
+            flags.push("save waited");
+        }
         (
             snapshot.text(0..snapshot.len()).into_owned(),
             flags.join(", "),
@@ -188,6 +244,11 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
     });
     if asked.get() > 0 {
         flags = format!("{flags}; asked {}", asked.get());
+    }
+    let unsaved = unsaved.borrow();
+    if !unsaved.is_empty() {
+        let reasons: Vec<_> = unsaved.iter().map(|reason| format!("{reason:?}")).collect();
+        flags = format!("{flags}; not saved: {}", reasons.join(", "));
     }
     (text, fs::read(&path).ok(), flags)
 }
@@ -211,7 +272,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Save, Type("b"), Settle],
             "abone\n",
             Some(b"aone\n"),
-            "modified",
+            "modified; not saved: ChangedDuringSave",
         ),
         (
             "an own save is seen as a conflict: the report comes during the save",
@@ -219,7 +280,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Save, Type("b"), Report, Settle],
             "abone\n",
             Some(b"aone\n"),
-            "modified",
+            "modified; not saved: ChangedDuringSave",
         ),
         (
             "an own save is seen as a conflict: the report comes after it",
@@ -235,7 +296,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Write(b"outside\n"), Save, Settle],
             "aone\n",
             Some(b"outside\n"),
-            "modified, conflict",
+            "modified, conflict; not saved: Conflict",
         ),
         (
             "a save writes over a change from outside that comes during the save",
@@ -243,7 +304,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Save, Write(b"outside\n"), Report, Settle],
             "aone\n",
             Some(b"outside\n"),
-            "modified, conflict",
+            "modified, conflict; not saved: Conflict",
         ),
         (
             "a change only on disk does not reload",
@@ -314,7 +375,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Remove, Report, Settle, Save, Settle],
             "aone\n",
             None,
-            "modified, deleted",
+            "modified, deleted; not saved: Deleted",
         ),
         (
             "a save creates again a file deleted after the last check",
@@ -322,7 +383,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Remove, Save, Settle],
             "aone\n",
             None,
-            "modified, deleted",
+            "modified, deleted; not saved: Deleted",
         ),
         (
             "Save Again does not create the file",
@@ -338,7 +399,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Write(b"\xff\n"), Report, Settle, Save, Settle],
             "aone\n",
             Some(b"\xff\n"),
-            "modified, cannot read",
+            "modified, cannot read; not saved: Unreadable(\"the file is not UTF-8 text\")",
         ),
         (
             "Save My Version writes over content that Verstack cannot show",
@@ -385,7 +446,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), FileMode(0o444), CheckAll, Settle, Close, Settle],
             "aone\n",
             Some(b"one\n"),
-            "modified, read-only",
+            "modified, read-only; not saved: ReadOnly",
         ),
         (
             "a close loses the text of a file that cannot be saved",
@@ -393,7 +454,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), FolderMode(0o555), Close, Settle],
             "aone\n",
             Some(b"one\n"),
-            "modified, cannot save",
+            "modified, cannot save; not saved: CannotSave(\"Permission denied\")",
         ),
         (
             "a save does not try again after a failed write",
@@ -417,7 +478,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), FolderMode(0o555), Save, Settle, Undo, Settle],
             "one\n",
             Some(b"one\n"),
-            "",
+            "; not saved: CannotSave(\"Permission denied\")",
         ),
         (
             "a close does not save",
@@ -449,7 +510,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             ],
             "aone\n",
             Some(b"one\n"),
-            "modified, cannot save",
+            "modified, cannot save; not saved: CannotSave(\"Permission denied\")",
         ),
         (
             "Load Disk Version keeps the text of the person, or its undo loses it",
@@ -572,6 +633,77 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "two\n",
             Some(b"two\n"),
             "",
+        ),
+        (
+            "a second Save My Version writes over a newer change",
+            b"one\n",
+            &[
+                Type("a"),
+                Write(b"two\n"),
+                Report,
+                Settle,
+                SaveMyVersion,
+                Settle,
+                Write(b"three\n"),
+                SaveMyVersion,
+                Settle,
+            ],
+            "aone\n",
+            Some(b"three\n"),
+            "",
+        ),
+        (
+            "Load Disk Version forgets unsaved text that has no undo history",
+            b"one\n",
+            &[
+                Type("a"),
+                Save,
+                Settle,
+                Write(b"two\n"),
+                Report,
+                Settle,
+                Undo,
+                Settle,
+                // The first ⌘Z only puts the caret back to the typing.
+                Undo,
+                Undo,
+                Settle,
+                Write(b"three\n"),
+                Report,
+                Settle,
+                LoadDiskVersion,
+                Settle,
+                Undo,
+                Settle,
+            ],
+            "one\n",
+            Some(b"three\n"),
+            "modified; asked 2",
+        ),
+        (
+            "a save waits while another program writes the file all the time",
+            b"one\n",
+            // The second report comes during the first check, as all later ones do.
+            &[Type("a"), Busy, Report, Report, Save, Settle],
+            "aone\n",
+            Some(b"two\n"),
+            "modified, conflict; not saved: Conflict",
+        ),
+        (
+            "a file whose folder became a file cannot be read",
+            b"one\n",
+            &[FolderToFile, Report, Settle],
+            "one\n",
+            None,
+            "deleted",
+        ),
+        (
+            "a deleted file whose folder became a file cannot be read",
+            b"one\n",
+            &[Remove, Report, Settle, FolderToFile, Report, Settle],
+            "one\n",
+            None,
+            "deleted",
         ),
         (
             "a save leaves the composition open",

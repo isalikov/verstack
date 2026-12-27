@@ -2,7 +2,8 @@
 //!
 //! Each file has one queue of disk work, and one job of it runs at a time. Thus a report of the watcher waits for a
 //! running save and then compares the file with the state that the save returned (rule 5). A job takes its
-//! snapshot and the known disk state when it starts.
+//! snapshot and the known disk state when it starts. An answer of the person goes first, then a save, then a check:
+//! a save compares the disk state itself, and a file that changes all the time does not hold it (rule 12).
 
 use std::{
     fmt, io, mem,
@@ -10,7 +11,7 @@ use std::{
     slice,
 };
 
-use futures::{FutureExt as _, future::Shared};
+use futures::channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use verstack_editor::Buffer;
 use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
@@ -38,8 +39,10 @@ pub struct OpenFile {
     read_only: bool,
     save_error: Option<SharedString>,
     wanted: Wanted,
-    /// The queue while a job runs. Callers wait for it.
-    work: Option<Shared<Task<()>>>,
+    /// The queue while a job runs.
+    work: Option<Task<()>>,
+    /// The callers of the save that runs now. They learn the result when the job ends.
+    saving: Vec<oneshot::Sender<()>>,
     modified: bool,
     /// A close started, and no open gave the file since. Only then a close or a discard removes the file.
     closing: bool,
@@ -94,7 +97,8 @@ struct Wanted {
     check: bool,
     /// With the check, also ask whether the person may write the file.
     permission: bool,
-    save: bool,
+    /// The callers that wait for a save.
+    save: Vec<oneshot::Sender<()>>,
     answer: Option<Answer>,
 }
 
@@ -133,7 +137,7 @@ enum Done {
         snapshot: Snapshot,
     },
     Saved {
-        result: Result<DiskState, WriteError>,
+        result: io::Result<DiskState>,
         snapshot: Snapshot,
     },
 }
@@ -169,14 +173,15 @@ impl Documents {
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<OpenFile>, OpenError>> {
         cx.spawn(async move |this, cx| {
-            let (path, real, file, may_write) = cx
+            let (path, real, file, document, may_write) = cx
                 .background_spawn(async move {
                     let real = path.canonicalize().map_err(ReadError::Io)?;
                     let file = project::read(&real)?;
+                    let document = Document::new(&file.text);
                     // A file that was read opens also when the test of the permission fails. Then the views
                     // refuse edits, and the next check asks again.
                     let may_write = project::may_write(&real).unwrap_or(false);
-                    Ok((path, real, file, may_write))
+                    Ok((path, real, file, document, may_write))
                 })
                 .await
                 .map_err(OpenError)?;
@@ -189,7 +194,7 @@ impl Documents {
                 }
                 let language = Language::of_path(&path);
                 let buffer = cx.new(|cx| {
-                    let mut buffer = Buffer::new(Document::new(&file.text), language, cx);
+                    let mut buffer = Buffer::new(document, language, cx);
                     buffer.set_read_only(!may_write, cx);
                     buffer
                 });
@@ -221,6 +226,7 @@ impl Documents {
                     save_error: None,
                     wanted: Wanted::default(),
                     work: None,
+                    saving: Vec::new(),
                     modified: false,
                     closing: false,
                 });
@@ -236,30 +242,32 @@ impl Documents {
         })
     }
 
-    /// Saves the files that have unsaved changes and can be saved. Waits for the work that runs, then asks each
-    /// file again and gives the ones that still have unsaved changes (rule 10).
+    /// Saves the files that have unsaved changes and can be saved. Waits for these saves only (rule 12), then asks
+    /// each file again and gives the ones that still have unsaved changes (rule 10).
     pub fn save(
         &mut self,
         files: &[Entity<OpenFile>],
         cx: &mut Context<Self>,
     ) -> Task<Vec<Unsaved>> {
-        let work: Vec<_> = files
+        let saved: Vec<_> = files
             .iter()
             .map(|file| {
                 file.update(cx, |file, cx| {
                     // A save first ends a composition where it is.
                     file.buffer
                         .update(cx, |buffer, cx| buffer.commit_composition(cx));
-                    file.wanted.save = true;
+                    let (sender, saved) = oneshot::channel();
+                    file.wanted.save.push(sender);
                     file.run(cx);
-                    file.work()
+                    saved
                 })
             })
             .collect();
         let files = files.to_vec();
         cx.spawn(async move |_, cx| {
-            for work in work {
-                work.await;
+            // The queue drops the sender when the save ends, or when it decides that no save is needed.
+            for saved in saved {
+                saved.await.ok();
             }
             cx.update(|cx| {
                 files
@@ -403,13 +411,6 @@ impl OpenFile {
         })
     }
 
-    /// The queue, to wait for it.
-    fn work(&self) -> Shared<Task<()>> {
-        self.work
-            .clone()
-            .unwrap_or_else(|| Task::ready(()).shared())
-    }
-
     /// Starts the queue if it does not run. The first job starts now, so it takes the text of now.
     fn run(&mut self, cx: &mut Context<Self>) {
         if self.work.is_some() {
@@ -419,26 +420,24 @@ impl OpenFile {
             return;
         };
         let real = self.real.clone();
-        let work = cx
-            .spawn(async move |this, cx| {
-                loop {
-                    let real = real.clone();
-                    let done = cx.background_spawn(async move { job.run(&real) }).await;
-                    let next = this.update(cx, |this, cx| {
-                        this.finish(done, cx);
-                        let next = this.next_job(cx);
-                        if next.is_none() {
-                            this.work = None;
-                        }
-                        next
-                    });
-                    match next {
-                        Ok(Some(next)) => job = next,
-                        _ => break,
+        let work = cx.spawn(async move |this, cx| {
+            loop {
+                let real = real.clone();
+                let done = cx.background_spawn(async move { job.run(&real) }).await;
+                let next = this.update(cx, |this, cx| {
+                    this.finish(done, cx);
+                    let next = this.next_job(cx);
+                    if next.is_none() {
+                        this.work = None;
                     }
+                    next
+                });
+                match next {
+                    Ok(Some(next)) => job = next,
+                    _ => break,
                 }
-            })
-            .shared();
+            }
+        });
         self.work = Some(work);
     }
 
@@ -447,7 +446,13 @@ impl OpenFile {
         let snapshot = buffer.snapshot();
         let modified = buffer.is_modified();
         let format = self.format;
-        if let Some(answer) = self.wanted.answer.take() {
+        // Rule 11: an answer fits only the state of its banner. Else the person sees the new state, and the answer is
+        // dropped.
+        let fits = |answer| match answer {
+            Answer::LoadDiskVersion | Answer::SaveMyVersion => self.disk == Disk::Conflict,
+            Answer::SaveAgain => self.disk == Disk::Deleted,
+        };
+        if let Some(answer) = self.wanted.answer.take().filter(|&answer| fits(answer)) {
             return Some(match answer {
                 Answer::LoadDiskVersion => Job::Check {
                     known: None,
@@ -463,6 +468,17 @@ impl OpenFile {
                 },
             });
         }
+        // Automatic saves and ⌘S skip a file in conflict, deleted or read-only; the person decides. Then the callers
+        // learn at once that no save runs.
+        let save = mem::take(&mut self.wanted.save);
+        if !save.is_empty() && modified && self.disk == Disk::Seen && !self.read_only {
+            self.saving = save;
+            return Some(Job::Save {
+                snapshot,
+                format,
+                expected: self.known.clone(),
+            });
+        }
         // Whether a composition is in the text or not decides between a reload and a conflict, so a check waits
         // for its end. The buffer then notifies, and the check goes on.
         if buffer.marked().is_none() && mem::take(&mut self.wanted.check) {
@@ -472,18 +488,6 @@ impl OpenFile {
                 snapshot,
                 // Rule 1: a document with unsaved changes never reloads by itself.
                 reload: !modified,
-            });
-        }
-        // Automatic saves and ⌘S skip a file in conflict, deleted or read-only; the person decides.
-        if mem::take(&mut self.wanted.save)
-            && modified
-            && self.disk == Disk::Seen
-            && !self.read_only
-        {
-            return Some(Job::Save {
-                snapshot,
-                format,
-                expected: self.known.clone(),
             });
         }
         None
@@ -548,11 +552,11 @@ impl OpenFile {
                     self.buffer
                         .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
                 }
-                // The file is not in the known state: find out what it is now.
-                Err(WriteError::Changed) => self.wanted.check = true,
-                Err(WriteError::Io(error)) => self.save_error = Some(reason(&error).into()),
+                Err(error) => self.save_error = Some(reason(&error).into()),
             },
         }
+        // The callers of a save learn the state after it.
+        self.saving.clear();
         cx.notify();
     }
 }
@@ -574,15 +578,7 @@ impl Job {
                 snapshot,
                 format,
                 expected,
-            } => Done::Saved {
-                result: project::write(
-                    real,
-                    snapshot.chunks(0..snapshot.len()),
-                    format,
-                    expected.as_ref(),
-                ),
-                snapshot,
-            },
+            } => save(real, snapshot, format, expected),
             Job::SaveOver { snapshot, format } => {
                 let expected = match project::read(real) {
                     Ok(file) => Some(file.disk),
@@ -596,17 +592,31 @@ impl Job {
                         };
                     }
                 };
-                Done::Saved {
-                    result: project::write(
-                        real,
-                        snapshot.chunks(0..snapshot.len()),
-                        format,
-                        expected.as_ref(),
-                    ),
-                    snapshot,
-                }
+                save(real, snapshot, format, expected)
             }
         }
+    }
+}
+
+/// Writes the snapshot over `expected`. If the file is not in that state, finds out what it is now: so the caller
+/// of the save learns "conflict" or "deleted" from this job, and not after a later check.
+fn save(real: &Path, snapshot: Snapshot, format: Format, expected: Option<DiskState>) -> Done {
+    let chunks = snapshot.chunks(0..snapshot.len());
+    match project::write(real, chunks, format, expected.as_ref()) {
+        Ok(disk) => Done::Saved {
+            result: Ok(disk),
+            snapshot,
+        },
+        Err(WriteError::Io(error)) => Done::Saved {
+            result: Err(error),
+            snapshot,
+        },
+        // A save runs only with unsaved changes, so it never reloads (rule 1).
+        Err(WriteError::Changed) => Done::Checked {
+            found: check(real, expected.as_ref(), &snapshot, false),
+            may_write: None,
+            snapshot,
+        },
     }
 }
 
@@ -621,11 +631,13 @@ fn check(real: &Path, known: Option<&DiskState>, snapshot: &Snapshot, reload: bo
     }
     let file = match project::read(real) {
         Ok(file) => file,
-        // A file that became a folder or a pipe counts as deleted.
+        // A file that became a folder or a pipe counts as deleted, and so does a file whose folder became a file.
         Err(ReadError::Io(error))
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::NotADirectory
             ) =>
         {
             return Found::Deleted;

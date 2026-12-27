@@ -295,7 +295,13 @@ pub fn status(path: &Path, known: &DiskState) -> io::Result<DiskStatus> {
 fn compare(path: &Path, known: &DiskState) -> io::Result<(DiskStatus, Option<fs::Metadata>)> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        // A folder above the file that became a file gives `NotADirectory`.
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
             return Ok((DiskStatus::Deleted, None));
         }
         Err(err) => return Err(err),

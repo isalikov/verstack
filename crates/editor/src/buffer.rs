@@ -85,10 +85,12 @@ impl Buffer {
     }
 
     /// Puts the text of the file on disk in place of the text of `version`: `edits` make one from the other. It is
-    /// one undo step, and the views ask before they undo it. If the document has no undo history, it is no undo
-    /// step. Gives `false` and changes nothing if the document is no longer at `version`. The new text is saved.
+    /// one undo step, and the views ask before they undo it. If the document has no undo history and no unsaved
+    /// changes, it is no undo step. Gives `false` and changes nothing if the document is no longer at `version`. The
+    /// new text is saved.
     pub fn reload(&mut self, version: Version, edits: Vec<Edit>, cx: &mut Context<Self>) -> bool {
-        let history = self.document.next_undo().is_some();
+        // After undo down to the start, unsaved text can be in a document without undo history.
+        let history = self.document.next_undo().is_some() || self.document.is_modified();
         let step = StepId::new();
         let Some(patch) = self.document.apply_at(version, edits, step, None) else {
             return false;

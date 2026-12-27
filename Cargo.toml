@@ -11,7 +11,7 @@ publish = false
 
 [workspace.dependencies]
 gpui-kit = "=1.1.0"
-# Already a dependency of GPUI; `Shared` lets several callers wait for one task.
+# Already a dependency of GPUI. We use its channels.
 futures = "0.3.34"
 notify = "9.0.1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
