@@ -66,7 +66,10 @@ We do not start these before stage 2 is done: plugins, a theme editor, database 
 
 We develop Verstack in Verstack. Until then, nothing else counts as success.
 
+## License
+
+Apache-2.0. The text is in [LICENSE](../LICENSE).
+
 ## Open questions for the owner
 
-- **License.** The proposal is Apache-2.0. The repository has no license file until the owner decides.
 - **Platforms.** The assumption is macOS first. We keep the code portable, and we build and check Linux and Windows after stage 2.

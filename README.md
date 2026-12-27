@@ -8,4 +8,6 @@ An open-source IDE for Rust, Go, TypeScript, React and Vue. It follows the habit
 - [Architecture](docs/ARCHITECTURE.md): layers and decisions
 - [Roadmap](docs/ROADMAP.md): stages and the current step
 
+The license is [Apache-2.0](LICENSE).
+
 Verstack is not affiliated with JetBrains.
