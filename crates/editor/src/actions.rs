@@ -1,0 +1,43 @@
+//! Every editor function that a person can call. The IDs (`editor::Left` and so on) are stable: keymaps refer to
+//! them. `app` binds the keys in the key context [`KEY_CONTEXT`](crate::KEY_CONTEXT).
+
+gpui_kit::actions!(
+    editor,
+    [
+        Left,
+        Right,
+        Up,
+        Down,
+        PreviousWord,
+        NextWord,
+        LineStart,
+        LineEnd,
+        TextStart,
+        TextEnd,
+        PageUp,
+        PageDown,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectPreviousWord,
+        SelectNextWord,
+        SelectLineStart,
+        SelectLineEnd,
+        SelectTextStart,
+        SelectTextEnd,
+        SelectPageUp,
+        SelectPageDown,
+        SelectAll,
+        ExtendSelection,
+        ShrinkSelection,
+        /// Removes all carets except the primary one. With one caret, removes the selection.
+        Escape,
+        /// Breaks the line at each caret.
+        Enter,
+        Backspace,
+        Delete,
+        Undo,
+        Redo,
+    ]
+);

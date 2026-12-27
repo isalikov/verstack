@@ -1,0 +1,24 @@
+use std::collections::HashMap;
+
+use gpui_kit::{Font, Hsla, Pixels};
+use verstack_syntax::Highlight;
+
+/// Colours, the font and the sizes of an editor. `app` makes it from the theme.
+#[derive(Clone, Debug)]
+pub struct EditorStyle {
+    pub background: Hsla,
+    pub text: Hsla,
+    pub selection: Hsla,
+    pub current_line: Hsla,
+    pub gutter: Hsla,
+    pub line_number: Hsla,
+    pub current_line_number: Hsla,
+    pub caret: Hsla,
+    pub scrollbar: Hsla,
+    /// A kind without a colour has the colour of `text`.
+    pub highlights: HashMap<Highlight, Hsla>,
+    /// Use a monospace font: the remembered column counts cells.
+    pub font: Font,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+}

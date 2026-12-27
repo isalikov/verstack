@@ -12,6 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit.workspace = true
+verstack-editor.workspace = true
+verstack-project.workspace = true
+verstack-syntax.workspace = true
+verstack-text.workspace = true
 
 [lints]
 workspace = true

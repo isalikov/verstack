@@ -41,6 +41,9 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - `cx.active_window()` is `None` while the application is not active. Do not use it in the handler of an action.
 - `cx.set_menus` reads the keymap. Bind the keys first, so that the menu shows them.
 - `gpui_kit::open_window` puts your view in the `Root` of the kit. It paints the background, the font and the text colour.
+- A frame of a view can come before the view gets the notification of another entity. If a view keeps positions of a text, it must compare the version and catch up at the start of each frame, action and mouse event.
+- To give our own elements the colours of the theme, use `cx.observe_global::<Theme>`. The change of the window appearance alone is not enough.
+- `ShapedLine` gives mutable access to `Arc<LineLayout>`. The fields of `LineLayout` are public, so we can move glyphs, for example to a grid of cells.
 
 ## Look at the result
 
@@ -53,6 +56,10 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 ```
 
 - The program with the driver stops when the input closes. Its pictures have no title bar. Its keys do not go through the menu of macOS.
+- Useful commands: `click x y count=2 mods=alt+shift`, `down`, `move` and `up` for a drag by words, `drag x1 y1 x2 y2`, `scroll x y dx dy pixel`, `type text`, `wait 500`, `appearance dark`. Positions are in points, and the picture has two pixels for each point.
+- With `GPUI_KIT_DRIVER` the program draws only when a command asks for it, and each frame is a full one. Thus the driver measures the cost of a frame, not how many frames a person sees.
+- A release build needs `--features gpui-kit/driver-in-release`. Without it the driver does not start, and a normal window opens.
+- To cut a picture, use `ffmpeg -vf crop=w:h:0:0`. `sips --cropOffset 0 0` cuts the middle.
 - Find the process with `pgrep -x verstack`. Stop it when you finish.
 
 ## Documentation

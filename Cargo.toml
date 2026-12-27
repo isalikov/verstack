@@ -19,7 +19,12 @@ similar = "2.7.0"
 tempfile = "3.27.0"
 tree-sitter = "0.27.3"
 tree-sitter-rust = "0.24.2"
+unicode-properties = { version = "0.1.3", default-features = false, features = ["emoji", "general-category"] }
 unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+verstack-editor = { path = "crates/editor" }
+verstack-project = { path = "crates/project" }
+verstack-syntax = { path = "crates/syntax" }
 verstack-text = { path = "crates/text" }
 
 [workspace.lints.rust]
@@ -49,3 +54,9 @@ zed-font-kit = { opt-level = 3 }
 resvg = { opt-level = 3 }
 usvg = { opt-level = 3 }
 tiny-skia = { opt-level = 3 }
+# The text of the editor: the rope, the parser and its Rust grammar, clusters and their widths.
+ropey = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+tree-sitter-rust = { opt-level = 3 }
+unicode-segmentation = { opt-level = 3 }
+unicode-width = { opt-level = 3 }

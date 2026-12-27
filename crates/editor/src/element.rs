@@ -1,0 +1,786 @@
+//! Draws an editor. All positions on the screen come from here: the line at a height, the pixels of an offset and
+//! the offset at a point.
+
+use std::{ops::Range, rc::Rc, sync::Arc};
+
+use gpui_kit::{
+    App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    LayoutId, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollEvent, ShapedGlyphs, ShapedLine, ShapedRun, Style, TextAlign, TextRun, Window, fill,
+    outline, point, px, relative, size,
+};
+use unicode_segmentation::UnicodeSegmentation;
+use verstack_syntax::Highlight;
+use verstack_text::Snapshot;
+
+use crate::{
+    columns::{Columns, LONG_LINE, cluster_width, is_control},
+    editor::Editor,
+    style::EditorStyle,
+};
+
+/// The width of the caret bar.
+const CARET_WIDTH: f32 = 2.;
+const SCROLLBAR_WIDTH: f32 = 10.;
+const MIN_THUMB: f32 = 24.;
+/// Columns that the caret keeps to the left and right edges, and lines to the top and bottom edges.
+const MARGIN_COLUMNS: f32 = 3.;
+const MARGIN_LINES: f64 = 1.;
+
+/// One line as the frame shows it.
+pub(crate) struct LineShape {
+    pub line: usize,
+    /// The part of the line that `shaped` shows: the whole line, or for a long line the visible part with one width
+    /// of the view at each side.
+    pub range: Range<usize>,
+    /// For a long line, the column of `range.start`. Positions on a long line are cells of a grid, so that their cost
+    /// does not depend on the length of the line.
+    pub grid: Option<u32>,
+    pub shaped: ShapedLine,
+    /// Characters that the shaped text shows as other text, in order.
+    subs: Vec<Sub>,
+}
+
+/// A tab shown as spaces, or a control character shown as its picture. Each such character has one byte.
+#[derive(Clone, Copy, Debug)]
+struct Sub {
+    /// The offset of the character from `range.start`.
+    offset: usize,
+    /// Where its text starts in the shaped text, and the length of this text.
+    display: usize,
+    len: usize,
+    /// How many bytes the shaped text has more than the line, up to the end of this character.
+    shift: usize,
+    /// A control character, not a tab.
+    control: bool,
+}
+
+impl LineShape {
+    pub fn new(
+        snapshot: &Snapshot,
+        columns: &Columns,
+        line: usize,
+        visible: Range<u32>,
+        highlights: &[(Range<usize>, Highlight)],
+        style: &EditorStyle,
+        window: &Window,
+    ) -> Self {
+        let whole = snapshot.line_range(line);
+        let (range, grid) = if whole.len() > LONG_LINE {
+            let (range, column) = columns.part(snapshot, line, visible);
+            (range, Some(column))
+        } else {
+            (whole, None)
+        };
+        let text = snapshot.text(range.clone());
+        let (display, subs) = display_text(&text, grid.unwrap_or(0));
+        let mut shape = Self {
+            line,
+            range,
+            grid,
+            shaped: ShapedLine::default(),
+            subs,
+        };
+        let runs = shape.runs(highlights, style);
+        shape.shaped =
+            window
+                .text_system()
+                .shape_line(display.into(), style.font_size, &runs, None);
+        shape
+    }
+
+    /// On a long line, puts each cluster at its cell. The shaper gives some clusters, such as emoji, a width that is
+    /// not a whole number of cells, and without this the error grows along the line.
+    fn snap_to_grid(&mut self, cell: Pixels) {
+        let Some(start) = self.grid else {
+            return;
+        };
+        let mut column = start;
+        let clusters: Vec<(usize, Pixels)> = self
+            .shaped
+            .text
+            .grapheme_indices(true)
+            .map(|(offset, cluster)| {
+                let x = cell * (column - start) as f32;
+                column += cluster_width(cluster, column);
+                (offset, x)
+            })
+            .collect();
+        // Glyphs of one cluster keep their places relative to its first glyph.
+        let mut shifts = vec![None; clusters.len()];
+        let runs = self
+            .shaped
+            .runs
+            .iter()
+            .map(|run| {
+                let mut glyphs = run.glyphs.clone().into_vec();
+                for glyph in &mut glyphs {
+                    let i = clusters
+                        .partition_point(|&(offset, _)| offset <= glyph.index)
+                        .saturating_sub(1);
+                    glyph.position.x += *shifts[i].get_or_insert(clusters[i].1 - glyph.position.x);
+                }
+                ShapedRun {
+                    font_id: run.font_id,
+                    glyphs: ShapedGlyphs::from_vec(glyphs),
+                }
+            })
+            .collect();
+        let layout = LineLayout {
+            font_size: self.shaped.font_size,
+            width: cell * (column - start) as f32,
+            ascent: self.shaped.ascent,
+            descent: self.shaped.descent,
+            runs,
+            len: self.shaped.len,
+        };
+        *self.shaped = Arc::new(layout);
+    }
+
+    /// The x of `offset` from the start of the line.
+    pub fn x(&self, offset: usize, snapshot: &Snapshot, columns: &Columns, cell: Pixels) -> Pixels {
+        match self.grid {
+            Some(_) => cell * columns.column(snapshot, offset) as f32,
+            None => self.shaped.x_for_index(self.display(offset)),
+        }
+    }
+
+    /// The cluster boundary nearest to `x`, from the start of the line.
+    pub fn offset(&self, x: Pixels, snapshot: &Snapshot, columns: &Columns, cell: Pixels) -> usize {
+        if self.grid.is_some() {
+            let column = (x / cell).round().max(0.) as u32;
+            return columns.offset(snapshot, self.line, column);
+        }
+        let display = self.shaped.closest_index_for_x(x);
+        let i = self.subs.partition_point(|sub| sub.display <= display);
+        let relative = match i.checked_sub(1).map(|i| self.subs[i]) {
+            Some(sub) if display >= sub.display + sub.len => display - sub.shift,
+            Some(sub) if display == sub.display => sub.offset,
+            Some(sub) => {
+                let left = self.shaped.x_for_index(sub.display);
+                let right = self.shaped.x_for_index(sub.display + sub.len);
+                sub.offset + usize::from(x - left > right - x)
+            }
+            None => display,
+        };
+        let offset = (self.range.start + relative).min(self.range.end);
+        if offset == self.range.end {
+            return offset;
+        }
+        let start = snapshot.previous_caret(snapshot.next_caret(offset));
+        if start == offset {
+            return offset;
+        }
+        let end = snapshot.next_caret(start);
+        let (left, right) = (
+            self.x(start, snapshot, columns, cell),
+            self.x(end, snapshot, columns, cell),
+        );
+        if x - left <= right - x { start } else { end }
+    }
+
+    /// The offset in the shaped text.
+    fn display(&self, offset: usize) -> usize {
+        let relative = offset.clamp(self.range.start, self.range.end) - self.range.start;
+        let i = self.subs.partition_point(|sub| sub.offset < relative);
+        relative + i.checked_sub(1).map_or(0, |i| self.subs[i].shift)
+    }
+
+    /// Runs of colour for the shaped text: one for each highlight, the text colour between them.
+    fn runs(&self, highlights: &[(Range<usize>, Highlight)], style: &EditorStyle) -> Vec<TextRun> {
+        let mut runs = Vec::new();
+        let mut position = self.range.start;
+        let mut push = |from: usize, to: usize, color: Hsla| {
+            let len = self.display(to) - self.display(from);
+            if len > 0 {
+                runs.push(TextRun {
+                    len,
+                    font: style.font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+            }
+        };
+        for (range, kind) in highlights {
+            let start = range.start.clamp(position, self.range.end);
+            let end = range.end.clamp(start, self.range.end);
+            push(position, start, style.text);
+            push(
+                start,
+                end,
+                style.highlights.get(kind).copied().unwrap_or(style.text),
+            );
+            position = end;
+        }
+        push(position, self.range.end, style.text);
+        runs
+    }
+
+    /// Boxes around control characters, from the start of the shaped text.
+    fn control_boxes(&self) -> impl Iterator<Item = Range<Pixels>> + '_ {
+        self.subs.iter().filter(|sub| sub.control).map(|sub| {
+            self.shaped.x_for_index(sub.display)..self.shaped.x_for_index(sub.display + sub.len)
+        })
+    }
+}
+
+/// The text to shape: tabs become spaces to the next tab stop and control characters their pictures. `column` is
+/// the column where `text` starts.
+fn display_text(text: &str, mut column: u32) -> (String, Vec<Sub>) {
+    if !text.bytes().any(|byte| byte == b'\t' || is_control(byte)) {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut display = String::with_capacity(text.len() + 16);
+    let mut subs = Vec::new();
+    let mut shift = 0;
+    for (offset, cluster) in text.grapheme_indices(true) {
+        let width = cluster_width(cluster, column);
+        column += width;
+        let byte = cluster.as_bytes()[0];
+        let start = display.len();
+        if byte == b'\t' {
+            display.extend((0..width).map(|_| ' '));
+        } else if is_control(byte) {
+            let code = if byte == 0x7f { 0x21 } else { u32::from(byte) };
+            display.push(char::from_u32(0x2400 + code).expect("a control picture"));
+        } else {
+            display.push_str(cluster);
+            continue;
+        }
+        let len = display.len() - start;
+        shift += len - 1;
+        subs.push(Sub {
+            offset,
+            display: start,
+            len,
+            shift,
+            control: byte != b'\t',
+        });
+    }
+    (display, subs)
+}
+
+/// The geometry of the last frame. Mouse and input methods use it between frames.
+pub(crate) struct Frame {
+    /// The text that the frame shows.
+    pub snapshot: Snapshot,
+    pub bounds: Bounds<Pixels>,
+    /// The bounds without the gutter.
+    pub text_bounds: Bounds<Pixels>,
+    pub line_height: Pixels,
+    pub cell: Pixels,
+    pub first_line: usize,
+    /// The part of the first line above the top edge.
+    pub top_offset: Pixels,
+    pub left: Pixels,
+    /// The columns that are shaped on long lines.
+    pub visible: Range<u32>,
+    pub lines: Vec<LineShape>,
+    /// The vertical scrollbar, if the text is higher than the view.
+    pub scrollbar: Option<Scrollbar>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Scrollbar {
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
+    /// The pixels of lines that the view can scroll.
+    pub max: f64,
+}
+
+impl Frame {
+    /// The window y of the top of `line`.
+    pub fn line_top(&self, line: usize) -> Pixels {
+        let rows = line as f32 - self.first_line as f32;
+        self.text_bounds.top() - self.top_offset + self.line_height * rows
+    }
+
+    /// The line at a window y. Above the first line, the first line; below the last, the last.
+    pub fn line_at(&self, y: Pixels) -> usize {
+        let rows = ((y - self.text_bounds.top() + self.top_offset) / self.line_height).floor();
+        let last = self.snapshot.line_count() - 1;
+        (self.first_line as f32 + rows).clamp(0., last as f32) as usize
+    }
+
+    /// The window x of the start of each line.
+    pub fn line_left(&self) -> Pixels {
+        self.text_bounds.left() - self.left
+    }
+
+    pub fn shape(&self, line: usize) -> Option<&LineShape> {
+        line.checked_sub(self.first_line)
+            .and_then(|i| self.lines.get(i))
+    }
+}
+
+pub(crate) struct EditorElement {
+    pub editor: Entity<Editor>,
+}
+
+pub(crate) struct Prepaint {
+    hitbox: Hitbox,
+    text_hitbox: Hitbox,
+    frame: Rc<Frame>,
+    colors: Colors,
+    current_line: Option<Bounds<Pixels>>,
+    selections: Vec<Bounds<Pixels>>,
+    carets: Vec<Bounds<Pixels>>,
+    controls: Vec<Bounds<Pixels>>,
+    numbers: Vec<(Point<Pixels>, ShapedLine)>,
+}
+
+#[derive(Clone, Copy)]
+struct Colors {
+    background: Hsla,
+    gutter: Hsla,
+    current_line: Hsla,
+    selection: Hsla,
+    caret: Hsla,
+    control: Hsla,
+    scrollbar: Hsla,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Prepaint {
+        self.editor
+            .update(cx, |editor, cx| layout(editor, bounds, window, cx))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        prepaint: &mut Prepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus = self.editor.read(cx).focus.clone();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        paint(prepaint, window, cx);
+        listen(&self.editor, prepaint, window);
+    }
+}
+
+/// Scrolls as asked, shapes the visible lines and keeps the geometry in the editor.
+fn layout(
+    editor: &mut Editor,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Prepaint {
+    editor.sync(cx);
+    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+    editor.drag_outside(window, cx);
+    let buffer = editor.buffer.read(cx);
+    let snapshot = buffer.snapshot();
+    let columns = buffer.columns();
+    let style = &editor.style;
+    let line_height = style.line_height;
+    let font = window.text_system().resolve_font(&style.font);
+    let cell = window
+        .text_system()
+        .advance(font, style.font_size, 'm')
+        .map_or(style.font_size * 0.6, |advance| advance.width);
+    let line_count = snapshot.line_count();
+    let digits = line_count.to_string().len().max(2);
+    let gutter_width = cell * (digits + 3) as f32;
+    let text_bounds = Bounds::from_corners(
+        point(bounds.left() + gutter_width, bounds.top()),
+        bounds.bottom_right(),
+    );
+    let text_bounds = Bounds {
+        origin: text_bounds.origin,
+        size: size(text_bounds.size.width.max(px(0.)), text_bounds.size.height),
+    };
+    let view_height = f32::from(text_bounds.size.height);
+    let height = f32::from(line_height);
+
+    let primary = *editor.selections.primary();
+    let primary_line = snapshot.point(primary.caret).line;
+    let mut y = editor.scroll.y(&snapshot, height);
+    if editor.autoscroll {
+        let top = (primary_line as f64 - MARGIN_LINES) * height as f64;
+        let bottom = (primary_line as f64 + 1. + MARGIN_LINES) * height as f64 - view_height as f64;
+        y = y.max(bottom).min(top.max(0.));
+    }
+    editor.scroll.set_y(y, &snapshot, height, view_height);
+    let first_line = editor.scroll.top_line(&snapshot);
+    let top_offset = px(editor.scroll.top_offset);
+    // At least one line, also in a view of no height, so that the carets always have a line.
+    let rows = ((view_height + editor.scroll.top_offset) / height)
+        .ceil()
+        .max(1.) as usize;
+    let lines = first_line..(first_line + rows).min(line_count);
+
+    let view_width = text_bounds.size.width;
+    if editor.autoscroll {
+        let shape = LineShape::new(&snapshot, columns, primary_line, 0..0, &[], style, window);
+        let x = shape.x(primary.caret, &snapshot, columns, cell);
+        let margin = cell * MARGIN_COLUMNS;
+        let left = px(editor.scroll.left);
+        let left = left
+            .max(x + margin - view_width)
+            .min((x - margin).max(px(0.)));
+        editor.scroll.left = f32::from(left);
+        editor.autoscroll = false;
+    }
+    let widest = cell * buffer.widest() as f32;
+    let max_left = (widest + cell * MARGIN_COLUMNS - view_width).max(px(0.));
+    // A visible line can be wider than the widest line that is known yet.
+    let max_left = lines.clone().fold(max_left, |max, line| {
+        let range = snapshot.line_range(line);
+        if range.len() > LONG_LINE {
+            max
+        } else {
+            max.max(cell * (range.len() as f32 + MARGIN_COLUMNS) - view_width)
+        }
+    });
+    editor.scroll.left = editor.scroll.left.clamp(0., f32::from(max_left));
+    let left = px(editor.scroll.left);
+    let screen = (view_width / cell).ceil() as u32 + 1;
+    let first_column = (left / cell).floor() as u32;
+    let visible = first_column.saturating_sub(screen)..first_column + 2 * screen;
+
+    // Short lines next to each other ask for highlights together; a long line asks only for its visible part.
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for line in lines.clone() {
+        let range = snapshot.line_range(line);
+        let range = if range.len() > LONG_LINE {
+            columns.part(&snapshot, line, visible.clone()).0
+        } else {
+            range
+        };
+        match ranges.last_mut() {
+            Some(last) if last.end + 1 == range.start && range.len() <= LONG_LINE => {
+                last.end = range.end
+            }
+            _ => ranges.push(range),
+        }
+    }
+    let highlights: Vec<_> = ranges
+        .into_iter()
+        .flat_map(|range| buffer.highlights(range))
+        .collect();
+    let shapes: Vec<LineShape> = lines
+        .clone()
+        .map(|line| {
+            let range = snapshot.line_range(line);
+            let first = highlights.partition_point(|(span, _)| span.end <= range.start);
+            let last = highlights.partition_point(|(span, _)| span.start < range.end);
+            let mut shape = LineShape::new(
+                &snapshot,
+                columns,
+                line,
+                visible.clone(),
+                &highlights[first..last.max(first)],
+                style,
+                window,
+            );
+            shape.snap_to_grid(cell);
+            shape
+        })
+        .collect();
+
+    let frame = Frame {
+        snapshot: snapshot.clone(),
+        bounds,
+        text_bounds,
+        line_height,
+        cell,
+        first_line,
+        top_offset,
+        left,
+        visible,
+        lines: shapes,
+        scrollbar: scrollbar(&snapshot, &editor.scroll, text_bounds, height),
+    };
+
+    let mut selections = Vec::new();
+    let mut carets = Vec::new();
+    let visible_range =
+        snapshot.line_range(lines.start).start..snapshot.line_range(lines.end - 1).end;
+    let show_carets = editor.caret_visible && editor.focus.is_focused(window);
+    for selection in editor.selections.all() {
+        let (start, end) = (
+            selection.tail.min(selection.caret),
+            selection.tail.max(selection.caret),
+        );
+        if end < visible_range.start || start > visible_range.end {
+            continue;
+        }
+        if show_carets && visible_range.contains(&selection.caret)
+            || selection.caret == visible_range.end
+        {
+            let shape = frame
+                .shape(snapshot.point(selection.caret).line)
+                .expect("a visible line");
+            let x = frame.line_left() + shape.x(selection.caret, &snapshot, columns, cell);
+            if show_carets {
+                carets.push(Bounds::new(
+                    point(x, frame.line_top(shape.line)),
+                    size(px(CARET_WIDTH), line_height),
+                ));
+            }
+        }
+        if start == end {
+            continue;
+        }
+        let from = snapshot.point(start.max(visible_range.start)).line;
+        let to = snapshot.point(end.min(visible_range.end)).line;
+        for shape in &frame.lines[from - first_line..=to - first_line] {
+            let line = snapshot.line_range(shape.line);
+            let (a, b) = (start.max(line.start), end.min(line.end));
+            let x0 = shape.x(a, &snapshot, columns, cell);
+            let x1 = if end > line.end {
+                left + view_width
+            } else {
+                shape.x(b, &snapshot, columns, cell)
+            };
+            if x1 > x0 {
+                selections.push(Bounds::new(
+                    point(frame.line_left() + x0, frame.line_top(shape.line)),
+                    size(x1 - x0, line_height),
+                ));
+            }
+        }
+    }
+
+    let current_line = lines.contains(&primary_line).then(|| {
+        Bounds::new(
+            point(bounds.left(), frame.line_top(primary_line)),
+            size(bounds.size.width, line_height),
+        )
+    });
+    let mut controls = Vec::new();
+    for shape in &frame.lines {
+        let origin_x = frame.line_left() + shape.grid.map_or(px(0.), |column| cell * column as f32);
+        for xs in shape.control_boxes() {
+            controls.push(Bounds::new(
+                point(
+                    origin_x + xs.start + px(1.),
+                    frame.line_top(shape.line) + px(2.),
+                ),
+                size(xs.end - xs.start - px(2.), line_height - px(4.)),
+            ));
+        }
+    }
+    let numbers = lines
+        .clone()
+        .map(|line| {
+            let color = if line == primary_line {
+                style.current_line_number
+            } else {
+                style.line_number
+            };
+            let text = (line + 1).to_string();
+            let run = TextRun {
+                len: text.len(),
+                font: style.font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(text.into(), style.font_size, &[run], None);
+            let x = bounds.left() + gutter_width - cell * 2. - shaped.width();
+            (point(x, frame.line_top(line)), shaped)
+        })
+        .collect();
+
+    let colors = Colors {
+        background: style.background,
+        gutter: style.gutter,
+        current_line: style.current_line,
+        selection: style.selection,
+        caret: style.caret,
+        control: style.line_number,
+        scrollbar: style.scrollbar,
+    };
+    let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
+    let frame = Rc::new(frame);
+    editor.frame = Some(frame.clone());
+    Prepaint {
+        hitbox,
+        text_hitbox,
+        frame,
+        colors,
+        current_line,
+        selections,
+        carets,
+        controls,
+        numbers,
+    }
+}
+
+fn scrollbar(
+    snapshot: &Snapshot,
+    scroll: &crate::scroll::Scroll,
+    text: Bounds<Pixels>,
+    line_height: f32,
+) -> Option<Scrollbar> {
+    let view = f32::from(text.size.height) as f64;
+    let content = snapshot.line_count() as f64 * line_height as f64;
+    if content <= view {
+        return None;
+    }
+    let track = Bounds::new(
+        point(text.right() - px(SCROLLBAR_WIDTH), text.top()),
+        size(px(SCROLLBAR_WIDTH), text.size.height),
+    );
+    let thumb_height = (view * view / content).max(MIN_THUMB as f64).min(view);
+    let max = content - view;
+    let thumb_top = scroll.y(snapshot, line_height) / max * (view - thumb_height);
+    let thumb = Bounds::new(
+        point(track.left() + px(2.), track.top() + px(thumb_top as f32)),
+        size(px(SCROLLBAR_WIDTH - 4.), px(thumb_height as f32)),
+    );
+    Some(Scrollbar { track, thumb, max })
+}
+
+fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
+    let frame = prepaint.frame.clone();
+    let colors = prepaint.colors;
+    window.paint_quad(fill(frame.bounds, colors.background));
+    window.paint_quad(fill(
+        Bounds::from_corners(
+            frame.bounds.origin,
+            point(frame.text_bounds.left(), frame.bounds.bottom()),
+        ),
+        colors.gutter,
+    ));
+    if let Some(bounds) = prepaint.current_line {
+        window.paint_quad(fill(bounds, colors.current_line));
+    }
+    let mask = ContentMask {
+        bounds: frame.text_bounds,
+    };
+    window.with_content_mask(Some(mask), |window| {
+        for bounds in &prepaint.selections {
+            window.paint_quad(fill(*bounds, colors.selection));
+        }
+        for shape in &frame.lines {
+            let x = frame.line_left()
+                + shape
+                    .grid
+                    .map_or(px(0.), |column| frame.cell * column as f32);
+            let origin = point(x, frame.line_top(shape.line));
+            shape
+                .shaped
+                .paint(origin, frame.line_height, TextAlign::Left, None, window, cx)
+                .ok();
+        }
+        for bounds in &prepaint.controls {
+            window.paint_quad(outline(*bounds, colors.control, BorderStyle::Solid));
+        }
+        for bounds in &prepaint.carets {
+            window.paint_quad(fill(*bounds, colors.caret));
+        }
+    });
+    let gutter = Bounds::from_corners(
+        frame.bounds.origin,
+        point(frame.text_bounds.left(), frame.bounds.bottom()),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: gutter }), |window| {
+        for (origin, shaped) in &prepaint.numbers {
+            shaped
+                .paint(
+                    *origin,
+                    frame.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        }
+    });
+    if let Some(scrollbar) = frame.scrollbar {
+        window.paint_quad(fill(scrollbar.thumb, colors.scrollbar).corner_radii(px(3.)));
+    }
+}
+
+fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
+    window.set_cursor_style(CursorStyle::IBeam, &prepaint.text_hitbox);
+    let hitbox = prepaint.hitbox.clone();
+    window.on_mouse_event({
+        let editor = editor.clone();
+        let hitbox = hitbox.clone();
+        move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| editor.mouse_down(event, window, cx));
+                cx.stop_propagation();
+            }
+        }
+    });
+    window.on_mouse_event({
+        let editor = editor.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() && event.dragging() && editor.read(cx).dragging() {
+                editor.update(cx, |editor, cx| {
+                    editor.mouse_drag(event.position, window, cx)
+                });
+            }
+        }
+    });
+    window.on_mouse_event({
+        let editor = editor.clone();
+        move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && editor.read(cx).dragging() {
+                editor.update(cx, |editor, cx| editor.mouse_up(cx));
+            }
+        }
+    });
+    window.on_mouse_event({
+        let editor = editor.clone();
+        move |event: &ScrollEvent, phase, window, cx| {
+            if phase.bubble() && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| editor.scroll_wheel(event, cx));
+                cx.stop_propagation();
+            }
+        }
+    });
+}

@@ -1,0 +1,321 @@
+//! One open file: the document, its syntax and the columns of its lines. All views of the file share it.
+
+use std::{ops::Range, sync::Arc};
+
+use gpui_kit::{AppContext as _, Context, Task};
+use verstack_syntax::{Highlight, Language, Parser, Syntax};
+use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId};
+
+use crate::columns::Columns;
+
+/// A change of more lines is measured in the background, so that a paste or an undo does not stop the window.
+const MEASURE_NOW: usize = 64;
+/// New text of at most this many bytes on one line takes the colour of the highlight next to it until the parse
+/// ends, so that text typed in a string or a comment does not blink.
+const FILL: usize = 256;
+
+pub struct Buffer {
+    document: Document,
+    columns: Columns,
+    /// The cells of the widest line that is known.
+    widest: u32,
+    /// `None` while a parse runs. At most one parse runs at a time.
+    parser: Option<Parser>,
+    syntax: Option<Syntax>,
+    _parse: Task<()>,
+}
+
+/// What [`Buffer::change`] does.
+pub(crate) enum Change<'a> {
+    /// `before` and `after` are the selections of the view around the edits. Undo and redo give them back.
+    Edit {
+        edits: Vec<Edit>,
+        step: StepId,
+        before: &'a Selections,
+        after: &'a Selections,
+    },
+    Undo,
+    Redo,
+}
+
+impl Buffer {
+    /// Starts the first parse and the measurement of all lines in the background.
+    pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
+        let snapshot = document.snapshot();
+        let lines = 0..snapshot.line_count();
+        let mut buffer = Self {
+            document,
+            columns: Columns::default(),
+            widest: 0,
+            parser: language.map(Parser::new),
+            syntax: None,
+            _parse: Task::ready(()),
+        };
+        measure(snapshot, vec![lines], cx);
+        buffer.parse(cx);
+        buffer
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.document.snapshot()
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.document.is_modified()
+    }
+
+    /// Call it when the file on disk has the text of `snapshot`.
+    pub fn mark_saved(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
+        self.document.mark_saved(snapshot);
+        cx.notify();
+    }
+
+    /// The newest syntax. It can be for an older version.
+    pub(crate) fn syntax(&self) -> Option<&Syntax> {
+        self.syntax.as_ref()
+    }
+
+    /// The highlights in `range` of the current text, sorted. Until a parse ends, the highlights of the last syntax
+    /// move through the changes since its version.
+    pub(crate) fn highlights(&self, range: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
+        let Some(syntax) = &self.syntax else {
+            return Vec::new();
+        };
+        let Some(patches) = self.document.patches_since(syntax.version()) else {
+            return Vec::new();
+        };
+        moved_highlights(syntax, &patches, &self.document.snapshot(), range)
+    }
+
+    pub(crate) fn columns(&self) -> &Columns {
+        &self.columns
+    }
+
+    pub(crate) fn widest(&self) -> u32 {
+        self.widest
+    }
+
+    /// The only way to change the text. Notifies all views: each takes the patches since the version that it knows
+    /// from [`Document::patches_since`]. Returns the patches, and after undo and redo the selections that the step
+    /// stored.
+    pub(crate) fn change(&mut self, change: Change, cx: &mut Context<Self>) -> Option<Reverted> {
+        let reverted = match change {
+            Change::Edit {
+                edits,
+                step,
+                before,
+                after,
+            } => {
+                let patch = self.document.apply(edits, step, Some(before));
+                self.document.set_selections_after(after);
+                Reverted {
+                    patches: vec![patch],
+                    selections: None,
+                }
+            }
+            Change::Undo => self.document.undo()?,
+            Change::Redo => self.document.redo()?,
+        };
+        self.changed(&reverted.patches, cx);
+        Some(reverted)
+    }
+
+    fn changed(&mut self, patches: &[Arc<Patch>], cx: &mut Context<Self>) {
+        let patches: Vec<_> = patches
+            .iter()
+            .filter(|patch| !patch.hunks.is_empty())
+            .collect();
+        if patches.is_empty() {
+            return;
+        }
+        let snapshot = self.document.snapshot();
+        for (i, patch) in patches.iter().enumerate() {
+            let last = i + 1 == patches.len();
+            self.columns.update(patch, last.then_some(&snapshot));
+        }
+        // Only the changed lines are measured again, so the widest line can be wider than any line now. The new
+        // text of an earlier patch moves through the later ones to the current text.
+        let lines: Vec<Range<usize>> = patches
+            .iter()
+            .enumerate()
+            .flat_map(|(i, patch)| {
+                let later = &patches[i + 1..];
+                patch.hunks.iter().map(move |hunk| {
+                    later.iter().fold(hunk.new.clone(), |range, patch| {
+                        patch.move_offset(range.start, Side::Before)
+                            ..patch.move_offset(range.end, Side::After)
+                    })
+                })
+            })
+            .map(|range| snapshot.point(range.start).line..snapshot.point(range.end).line + 1)
+            .collect();
+        if lines.iter().map(ExactSizeIterator::len).sum::<usize>() <= MEASURE_NOW {
+            let widest = lines
+                .into_iter()
+                .flatten()
+                .map(|line| self.columns.line_width(&snapshot, line));
+            self.widest = self.widest.max(widest.max().unwrap_or(0));
+        } else {
+            measure(snapshot, lines, cx);
+        }
+        self.parse(cx);
+        cx.notify();
+    }
+
+    /// Starts a parse if none runs and the syntax is older than the document. When it ends, starts the next one.
+    fn parse(&mut self, cx: &mut Context<Self>) {
+        let version = self.document.version();
+        if self
+            .syntax
+            .as_ref()
+            .is_some_and(|syntax| syntax.version() == version)
+        {
+            return;
+        }
+        let Some(mut parser) = self.parser.take() else {
+            return;
+        };
+        let snapshot = self.document.snapshot();
+        let patches = self
+            .syntax
+            .as_ref()
+            .and_then(|syntax| self.document.patches_since(syntax.version()))
+            .unwrap_or_default();
+        self._parse = cx.spawn(async move |this, cx| {
+            let (parser, syntax) = cx
+                .background_spawn(async move {
+                    let syntax = parser.parse(&snapshot, &patches);
+                    (parser, syntax)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.parser = Some(parser);
+                this.syntax = Some(syntax);
+                cx.notify();
+                this.parse(cx);
+            })
+            .ok();
+        });
+    }
+}
+
+/// The highlights of an old `syntax` in `range` of `snapshot`. `patches` made `snapshot` from the text of
+/// `syntax`. Only the parts of `range` that the patches did not change read old highlights, so the cost does not
+/// depend on the size of a change.
+pub(crate) fn moved_highlights(
+    syntax: &Syntax,
+    patches: &[Arc<Patch>],
+    snapshot: &Snapshot,
+    range: Range<usize>,
+) -> Vec<(Range<usize>, Highlight)> {
+    let mut spans = Vec::new();
+    let mut position = range.start;
+    for (part, old) in unchanged(range.clone(), patches) {
+        let first = spans.len();
+        let to_now = |offset: usize| offset - old + part.start;
+        spans.extend(
+            syntax
+                .highlights(old..old + part.len())
+                .into_iter()
+                .map(|(span, kind)| (to_now(span.start)..to_now(span.end), kind)),
+        );
+        fill(&mut spans, first, position..part.start, snapshot);
+        position = part.end;
+    }
+    let first = spans.len();
+    fill(&mut spans, first, position..range.end, snapshot);
+    spans
+}
+
+/// The parts of `range` that `patches` did not change, in order: each as its range now and its start in the text
+/// before the first patch. Together they are never longer than `range`.
+pub(crate) fn unchanged(range: Range<usize>, patches: &[Arc<Patch>]) -> Vec<(Range<usize>, usize)> {
+    let mut parts = vec![(range.clone(), range.start)];
+    for patch in patches.iter().rev() {
+        let mut older = Vec::with_capacity(parts.len());
+        for (now, at) in parts {
+            // `at..end` is the part in the text after `patch`. Its pieces between the new texts of hunks go back.
+            let end = at + now.len();
+            let mut start = at;
+            let mut i = patch.hunks.partition_point(|hunk| hunk.new.end <= at);
+            loop {
+                let hunk = patch.hunks.get(i).filter(|hunk| hunk.new.start < end);
+                let stop = hunk.map_or(end, |hunk| hunk.new.start.max(start));
+                if start < stop {
+                    let from = now.start + (start - at);
+                    older.push((from..from + (stop - start), back(patch, start)));
+                }
+                let Some(hunk) = hunk else {
+                    break;
+                };
+                start = hunk.new.end.max(start);
+                i += 1;
+            }
+        }
+        parts = older;
+    }
+    parts
+}
+
+/// The offset before `patch` of an offset after it that is not inside new text. At the end of new text, the end of
+/// the text that it replaced.
+fn back(patch: &Patch, offset: usize) -> usize {
+    match patch.hunks.partition_point(|hunk| hunk.new.end <= offset) {
+        0 => offset,
+        i => {
+            let hunk = &patch.hunks[i - 1];
+            hunk.old.end + (offset - hunk.new.end)
+        }
+    }
+}
+
+/// Gives the new text in `gap` the colour of the highlight that touches it on the left, or else on the right.
+/// `spans[..first]` are before the gap, the others after it.
+fn fill(
+    spans: &mut [(Range<usize>, Highlight)],
+    first: usize,
+    gap: Range<usize>,
+    snapshot: &Snapshot,
+) {
+    if gap.start >= gap.end || gap.len() > FILL || snapshot.text(gap.clone()).contains('\n') {
+        return;
+    }
+    match first.checked_sub(1).map(|i| &mut spans[i].0) {
+        Some(left) if left.end == gap.start => left.end = gap.end,
+        _ => {
+            if let Some((right, _)) = spans.get_mut(first)
+                && right.start == gap.end
+            {
+                right.start = gap.start;
+            }
+        }
+    }
+}
+
+/// Measures `lines` of `snapshot` in the background, then widens [`Buffer::widest`]. Each measurement adds to the
+/// others, so a new one does not stop an old one.
+fn measure(snapshot: Snapshot, lines: Vec<Range<usize>>, cx: &mut Context<Buffer>) {
+    cx.spawn(async move |this, cx| {
+        let widest = cx
+            .background_spawn(async move {
+                let columns = Columns::default();
+                lines
+                    .into_iter()
+                    .flatten()
+                    .map(|line| columns.line_width(&snapshot, line))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .await;
+        this.update(cx, |this, cx| {
+            this.widest = this.widest.max(widest);
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+}

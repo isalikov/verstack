@@ -7173,6 +7173,23 @@ name = "verstack-app"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "verstack-editor",
+ "verstack-project",
+ "verstack-syntax",
+ "verstack-text",
+]
+
+[[package]]
+name = "verstack-editor"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "proptest",
+ "unicode-properties",
+ "unicode-segmentation",
+ "unicode-width",
+ "verstack-syntax",
+ "verstack-text",
 ]
 
 [[package]]

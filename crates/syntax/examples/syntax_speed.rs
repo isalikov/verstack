@@ -1,7 +1,7 @@
 //! Measures `verstack-syntax` against the limits in `docs/specs/editor.md`, "Speed". Run it in release:
 //!
 //! ```sh
-//! scripts/heavy cargo run --release -p verstack-syntax --example speed
+//! scripts/heavy cargo run --release -p verstack-syntax --example syntax_speed
 //! ```
 
 use std::{

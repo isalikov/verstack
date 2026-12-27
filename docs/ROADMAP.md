@@ -2,9 +2,11 @@
 
 ## Now
 
-**Stage 1, step 5.** Steps 1 to 4 are done. Next is the crate `editor`, described in [specs/editor.md](specs/editor.md).
+**Stage 1, step 5, second part.** Steps 1 to 4 are done, and so is the first part of the editor: it draws, scrolls, moves many carets, selects, takes plain typing, and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
 
-In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tree after one key takes 25 ms. Both run in the background, so the editor moves the old highlighting through the edits.
+The second part, from [specs/editor.md](specs/editor.md): indent with Enter and Tab, deletion by words and lines, clipboard, input methods. The checks 1 to 7, 11, 17, 19 and 20 of "Done when" passed with the driver of the kit, except the parts that need the second part or saving. A person has not tried them in a real window yet.
+
+In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tree after one key takes 25 ms. Both run in the background, so the editor moves the old highlighting through the edits. In a release build no key and no frame in this file takes more than 10 ms.
 
 Not finished, for step 6:
 
@@ -12,6 +14,7 @@ Not finished, for step 6:
 - The icon `assets/icon.icns` shows in the Dock only when Verstack is a macOS application bundle. No command builds one yet.
 - Compare the paths of the watcher with the real paths of open files. A folder in a report stands for all that is in it.
 - The watcher does not see files behind a link that goes out of the project. Check open files also when the window becomes active.
+- A change on disk while the document has changes of the person is a conflict (D9). The reload must not start again without end while the person types: apply it only if the document is still at the version that the diff came from and is not modified, else ask.
 - After `Change::Everything`, check that the watcher still works if the root is a new folder, or call `watch` again.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
@@ -24,7 +27,7 @@ Update this section at the end of each session: the current step, what is not fi
 | 2 | `text`: document, edits, undo, anchors, selections, snapshots | done |
 | 3 | `project`: open a folder, read, save, see changes on disk | done |
 | 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | done |
-| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | next |
+| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | first part done |
 | 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | |
 
 After step 1, steps 2 to 4 do not depend on each other. Step 5 needs 2 and 4. Step 6 needs 3 and 5.

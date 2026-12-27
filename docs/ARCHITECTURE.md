@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `app` opens an empty window. `text`, `project` and `syntax` (for Rust) are ready. The others do not exist yet. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `text`, `project` and `syntax` (for Rust) are ready. `editor` draws, selects, types and undoes; editing commands, the clipboard and input methods are not there yet. `app` opens one file from the command line. The others do not exist yet. When a part is built, change this file to match the code.
 
 ## Layers
 

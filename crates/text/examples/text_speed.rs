@@ -1,7 +1,7 @@
 //! Measures the text engine against the limits in `docs/specs/editor.md`, "Speed". Run it in release:
 //!
 //! ```sh
-//! scripts/heavy cargo run --release -p verstack-text --example speed
+//! scripts/heavy cargo run --release -p verstack-text --example text_speed
 //! ```
 
 use std::{
