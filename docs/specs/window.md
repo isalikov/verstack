@@ -172,14 +172,16 @@ JetBrains [EB] [KM]:
 | Split Right | tab menu, Window menu | A new split right of the active split, with a second view of the active document. Focus goes to the new view. Its scroll and carets are copies of the old view (proposal). | S1 |
 | Split Down | tab menu, Window menu | The same, below. | S1 |
 | Goto Next Splitter, Goto Previous Splitter | ⌥⇥, ⌥⇧⇥ | Focus the next or previous split: left to right, then top to bottom. After the last comes the first (proposal). | S1 |
-| Open in Right Split | ⇧⏎, ⌥ double click in the tree | As in JetBrains, above. If no split is on the right, Split Right first. | S1 |
-| Drag a tab to an edge of a split | | Splits there. | S1 |
+| Open in Right Split | ⇧⏎, ⌥ double click in the tree | As in JetBrains, above. If no split is on the right, a new split shows only this file. | S1 |
+| Drag a tab to a split | | At an edge, it splits there. In the middle, the tab moves into the split. If that split already has a tab of the file, nothing happens. | S1 |
 | Split and Move, Move To Opposite Group, Unsplit, Unsplit All, keys for splits | | | Later |
 
 Rules:
 
 - A file from the tree opens in the active split.
-- Each split has its own tabs and its own active tab.
+- Each split has its own tabs and its own active tab. It has at most one tab of a file.
+- A file that opens in one split while another split shows it starts with the carets and the scroll of that view.
+- Focus in a view makes its split active.
 - Two views of one document share the text, the undo history and the saved state ([editor.md](editor.md), section 8). Their tabs show the same marks. The banner of section 5 shows in each view of the document.
 - When the last tab of a split closes, the split goes away, and focus goes to the split that was active before it (proposal). An empty split that stays [I59331] is Later.
 - A tab can close while another view of its document stays open. Then the document stays, and nothing is saved or asked.
