@@ -1,6 +1,9 @@
 use std::{cell::Cell, collections::HashMap, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
 
-use gpui_kit::{Focusable as _, Hsla, Keystroke, TestAppContext, TestDispatcher, font, px};
+use gpui_kit::{
+    EntityInputHandler as _, Focusable as _, Hsla, Keystroke, TestAppContext, TestDispatcher, font,
+    px,
+};
 use verstack_editor::{AskUndoReload, Editor, EditorStyle, actions};
 use verstack_text::StepId;
 
@@ -12,6 +15,10 @@ use super::*;
 enum Step {
     /// The person types. The caret starts at the start of the text and goes after the typed text.
     Type(&'static str),
+    /// An input method puts this marked text in place of the marked text, at the caret. An empty text cancels.
+    Compose(&'static str),
+    /// An input method commits this text in place of the marked text.
+    Commit(&'static str),
     /// Another program writes the file in place.
     Write(&'static [u8]),
     Remove,
@@ -95,6 +102,16 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
                     cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
                 }
             }
+            Compose(text) => cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_and_mark_text_in_range(None, text, None, window, cx)
+                })
+            }),
+            Commit(text) => cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(None, text, window, cx)
+                })
+            }),
             Write(bytes) => fs::write(&path, bytes).unwrap(),
             Remove => fs::remove_file(&path).unwrap(),
             FileMode(mode) => fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap(),
@@ -160,6 +177,9 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
         }
         if !documents.read(cx).files.contains(&file) {
             flags.push("closed");
+        }
+        if file.read(cx).buffer.read(cx).marked().is_some() {
+            flags.push("composing");
         }
         (
             snapshot.text(0..snapshot.len()).into_owned(),
@@ -513,6 +533,52 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Write(b"two\n"), Report, Settle, Undo, Settle],
             "two\n",
             Some(b"two\n"),
+            "",
+        ),
+        (
+            "a change on disk during a composition is a conflict before the composition ends",
+            b"one\n",
+            &[Compose("に"), Write(b"two\n"), Report, Settle],
+            "にone\n",
+            Some(b"two\n"),
+            "modified, composing",
+        ),
+        (
+            "a check that waits for a composition never runs",
+            b"one\n",
+            &[
+                Compose("に"),
+                Write(b"two\n"),
+                Report,
+                Settle,
+                Commit("日"),
+                Settle,
+            ],
+            "日one\n",
+            Some(b"two\n"),
+            "modified, conflict",
+        ),
+        (
+            "after a cancelled composition the old text stays without a mark",
+            b"one\n",
+            &[
+                Compose("に"),
+                Write(b"two\n"),
+                Report,
+                Settle,
+                Compose(""),
+                Settle,
+            ],
+            "two\n",
+            Some(b"two\n"),
+            "",
+        ),
+        (
+            "a save leaves the composition open",
+            b"one\n",
+            &[Compose("に"), Save, Settle],
+            "にone\n",
+            Some("にone\n".as_bytes()),
             "",
         ),
     ];

@@ -9,7 +9,7 @@ use gpui_kit::{
     size,
 };
 use verstack_syntax::plain_selection_steps;
-use verstack_text::{Selection, Selections, Side, Snapshot, StepId, Version};
+use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId, Version};
 
 use crate::{
     KEY_CONTEXT,
@@ -17,7 +17,7 @@ use crate::{
     buffer::{Buffer, Change},
     clipboard::{self, Clip},
     columns::{Columns, cluster_start},
-    commands::{self, EditKind, Grouping, Transaction},
+    commands::{self, EditKind, Grouping, Replacement, Transaction},
     element::{EditorElement, Frame, LineShape},
     motion::{ExtendChain, Motion, follow_changes, move_carets, primary_index},
     scroll::Scroll,
@@ -49,6 +49,8 @@ pub struct Editor {
     /// The geometry of the last frame.
     pub(crate) frame: Option<Rc<Frame>>,
     pub(crate) caret_visible: bool,
+    /// The window position of the primary caret that the input method knows, while a composition runs.
+    pub(crate) ime_position: Option<Point<Pixels>>,
     blink_epoch: usize,
     blink: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -79,13 +81,23 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let view = cx.entity_id();
         let subscriptions = vec![
+            // A closed view leaves no composition that would hold the checks of the file.
+            cx.on_release(move |this, cx| {
+                this.buffer.update(cx, |buffer, cx| {
+                    if buffer.marked_by(view).is_some() {
+                        buffer.commit_composition(cx);
+                    }
+                })
+            }),
             cx.observe(&buffer, |this, _, cx| {
                 this.sync(cx);
                 cx.notify();
             }),
             cx.on_focus(&focus, window, |this, _, cx| this.restart_blink(cx)),
             cx.on_blur(&focus, window, |this, _, cx| {
+                this.commit_composition(cx);
                 this.blink = Task::ready(());
                 cx.notify();
             }),
@@ -105,6 +117,7 @@ impl Editor {
             scrollbar_drag: None,
             frame: None,
             caret_visible: true,
+            ime_position: None,
             blink_epoch: 0,
             blink: Task::ready(()),
             _subscriptions: subscriptions,
@@ -136,6 +149,19 @@ impl Editor {
 
     fn snapshot(&self, cx: &App) -> Snapshot {
         self.buffer.read(cx).snapshot()
+    }
+
+    /// The marked text, if this view composes.
+    pub(crate) fn marked(&self, cx: &Context<Self>) -> Option<Range<usize>> {
+        self.buffer.read(cx).marked_by(cx.entity_id())
+    }
+
+    /// Ends the composition of this view where it is, before a command, a click or a change of focus.
+    fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        if self.marked(cx).is_some() {
+            self.buffer
+                .update(cx, |buffer, cx| buffer.commit_composition(cx));
+        }
     }
 
     /// Sets new selections after a command that is not an edit.
@@ -315,19 +341,31 @@ impl Editor {
         self.restart_blink(cx);
     }
 
-    fn type_text(&mut self, range_utf16: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
-        self.sync(cx);
-        let snapshot = self.snapshot(cx);
-        let primary = range(self.selections.primary());
-        let range = range_utf16.map(|range| {
-            snapshot.offset_of_utf16(range.start)..snapshot.offset_of_utf16(range.end)
-        });
-        let transaction = match range {
+    /// Text from the platform: a typed key, the end of a composition, an accent or an emoji.
+    fn type_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        let marked = self.marked(cx);
+        self.commit_composition(cx);
+        let primary = self::range(self.selections.primary());
+        let transaction = match (range, marked) {
+            // The text takes the place of the marked text, and the other carets type it too.
+            (range, Some(marked)) if range.as_ref().is_none_or(|range| *range == marked) => {
+                let primary = primary_index(&self.selections);
+                let mut index = 0;
+                commands::replace(&self.selections, |selection| {
+                    let range = if index == primary {
+                        marked.clone()
+                    } else {
+                        self::range(selection)
+                    };
+                    index += 1;
+                    Replacement::new(range, text)
+                })
+            }
             // An input method replaces exactly this range, at the primary caret only.
-            Some(range) if range != primary => {
+            (Some(range), _) if range != primary => {
                 let end = range.start + text.len();
                 Transaction {
-                    edits: vec![verstack_text::Edit {
+                    edits: vec![Edit {
                         range,
                         text: text.to_owned(),
                     }],
@@ -337,6 +375,65 @@ impl Editor {
             _ => commands::insert(&self.selections, text),
         };
         self.transact(EditKind::Typing, transaction, cx);
+    }
+
+    /// One stage of a composition: `text` becomes the marked text, in place of `range`, else of the marked text,
+    /// else of the primary selection. `selected` is the range in `text` that the primary selection gets. The other
+    /// carets wait for the commit.
+    fn mark_text(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.read(cx).is_read_only() {
+            return;
+        }
+        let target = range
+            .or(self.marked(cx))
+            .unwrap_or_else(|| self::range(self.selections.primary()));
+        let start = target.start;
+        // Other carets are outside the replaced range.
+        let moved = |offset: usize| {
+            if offset >= target.end {
+                offset - target.len() + text.len()
+            } else {
+                offset.min(start)
+            }
+        };
+        let primary = primary_index(&self.selections);
+        let list = self
+            .selections
+            .all()
+            .iter()
+            .enumerate()
+            .map(|(index, selection)| {
+                if index == primary {
+                    Selection {
+                        tail: start + selected.start,
+                        caret: start + selected.end,
+                        goal: None,
+                    }
+                } else {
+                    Selection {
+                        tail: moved(selection.tail),
+                        caret: moved(selection.caret),
+                        goal: selection.goal,
+                    }
+                }
+            })
+            .collect();
+        let edits = vec![Edit {
+            range: target,
+            text: text.to_owned(),
+        }];
+        let after = Selections::new(list, primary);
+        self.transact(EditKind::Typing, Transaction { edits, after }, cx);
+        // A composition of another view stays as typed text.
+        let marked = (!text.is_empty()).then(|| (cx.entity_id(), start..start + text.len()));
+        self.buffer
+            .update(cx, |buffer, cx| buffer.set_marked(marked, cx));
     }
 
     fn enter(&mut self, cx: &mut Context<Self>) {
@@ -602,6 +699,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.sync(cx);
+        // The marked text stays as typed text, then the caret moves.
+        self.commit_composition(cx);
         window.focus(&self.focus, cx);
         if let Some(scrollbar) = self.frame.as_ref().and_then(|frame| frame.scrollbar)
             && scrollbar.track.contains(&event.position)
@@ -818,11 +917,12 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Each action first takes the changes that another view made.
+        // Each action first takes the changes that another view made, and ends a composition where it is.
         macro_rules! actions {
             ($element:expr, $($action:ident => |$this:ident, $cx:ident| $body:expr;)*) => {
                 $element$(.on_action(cx.listener(|$this, _: &$action, _, $cx| {
                     $this.sync($cx);
+                    $this.commit_composition($cx);
                     $body
                 })))*
             };
@@ -830,7 +930,8 @@ impl Render for Editor {
         let element = div()
             .size_full()
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus);
+            .track_focus(&self.focus)
+            .on_action(|_: &ShowCharacterPalette, window, _| window.show_character_palette());
         actions!(element,
             Left => |this, cx| this.motion(Motion::Left, false, cx);
             Right => |this, cx| this.motion(Motion::Right, false, cx);
@@ -879,7 +980,8 @@ impl Render for Editor {
     }
 }
 
-/// Plain typing through the text input of the platform. Marked text of input methods comes in the next part.
+/// Typing and input method compositions through the text input of the platform: section 6 of
+/// `docs/specs/editor.md`. Its offsets are UTF-16 code units; they become bytes here, and no other code sees them.
 impl EntityInputHandler for Editor {
     fn text_for_range(
         &mut self,
@@ -889,8 +991,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let snapshot = self.snapshot(cx);
-        let range =
-            snapshot.offset_of_utf16(range_utf16.start)..snapshot.offset_of_utf16(range_utf16.end);
+        let range = bytes(&snapshot, range_utf16);
         *adjusted = Some(snapshot.utf16_offset(range.start)..snapshot.utf16_offset(range.end));
         Some(snapshot.text(range).into_owned())
     }
@@ -915,11 +1016,15 @@ impl EntityInputHandler for Editor {
         !self.buffer.read(cx).is_read_only()
     }
 
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        None
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        let marked = self.marked(cx)?;
+        let snapshot = self.snapshot(cx);
+        Some(snapshot.utf16_offset(marked.start)..snapshot.utf16_offset(marked.end))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -928,19 +1033,32 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.type_text(range_utf16, text, cx);
+        self.sync(cx);
+        let snapshot = self.snapshot(cx);
+        let range = range_utf16.map(|range| bytes(&snapshot, range));
+        self.type_text(range, text, cx);
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
-        _: &str,
-        _: Option<Range<usize>>,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        selected_utf16: Option<Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        self.sync(cx);
+        let snapshot = self.snapshot(cx);
+        let range = range_utf16.map(|range| bytes(&snapshot, range));
+        // The selected range counts from the start of the new text.
+        let selected = selected_utf16.map_or(text.len()..text.len(), |selected| {
+            utf16_in(text, selected.start)..utf16_in(text, selected.end)
+        });
+        self.mark_text(range, text, selected, cx);
     }
 
+    /// The first line part of the range. During a composition it is never `None`, also for a line that the view
+    /// does not show: else macOS puts the candidate window in a corner of the screen.
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -948,9 +1066,16 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let offset = self.snapshot(cx).offset_of_utf16(range_utf16.start);
-        let origin = self.position_of(offset, window, cx)?;
-        Some(Bounds::new(origin, size(px(0.), self.style.line_height)))
+        self.sync(cx);
+        let snapshot = self.snapshot(cx);
+        let range = bytes(&snapshot, range_utf16);
+        let line_end = snapshot.line_range(snapshot.point(range.start).line).end;
+        let origin = self.position_of(range.start, window, cx)?;
+        let end = self.position_of(range.end.min(line_end), window, cx)?;
+        Some(Bounds::new(
+            origin,
+            size(end.x - origin.x, self.style.line_height),
+        ))
     }
 
     fn character_index_for_point(
@@ -965,4 +1090,21 @@ impl EntityInputHandler for Editor {
         let offset = self.offset_at(point, window, cx);
         Some(self.snapshot(cx).utf16_offset(offset))
     }
+}
+
+/// A UTF-16 range of the document in bytes.
+fn bytes(snapshot: &Snapshot, range: Range<usize>) -> Range<usize> {
+    snapshot.offset_of_utf16(range.start)..snapshot.offset_of_utf16(range.end)
+}
+
+/// The byte offset in `text` of a UTF-16 offset in it. An offset inside a character goes to its start.
+fn utf16_in(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (offset, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > utf16 {
+            return offset;
+        }
+    }
+    text.len()
 }

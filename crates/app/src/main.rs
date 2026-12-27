@@ -170,6 +170,7 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", editor::Paste, context),
         KeyBinding::new("cmd-z", editor::Undo, context),
         KeyBinding::new("cmd-shift-z", editor::Redo, context),
+        KeyBinding::new("ctrl-cmd-space", editor::ShowCharacterPalette, context),
     ]);
 }
 

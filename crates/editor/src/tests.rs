@@ -1,8 +1,9 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, Hsla, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, font, point, px,
+    AppContext as _, Entity, EntityInputHandler as _, Focusable as _, Hsla, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, font, point,
+    px,
 };
 use proptest::{prelude::*, sample::Index};
 use unicode_segmentation::UnicodeSegmentation;
@@ -364,13 +365,26 @@ fn marked(text: &str) -> (Document, Selections) {
 
 /// The reverse of [`marked`].
 fn show(snapshot: &Snapshot, selections: &Selections) -> String {
+    show_composition(snapshot, selections, None)
+}
+
+/// [`show`], with `[` and `]` around the marked text of a composition.
+fn show_composition(
+    snapshot: &Snapshot,
+    selections: &Selections,
+    composition: Option<Range<usize>>,
+) -> String {
     let mut marks = Vec::new();
+    if let Some(composition) = composition {
+        marks.push((composition.start, 0, '['));
+        marks.push((composition.end, 0, ']'));
+    }
     for (i, selection) in selections.all().iter().enumerate() {
         if selection.tail == selection.caret {
-            marks.push((selection.caret, i, '|'));
+            marks.push((selection.caret, i + 1, '|'));
         } else {
-            marks.push((selection.tail, i, '«'));
-            marks.push((selection.caret, i, '»'));
+            marks.push((selection.tail, i + 1, '«'));
+            marks.push((selection.caret, i + 1, '»'));
         }
     }
     marks.sort_by_key(|&(offset, i, _)| (offset, i));
@@ -681,4 +695,164 @@ fn a_click_before_the_next_frame_hits_the_text_that_the_frame_showed() {
         );
     });
     assert_eq!(shown(&editor, cx), "x\na\nb\n|c\n");
+}
+
+/// One call of the text input of the platform, in the order that macOS makes them. Ranges are UTF-16 code units.
+#[derive(Clone, Debug)]
+enum Input {
+    /// `replace_and_mark_text_in_range`: a stage of a composition, with the range that the input method selects in
+    /// the new text.
+    Mark(Option<Range<usize>>, &'static str, Option<Range<usize>>),
+    /// `replace_text_in_range`: a typed key, the commit of a composition, an accent or an emoji.
+    Insert(Option<Range<usize>>, &'static str),
+    /// `unmark_text`: GPUI ends the composition, for example at a click.
+    Unmark,
+    /// A second view of the document types at its caret, which is at the start of the text.
+    OtherView(&'static str),
+    ReadOnly,
+    Left,
+    Enter,
+}
+
+/// Mistakes: the stages of a composition are undo steps, or a cancel leaves an empty step; the commit or the next
+/// stage goes in at the caret and not in place of the marked text, also after another view typed before it; the
+/// selection in the marked text is counted in bytes or from the start of the document; the accent menu erases the
+/// text after its range [I55253]; UTF-16 offsets are used as bytes, in or out; with many carets the marked text
+/// goes to each caret, or the commit only to the primary one; after a command or the end of a composition by GPUI,
+/// the next text replaces the old marked text [J1995]; a read-only view takes a composition.
+#[test]
+fn input_methods_compose_in_place_and_undo_in_one_step() {
+    use Input::*;
+    let cases = [
+        (
+            "a|b",
+            vec![
+                Mark(None, "n", None),
+                Mark(None, "に", None),
+                Mark(None, "にほn", None),
+                Insert(None, "日本"),
+            ],
+            "a日本|b",
+            "a|b",
+        ),
+        (
+            "a|b",
+            vec![Mark(None, "にほん", Some(0..2))],
+            "a[«にほ»ん]b (marked 1..4)",
+            "a|b",
+        ),
+        (
+            "a|b",
+            vec![Enter, Mark(None, "に", None), Mark(None, "", None)],
+            "a\n|b",
+            "a|b",
+        ),
+        (
+            "a|b",
+            vec![Mark(None, "´", None), Insert(None, "é")],
+            "aé|b",
+            "a|b",
+        ),
+        ("ae|b", vec![Insert(Some(1..2), "é")], "aé|b", "ae|b"),
+        ("😀e|b", vec![Insert(Some(2..3), "é")], "😀é|b", "😀e|b"),
+        (
+            "😀|b",
+            vec![Mark(None, "に", None)],
+            "😀[に]|b (marked 2..3)",
+            "😀|b",
+        ),
+        (
+            "a|b",
+            vec![
+                Mark(None, "に", None),
+                OtherView("xy"),
+                Mark(None, "にほ", None),
+                Insert(None, "日本"),
+            ],
+            "xya日本|b",
+            "xyaに|b",
+        ),
+        (
+            "a|b|c",
+            vec![Mark(None, "に", None), Insert(None, "日")],
+            "a日|b日|c",
+            "a|b|c",
+        ),
+        (
+            "a|b",
+            vec![Mark(None, "に", None), Left, Insert(None, "x")],
+            "ax|にb",
+            "a|にb",
+        ),
+        (
+            "a|b",
+            vec![Mark(None, "に", None), Unmark, Insert(None, "x")],
+            "aにx|b",
+            "a|b",
+        ),
+        ("a|b", vec![ReadOnly, Mark(None, "に", None)], "a|b", "a|b"),
+    ];
+    for (text, inputs, expected, undone) in cases {
+        let mut app = TestAppContext::single();
+        let (editor, cx) = open(&mut app, text);
+        let other = cx.update(|window, cx| {
+            let buffer = editor.read(cx).buffer.clone();
+            cx.new(|cx| Editor::new(buffer, style(), window, cx))
+        });
+        for input in inputs.clone() {
+            match input {
+                Left => cx.dispatch_action(actions::Left),
+                Enter => cx.dispatch_action(actions::Enter),
+                input => cx.update(|window, cx| match input {
+                    Mark(range, text, selected) => editor.update(cx, |editor, cx| {
+                        editor.replace_and_mark_text_in_range(range, text, selected, window, cx)
+                    }),
+                    Insert(range, text) => editor.update(cx, |editor, cx| {
+                        editor.replace_text_in_range(range, text, window, cx)
+                    }),
+                    Unmark => editor.update(cx, |editor, cx| editor.unmark_text(window, cx)),
+                    OtherView(text) => other.update(cx, |other, cx| {
+                        other.replace_text_in_range(None, text, window, cx)
+                    }),
+                    ReadOnly => {
+                        let buffer = editor.read(cx).buffer.clone();
+                        buffer.update(cx, |buffer, cx| buffer.set_read_only(true, cx));
+                    }
+                    Left | Enter => unreachable!(),
+                }),
+            }
+        }
+        let composed = cx.update(|window, cx| {
+            let utf16 = editor.update(cx, |editor, cx| editor.marked_text_range(window, cx));
+            let editor = editor.read(cx);
+            let buffer = editor.buffer.read(cx);
+            let shown = show_composition(&buffer.snapshot(), &editor.selections, buffer.marked());
+            match utf16 {
+                Some(utf16) => format!("{shown} (marked {utf16:?})"),
+                None => shown,
+            }
+        });
+        assert_eq!(composed, expected, "{text:?} {inputs:?}");
+        cx.dispatch_action(actions::Undo);
+        assert_eq!(shown(&editor, cx), undone, "undo after {text:?} {inputs:?}");
+    }
+}
+
+/// Mistake: `bounds_for_range` gives nothing for a line that the view does not show, so macOS puts the candidate
+/// window in a corner of the screen.
+#[test]
+fn the_marked_text_has_bounds_also_outside_the_view() {
+    let mut app = TestAppContext::single();
+    let text = format!("{}|", "line\n".repeat(300));
+    let (editor, cx) = open(&mut app, &text);
+    let bounds = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            let marked = editor.marked_text_range(window, cx).expect("a composition");
+            editor.bounds_for_range(marked, Default::default(), window, cx)
+        })
+    });
+    let frame = editor.read_with(cx, |editor, _| editor.frame.clone().expect("a frame"));
+    let bounds = bounds.expect("bounds of the marked text");
+    assert!(bounds.top() > frame.text_bounds.bottom(), "{bounds:?}");
 }

@@ -327,6 +327,8 @@ pub(crate) struct Prepaint {
     colors: Colors,
     current_line: Option<Bounds<Pixels>>,
     selections: Vec<Bounds<Pixels>>,
+    /// Under the marked text of a composition.
+    underlines: Vec<Bounds<Pixels>>,
     carets: Vec<Bounds<Pixels>>,
     controls: Vec<Bounds<Pixels>>,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
@@ -335,6 +337,7 @@ pub(crate) struct Prepaint {
 #[derive(Clone, Copy)]
 struct Colors {
     background: Hsla,
+    text: Hsla,
     gutter: Hsla,
     current_line: Hsla,
     selection: Hsla,
@@ -536,10 +539,36 @@ fn layout(
         scrollbar: scrollbar(&snapshot, &editor.scroll, text_bounds, height),
     };
 
-    let mut selections = Vec::new();
-    let mut carets = Vec::new();
     let visible_range =
         snapshot.line_range(lines.start).start..snapshot.line_range(lines.end - 1).end;
+    // The bounds of `start..end` on each visible line, with the height of the line.
+    let parts = |start: usize, end: usize| {
+        let mut parts = Vec::new();
+        if start >= end || end < visible_range.start || start > visible_range.end {
+            return parts;
+        }
+        let from = snapshot.point(start.max(visible_range.start)).line;
+        let to = snapshot.point(end.min(visible_range.end)).line;
+        for shape in &frame.lines[from - first_line..=to - first_line] {
+            let line = snapshot.line_range(shape.line);
+            let (a, b) = (start.max(line.start), end.min(line.end));
+            let x0 = shape.x(a, &snapshot, columns, cell);
+            let x1 = if end > line.end {
+                left + view_width
+            } else {
+                shape.x(b, &snapshot, columns, cell)
+            };
+            if x1 > x0 {
+                parts.push(Bounds::new(
+                    point(frame.line_left() + x0, frame.line_top(shape.line)),
+                    size(x1 - x0, line_height),
+                ));
+            }
+        }
+        parts
+    };
+    let mut selections = Vec::new();
+    let mut carets = Vec::new();
     let show_carets = editor.caret_visible && editor.focus.is_focused(window);
     for selection in editor.selections.all() {
         let (start, end) = (
@@ -563,28 +592,36 @@ fn layout(
                 ));
             }
         }
-        if start == end {
-            continue;
-        }
-        let from = snapshot.point(start.max(visible_range.start)).line;
-        let to = snapshot.point(end.min(visible_range.end)).line;
-        for shape in &frame.lines[from - first_line..=to - first_line] {
-            let line = snapshot.line_range(shape.line);
-            let (a, b) = (start.max(line.start), end.min(line.end));
-            let x0 = shape.x(a, &snapshot, columns, cell);
-            let x1 = if end > line.end {
-                left + view_width
-            } else {
-                shape.x(b, &snapshot, columns, cell)
-            };
-            if x1 > x0 {
-                selections.push(Bounds::new(
-                    point(frame.line_left() + x0, frame.line_top(shape.line)),
-                    size(x1 - x0, line_height),
-                ));
-            }
+        selections.extend(parts(start, end));
+    }
+
+    // Only the view that composes shows the marked text: a thin line under it, and a thick one under the part that
+    // the input method selects. Other views show plain text.
+    let marked = buffer.marked_by(cx.entity_id());
+    let mut underlines = Vec::new();
+    if let Some(marked) = &marked {
+        let selected = primary.tail.min(primary.caret).max(marked.start)
+            ..primary.tail.max(primary.caret).min(marked.end);
+        for (range, thickness) in [(marked.clone(), px(1.)), (selected, px(2.))] {
+            underlines.extend(parts(range.start, range.end).into_iter().map(|part| {
+                Bounds::new(
+                    point(part.left(), part.bottom() - thickness),
+                    size(part.size.width, thickness),
+                )
+            }));
         }
     }
+    // The candidate window of the input method follows the caret when the view scrolls or the caret moves.
+    let ime_position = marked.map(|_| {
+        let x = frame.shape(primary_line).map_or(px(0.), |shape| {
+            shape.x(primary.caret, &snapshot, columns, cell)
+        });
+        point(frame.line_left() + x, frame.line_top(primary_line))
+    });
+    if ime_position.is_some() && ime_position != editor.ime_position {
+        window.invalidate_character_coordinates();
+    }
+    editor.ime_position = ime_position;
 
     let current_line = lines.contains(&primary_line).then(|| {
         Bounds::new(
@@ -633,6 +670,7 @@ fn layout(
 
     let colors = Colors {
         background: style.background,
+        text: style.text,
         gutter: style.gutter,
         current_line: style.current_line,
         selection: style.selection,
@@ -650,6 +688,7 @@ fn layout(
         colors,
         current_line,
         selections,
+        underlines,
         carets,
         controls,
         numbers,
@@ -715,6 +754,9 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         }
         for bounds in &prepaint.controls {
             window.paint_quad(outline(*bounds, colors.control, BorderStyle::Solid));
+        }
+        for bounds in &prepaint.underlines {
+            window.paint_quad(fill(*bounds, colors.text));
         }
         for bounds in &prepaint.carets {
             window.paint_quad(fill(*bounds, colors.caret));

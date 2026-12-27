@@ -338,6 +338,9 @@ Test files: `yes 'let s = "строка 😀 text";' | head -200000 > /tmp/big.r
 18. **Reload.** Edit and save a file, then change it in another editor. Verstack shows the new text, and ⌘Z asks "Undo Reload from Disk?".
 19. **200,000 lines.** `/tmp/big.rs` opens with no visible pause. ⌘End, fast trackpad scroll and a scrollbar drag do not stutter. Each typed key at the end shows in the next frame.
 20. **1 MB line.** In `/tmp/long.txt`, ⌘→ reaches the end with no visible pause, typing there shows in the next frame, and the horizontal scroll reaches the end.
+21. **Korean** (2-Set). Type `gksrmf`: `한글` appears. Click elsewhere while the last syllable composes: no syllable appears twice.
+22. **Many carets and a composition.** Add two carets with ⌥⇧ click, type `nihon` and press ⏎: the underline shows only at the primary caret, and the text goes in at all three.
+23. **Save during a composition.** Type `nihon`, press ⌘S, type on and commit: no text appears twice.
 
 ## Sources
 

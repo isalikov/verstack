@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, Context, EntityId, Task};
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
@@ -27,6 +27,9 @@ pub struct Buffer {
     read_only: bool,
     /// The undo steps that reloaded the file. The person must agree before one of them is undone.
     reloads: HashSet<StepId>,
+    /// The view that composes with an input method, and its marked text in the current text. One view composes at
+    /// a time.
+    marked: Option<(EntityId, Range<usize>)>,
 }
 
 /// What [`Buffer::change`] does.
@@ -56,6 +59,7 @@ impl Buffer {
             _parse: Task::ready(()),
             read_only: false,
             reloads: HashSet::new(),
+            marked: None,
         };
         measure(snapshot, vec![all], cx);
         buffer.parse(cx);
@@ -104,6 +108,35 @@ impl Buffer {
     pub(crate) fn reload_to_undo(&self) -> Option<StepId> {
         let step = self.document.next_undo()?.step;
         self.reloads.contains(&step).then_some(step)
+    }
+
+    /// The marked text of an input method composition, while one runs.
+    pub fn marked(&self) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|(_, marked)| marked.clone())
+    }
+
+    /// Ends the composition where it is: its text stays as typed text. A save and each command call it first.
+    pub fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        self.set_marked(None, cx);
+    }
+
+    /// The marked text, if `view` composes.
+    pub(crate) fn marked_by(&self, view: EntityId) -> Option<Range<usize>> {
+        self.marked
+            .as_ref()
+            .filter(|(composer, _)| *composer == view)
+            .map(|(_, marked)| marked.clone())
+    }
+
+    pub(crate) fn set_marked(
+        &mut self,
+        marked: Option<(EntityId, Range<usize>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marked != marked {
+            self.marked = marked;
+            cx.notify();
+        }
     }
 
     /// While it is `true`, all views refuse edits. A reload still applies.
@@ -175,6 +208,14 @@ impl Buffer {
             .collect();
         if patches.is_empty() {
             return;
+        }
+        // The marked text moves with the text, like a selection: text inserted at its edges stays outside.
+        if let Some((composer, marked)) = self.marked.take() {
+            let moved = patches.iter().fold(marked, |range, patch| {
+                patch.move_offset(range.start, Side::After)
+                    ..patch.move_offset(range.end, Side::Before)
+            });
+            self.marked = (moved.start < moved.end).then_some((composer, moved));
         }
         let snapshot = self.document.snapshot();
         for (i, patch) in patches.iter().enumerate() {

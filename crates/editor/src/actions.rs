@@ -48,5 +48,7 @@ gpui_kit::actions!(
         Paste,
         Undo,
         Redo,
+        /// Opens the panel of emoji and symbols of the system.
+        ShowCharacterPalette,
     ]
 );

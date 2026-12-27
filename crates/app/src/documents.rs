@@ -198,6 +198,10 @@ impl Documents {
                     real,
                     _buffer: cx.observe(&buffer, |this: &mut OpenFile, buffer, cx| {
                         let modified = buffer.read(cx).is_modified();
+                        // A check waits while a composition runs, and goes on when it ends.
+                        if this.wanted.check && buffer.read(cx).marked().is_none() {
+                            this.run(cx);
+                        }
                         if this.modified == modified {
                             return;
                         }
@@ -243,6 +247,9 @@ impl Documents {
             .iter()
             .map(|file| {
                 file.update(cx, |file, cx| {
+                    // A save first ends a composition where it is.
+                    file.buffer
+                        .update(cx, |buffer, cx| buffer.commit_composition(cx));
                     file.wanted.save = true;
                     file.run(cx);
                     file.work()
@@ -375,6 +382,8 @@ impl OpenFile {
     }
 
     fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        self.buffer
+            .update(cx, |buffer, cx| buffer.commit_composition(cx));
         self.wanted.answer = Some(answer);
         self.run(cx);
     }
@@ -454,7 +463,9 @@ impl OpenFile {
                 },
             });
         }
-        if mem::take(&mut self.wanted.check) {
+        // Whether a composition is in the text or not decides between a reload and a conflict, so a check waits
+        // for its end. The buffer then notifies, and the check goes on.
+        if buffer.marked().is_none() && mem::take(&mut self.wanted.check) {
             return Some(Job::Check {
                 known: self.known.clone(),
                 permission: mem::take(&mut self.wanted.permission),
@@ -511,11 +522,15 @@ impl OpenFile {
                             }),
                             Text::Other => false,
                         };
+                        let buffer = self.buffer.read(cx);
                         if applied {
                             self.known = Some(disk);
                             self.format = format;
                             self.disk = Disk::Seen;
-                        } else if self.buffer.read(cx).is_modified() {
+                        } else if buffer.marked().is_some() {
+                            // A composition started during the check: look again when it ends.
+                            self.wanted.check = true;
+                        } else if buffer.is_modified() {
                             self.disk = Disk::Conflict;
                         } else {
                             // The text moved after the job started, but without unsaved changes: look again.
