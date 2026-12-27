@@ -11,6 +11,12 @@ publish = false
 
 [workspace.dependencies]
 gpui-kit = "=1.1.0"
+notify = "9.0.1"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# The same version as in GPUI Kit. See D10 in docs/ARCHITECTURE.md.
+ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_utf16", "simd"] }
+tempfile = "3.27.0"
+unicode-segmentation = "1.14.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

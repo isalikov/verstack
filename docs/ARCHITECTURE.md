@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, only `app` exists: it opens an empty window. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `app` opens an empty window. `text` and `project` are contracts: types and functions without code. When a part is built, change this file to match the code.
 
 ## Layers
 
@@ -54,7 +54,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D9. Files are safe.** Verstack saves to a temporary file and then renames it. It finds a change on disk and does not write over it without a question.
 
-**D10. The rope is ropey 2.0.0-beta.1, behind our own types.** Its positions are bytes, as in D3, and a snapshot is a clone. All candidates are fast enough, so safety and the interface decide. The published crop 0.4.3 has a data race when another thread drops a snapshot. ropey 1 counts characters, so each edit converts positions. ropey 2 is a beta: we pin the exact version, and no other crate sees its types.
+**D10. The rope is ropey 2.0.0-beta.1, behind our own types.** Its positions are bytes, as in D3, and a snapshot is a clone. All candidates are fast enough, so safety and the interface decide. The published crop 0.4.3 has a data race when another thread drops a snapshot. ropey 1 counts characters, so each edit converts positions. ropey 2 is a beta: we pin the exact version, and no other crate sees its types. GPUI Kit 1.1.0 uses the same version.
 
 | 200,000 lines, 9.6 MB, M2 Pro | ropey 1.6.1 | ropey 2.0.0-beta.1 | crop 0.4.3 |
 |---|---|---|---|
