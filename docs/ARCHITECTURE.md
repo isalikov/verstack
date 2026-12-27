@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `app` opens an empty window. `text` and `project` are ready. `syntax` is a contract: types and functions without code. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `app` opens an empty window. `text`, `project` and `syntax` (for Rust) are ready. The others do not exist yet. When a part is built, change this file to match the code.
 
 ## Layers
 
