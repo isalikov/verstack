@@ -2,14 +2,15 @@
 
 ## Now
 
-**Stage 1, step 2.** Step 1 is done: `mise run dev` opens an empty window, and `mise run check` passes. The first build takes 3 minutes, a build after a small change 1 second.
-
-Next: the contracts of `text`, `project` and `syntax`, then the code of `text` and `project`.
+**Stage 1, step 2.** Steps 1 and 3 are done. `text` is in work: the contract is in `crates/text/src/lib.rs`. The contract of `syntax` is ready, and its code starts when `text` is accepted. The editor is described in [specs/editor.md](specs/editor.md).
 
 Not finished, for step 6:
 
 - The program has no logger, so an error at the start of the window prints nothing.
 - The icon `assets/icon.icns` shows in the Dock only when Verstack is a macOS application bundle. No command builds one yet.
+- Compare the paths of the watcher with the real paths of open files. A folder in a report stands for all that is in it.
+- The watcher does not see files behind a link that goes out of the project. Check open files also when the window becomes active.
+- After `Change::Everything`, check that the watcher still works if the root is a new folder, or call `watch` again.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 
@@ -18,8 +19,8 @@ Update this section at the end of each session: the current step, what is not fi
 | Step | Result | State |
 |---|---|---|
 | 1 | Cargo workspace, a window with GPUI Kit, `mise run check` passes | done |
-| 2 | `text`: document, edits, undo, anchors, selections, snapshots | next |
-| 3 | `project`: open a folder, read, save, see changes on disk | |
+| 2 | `text`: document, edits, undo, anchors, selections, snapshots | in work |
+| 3 | `project`: open a folder, read, save, see changes on disk | done |
 | 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | |
 | 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | |
 | 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | |

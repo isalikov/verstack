@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `app` opens an empty window. `text`, `project` and `syntax` are contracts: types and functions without code. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `app` opens an empty window. `project` is ready. `text` and `syntax` are contracts: types and functions without code. When a part is built, change this file to match the code.
 
 ## Layers
 
@@ -52,7 +52,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D8. The index is ours.** tree-sitter gives symbols for each language, and oxc can add more for JavaScript and TypeScript. redb keeps them on disk. oxc does not check types: that stays with the TypeScript server.
 
-**D9. Files are safe.** Verstack saves to a temporary file and then renames it. It finds a change on disk and does not write over it without a question.
+**D9. Files are safe.** Verstack saves to a temporary file and then renames it. It finds a change on disk and does not write over it without a question. A write must name the state of the file that the caller saw last, so there is no way to write blindly. The state is the length and a hash of the content, not the time. A change between the last check and the rename can still be lost: this takes 0.03 ms for a file of 100 KB.
 
 **D10. The rope is ropey 2.0.0-beta.1, behind our own types.** Its positions are bytes, as in D3, and a snapshot is a clone. All candidates are fast enough, so safety and the interface decide. The published crop 0.4.3 has a data race when another thread drops a snapshot. ropey 1 counts characters, so each edit converts positions. ropey 2 is a beta: we pin the exact version, and no other crate sees its types. GPUI Kit 1.1.0 uses the same version.
 
