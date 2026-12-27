@@ -44,6 +44,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - `cx.active_window()` is `None` while the application is not active. Do not use it in the handler of an action.
 - `cx.set_menus` reads the keymap. Bind the keys first, so that the menu shows them.
 - `Window::prompt` on macOS: Return presses the first button, ⎋ presses `Cancel`, and Space presses the last button that is not `Cancel`. Only one prompt can be open in a window.
+- Do not start a program in `background_spawn`. The threads of the background executor on macOS block signals, and a child of `std::process::Command` takes the signal mask of the thread that starts it. The child then ignores SIGTERM. Start it on the UI thread: this takes about 1 ms. This is important for language servers.
 - `gpui_kit::open_window` puts your view in the `Root` of the kit. It paints the background, the font and the text colour.
 - A frame of a view can come before the view gets the notification of another entity. If a view keeps positions of a text, it must compare the version and catch up at the start of each frame, action and mouse event.
 - To give our own elements the colours of the theme, use `cx.observe_global::<Theme>`. The change of the window appearance alone is not enough.
@@ -52,6 +53,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 ## Look at the result
 
 - `scripts/screenshot <file.png>` saves a picture of the Verstack window only. Do not take a picture of the full screen: it shows private things of the owner.
+- While the screen is locked or asleep, macOS draws no window, and `scripts/screenshot` gives an empty one with a title. This is not a defect. The driver draws also then.
 - Do not send keys through System Events: they go to the program that the owner uses.
 - The driver of the kit sends keys and takes pictures without focus. Build with `scripts/heavy cargo build --bin verstack --features gpui-kit/driver`. Then write commands to the standard input:
 
@@ -60,7 +62,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 ```
 
 - The program with the driver stops when the input closes. Its pictures have no title bar. Its keys do not go through the menu of macOS. A picture takes about 0.5 s in a debug build. A script that changes the disk between commands must wait until the PNG file is complete.
-- Useful commands: `click x y count=2 mods=alt+shift`, `down`, `move` and `up` for a drag by words, `drag x1 y1 x2 y2`, `scroll x y dx dy pixel`, `type text`, `wait 500`, `appearance dark`. Positions are in points, and the picture has two pixels for each point.
+- Useful commands: `click x y count=2 mods=alt+shift`, `click x y right`, `down`, `move` and `up` for a drag by words, `drag x1 y1 x2 y2`, `scroll x y dx dy pixel`, `type text`, `wait 500`, `appearance dark`. Positions are in points, and the picture has two pixels for each point.
 - With `GPUI_KIT_DRIVER` the program draws only when a command asks for it, and each frame is a full one. Thus the driver measures the cost of a frame, not how many frames a person sees.
 - A release build needs `--features gpui-kit/driver-in-release`. Without it the driver does not start, and a normal window opens.
 - The driver uses the real clipboard of the owner. Do not send ⌘C, ⌘X or ⌘V to it. Test the clipboard on the test platform of GPUI (`gpui-kit` with `test-support`), which has its own: `TestAppContext::single()`, `add_window_view`, `dispatch_action`. There a test can also put an event between a change and the next frame.
