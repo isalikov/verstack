@@ -57,6 +57,34 @@ fn a_change_on_disk_keeps_folders_open_and_moves_a_removed_selection() {
     assert_eq!(names(&tree), ["a/", " new.txt", "d.txt"]);
 }
 
+/// Select In (2.4) expands folders that were never listed, so it ends after their listings. The mistake: the person
+/// presses a key while a listing runs, and then the late reveal takes the selection back.
+#[test]
+fn a_reveal_waits_for_listings_and_gives_way_to_a_key() {
+    let (_dir, root) = temp_root();
+    for folder in ["a/b", "c"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for file in ["a/b/x.txt", "c/z.txt", "y.txt"] {
+        fs::write(root.join(file), "").unwrap();
+    }
+    let (mut tree, job) = Tree::new(root.clone());
+    settle(&mut tree, job);
+
+    let x = root.join("a/b/x.txt");
+    let job = tree.reveal(&x);
+    settle(&mut tree, job);
+    assert_eq!(selected(&tree), Some(x.as_path()));
+    assert!(tree.take_revealed());
+
+    let job = tree.reveal(&root.join("c/z.txt"));
+    tree.select_next();
+    let chosen = selected(&tree).map(Path::to_path_buf);
+    settle(&mut tree, job);
+    assert_eq!(selected(&tree).map(Path::to_path_buf), chosen);
+    assert!(!tree.take_revealed());
+}
+
 /// Trees break when changes on disk, listings, reports and clicks come in any order. After all
 /// reports and listings, the rows are a fresh listing of the disk, and each folder that the person
 /// expanded is still expanded. On the way, the first visible row stays at its place, and the

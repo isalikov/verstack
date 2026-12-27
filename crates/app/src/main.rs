@@ -2,6 +2,7 @@ mod close;
 mod documents;
 mod keymap;
 mod layout;
+mod new_file;
 mod split;
 mod tab;
 mod tool_window;

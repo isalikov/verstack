@@ -347,15 +347,6 @@ pub fn may_write(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Creates a folder and the folders above it that do not exist. If the path exists, gives `AlreadyExists` and
-/// changes nothing.
-pub fn create_folder(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::create_dir(path)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,

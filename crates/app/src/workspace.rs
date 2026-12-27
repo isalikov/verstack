@@ -2,15 +2,17 @@
 //! `docs/specs/window.md`.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
-    fs,
-    os::unix::fs::MetadataExt as _,
+    fs, io,
+    os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 use futures::{StreamExt as _, channel::mpsc, future::Shared};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
+use gpui_kit::component::empty::{Empty, EmptyContent, EmptyHeader, EmptyTitle};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Theme, WindowExt as _, v_flex};
@@ -23,6 +25,7 @@ use verstack_syntax::Highlight;
 use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
 use crate::layout::{Layout, Node, Side, SplitId};
+use crate::new_file::{self, Kind};
 use crate::split::{self, Drop};
 use crate::tab::{self, Tab};
 use crate::tool_window::{self, ToolWindow};
@@ -43,7 +46,11 @@ gpui_kit::actions!(
         ActivateProjectToolWindow,
         JumpToLastToolWindow,
         HideActiveToolWindow,
-        FocusEditor
+        FocusEditor,
+        Open,
+        New,
+        SelectIn,
+        ReloadAllFromDisk
     ]
 );
 
@@ -89,6 +96,8 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// `None` until the start path is known, and in an empty window.
     tool_window: Option<Entity<ToolWindow>>,
+    /// The start path is not known yet, so the window is not empty for Open….
+    starting: bool,
     tool_window_shown: bool,
     /// The real path of the project folder, and its identity when the watch started.
     root: Option<(PathBuf, Option<FolderId>)>,
@@ -157,6 +166,7 @@ impl Workspace {
             closing: None,
             notice: None,
             tool_window: None,
+            starting: false,
             tool_window_shown: true,
             root: None,
             layout: Layout::new(),
@@ -177,6 +187,7 @@ impl Workspace {
     /// Finds out on the background thread whether the path is a folder or a file. The window does
     /// not wait for it.
     fn start(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.starting = true;
         let folder = cx.background_spawn({
             let path = path.clone();
             async move {
@@ -185,8 +196,9 @@ impl Workspace {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let folder: std::io::Result<Option<PathBuf>> = folder.await;
+            let folder: io::Result<Option<PathBuf>> = folder.await;
             this.update_in(cx, |this, window, cx| {
+                this.starting = false;
                 match folder {
                     Ok(Some(root)) => {
                         let tool_window = cx.new(|cx| ToolWindow::new(Some(root.clone()), cx));
@@ -215,6 +227,53 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// The window shows no project and no file, and no start runs.
+    fn is_empty(&self) -> bool {
+        self.root.is_none() && self.layout.tabs().next().is_none() && !self.starting
+    }
+
+    /// Open… (section 1): the macOS folder chooser. Two choosers can be open at the same time.
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match chosen.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    log::warn!("Open…: {error}");
+                    None
+                }
+                _ => None,
+            };
+            if let Some(folder) = folder {
+                this.update_in(cx, |this, window, cx| this.open_folder(folder, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The answer of Open…: an empty window takes the folder, else a new process of Verstack opens it. Thus of two
+    /// answers in an empty window, the first fills it, and the second opens a new window.
+    fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_empty() {
+            self.notice = None;
+            self.start(folder, window, cx);
+            cx.notify();
+        } else if let Err(error) = new_process(&folder) {
+            let text = format!(
+                "Cannot start Verstack for “{}”: {}.",
+                folder.display(),
+                reason(&error)
+            );
+            window.push_notification(Notification::error(text).placement(MESSAGES), cx);
+        }
     }
 
     fn set_tool_window(
@@ -645,6 +704,92 @@ impl Workspace {
         })
     }
 
+    /// Select In ⌥F1 (2.4): shows the Project tool window and focuses it, and selects the row of the file of the
+    /// active tab.
+    fn select_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tool_window) = self.tool_window.clone() else {
+            return;
+        };
+        self.tool_window_shown = true;
+        tool_window
+            .read(cx)
+            .focus_handle()
+            .clone()
+            .focus(window, cx);
+        if let Some(path) = self.active().map(|tab| tab.read(cx).path().to_path_buf()) {
+            tool_window.update(cx, |tool_window, cx| tool_window.reveal(&path, cx));
+        }
+        cx.notify();
+    }
+
+    /// New… ⌘N (2.7): the list File, Directory, then the field of the name, for the folder that is selected in the
+    /// tree.
+    fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) =
+            (self.tool_window.as_ref()).and_then(|tool| tool.read(cx).selected_folder())
+        else {
+            return;
+        };
+        let field = cx.new(|cx| new_file::NewEntry::new(folder, window, cx));
+        let focus = field.read(cx).focus_handle();
+        let first = Cell::new(true);
+        let id = window.open_dialog(cx, {
+            let field = field.clone();
+            move |dialog, window, cx| {
+                if first.replace(false) {
+                    focus.focus(window, cx);
+                }
+                let (ok, cancel) = (field.clone(), field.clone());
+                dialog
+                    .title(field.read(cx).title())
+                    .w(px(360.))
+                    .child(field.clone())
+                    .on_ok(move |_, window, cx| {
+                        ok.update(cx, |field, cx| field.confirm(window, cx));
+                        false
+                    })
+                    // ⎋, the close button and a click beside the dialog wait for the write.
+                    .on_cancel(move |_, _, cx| !cancel.read(cx).busy())
+            }
+        });
+        // By its ID: another dialog can be on top by then.
+        cx.subscribe_in(
+            &field,
+            window,
+            move |this, _, created: &new_file::Created, window, cx| {
+                window.close_dialog_by_id(id, cx);
+                this.created(created, window, cx);
+            },
+        )
+        .detach();
+    }
+
+    /// After New…: the tree lists the folders of the path again and selects the row. A new file opens in the active
+    /// split; a new folder opens no tab. The watcher reports the path later; its listing gives the same row, and its
+    /// check finds the content that the open read.
+    fn created(
+        &mut self,
+        created: &new_file::Created,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = created.path.clone();
+        if let Some(tool_window) = &self.tool_window {
+            let new = path
+                .ancestors()
+                .take_while(|new| new.starts_with(&created.folder) && *new != created.folder)
+                .map(Path::to_path_buf)
+                .collect();
+            tool_window.update(cx, |tool_window, cx| {
+                tool_window.changed(&Change::Paths(new), cx);
+                tool_window.reveal(&path, cx);
+            });
+        }
+        if created.kind == Kind::File {
+            self.open(path, true, false, window, cx);
+        }
+    }
+
     /// ⌘W: closes the active tab, also when the focus is in a tool window.
     fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active().cloned() {
@@ -925,6 +1070,24 @@ fn collect_ids(node: &Node<Entity<Tab>>, ids: &mut Vec<SplitId>) {
     }
 }
 
+/// Starts Verstack again with the folder, as a process of its own (section 1). The child has its own process group,
+/// so ⌃C in the terminal of the parent does not end it, and it lives on when the parent quits. A thread waits for its
+/// end, so it does not stay a zombie while the parent runs.
+///
+/// Call it on the UI thread. The child gets the signal mask of the calling thread, and the background threads of GPUI
+/// block signals: a child started there ignores SIGTERM. The start takes about 1 ms.
+fn new_process(folder: &Path) -> io::Result<()> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg(folder)
+        .stdin(Stdio::null())
+        // The driver of GPUI Kit, for tests of the parent, would read the closed input and quit at once.
+        .env_remove("GPUI_KIT_DRIVER")
+        .process_group(0)
+        .spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// The device and the inode of a folder, or `None` if it is not there.
 fn folder_id(path: &std::path::Path) -> Option<FolderId> {
     let meta = fs::metadata(path).ok().filter(|meta| meta.is_dir())?;
@@ -984,6 +1147,13 @@ fn editor_style(cx: &App) -> EditorStyle {
         font_size,
         line_height: px((f32::from(font_size) * 1.5).round()),
     }
+}
+
+/// The button Open… of an empty window and of the tool window without a project (section 1).
+pub fn open_button() -> Button {
+    Button::new("open")
+        .label("Open…")
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx))
 }
 
 /// The file name, or the path if it has none.
@@ -1078,11 +1248,19 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
-            );
+            )
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
+            .on_action(cx.listener(|this, _: &SelectIn, window, cx| this.select_in(window, cx)))
+            // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
+            .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
+                this.changed(Change::Everything, cx)
+            }));
         if let Some(notice) = &self.notice {
             return root.child(
                 Empty::new()
-                    .header(EmptyHeader::new().title(EmptyTitle::new().child(notice.clone()))),
+                    .header(EmptyHeader::new().title(EmptyTitle::new().child(notice.clone())))
+                    .content(EmptyContent::new().child(open_button())),
             );
         }
         let Some(tool_window) = &self.tool_window else {

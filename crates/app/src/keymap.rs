@@ -4,11 +4,12 @@
 use gpui_kit::*;
 use verstack_editor::actions as editor;
 
+use crate::new_file;
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
     ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor, HideActiveToolWindow,
-    JumpToLastToolWindow, NextSplitter, PreviousSplitter, Quit, SaveAll, SelectNextTab,
-    SelectPreviousTab, SplitDown, SplitRight,
+    JumpToLastToolWindow, New, NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk,
+    SaveAll, SelectIn, SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -26,13 +27,21 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
         KeyBinding::new("f12", JumpToLastToolWindow, None),
+        KeyBinding::new("alt-f1", SelectIn, None),
+        KeyBinding::new("alt-cmd-y", ReloadAllFromDisk, None),
     ]);
     bind_tree_keys(cx);
+    bind_new_keys(cx);
     bind_editor_keys(cx);
     cx.set_menus([
         Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
+        // Open… has no key: ⌘O is Go to Class in the JetBrains keymap (decision 2).
         Menu::new("File").items([
+            MenuItem::action("New…", New),
+            MenuItem::action("Open…", Open),
+            MenuItem::separator(),
             MenuItem::action("Save All", SaveAll),
+            MenuItem::action("Reload All from Disk", ReloadAllFromDisk),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
@@ -41,6 +50,7 @@ pub fn init(cx: &mut App) {
             .items([MenuItem::submenu(Menu::new("Tool Windows").items([
                 MenuItem::action("Project", ActivateProjectToolWindow),
             ]))]),
+        Menu::new("Navigate").items([MenuItem::action("Select In…", SelectIn)]),
         Menu::new("Window").items([MenuItem::submenu(Menu::new("Editor Tabs").items([
             MenuItem::action("Split Right", SplitRight),
             MenuItem::action("Split Down", SplitDown),
@@ -64,8 +74,19 @@ fn bind_tree_keys(cx: &mut App) {
         KeyBinding::new("cmd-down", tool_window::JumpToSource, context),
         KeyBinding::new("cmd-enter", tool_window::ShowSource, context),
         KeyBinding::new("shift-enter", tool_window::OpenInRightSplit, context),
+        KeyBinding::new("cmd-n", New, context),
         KeyBinding::new("escape", FocusEditor, context),
         KeyBinding::new("shift-escape", HideActiveToolWindow, context),
+    ]);
+}
+
+/// The list of New… (section 2.7).
+fn bind_new_keys(cx: &mut App) {
+    let context = Some(new_file::KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("up", new_file::SelectOther, context),
+        KeyBinding::new("down", new_file::SelectOther, context),
+        KeyBinding::new("enter", new_file::Choose, context),
     ]);
 }
 

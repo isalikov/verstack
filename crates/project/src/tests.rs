@@ -179,18 +179,6 @@ fn write_keeps_the_link_and_the_mode() {
     assert_eq!(names(dir.path()), ["link.sh", "new", "run.sh", "usual"]);
 }
 
-/// New Directory must refuse a name that exists, else the person thinks that a new folder was made. `a/b` also
-/// makes the folder `a`.
-#[test]
-fn create_folder_makes_parents_and_refuses_an_existing_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a/b");
-    create_folder(&path).unwrap();
-    assert!(path.is_dir());
-    let err = create_folder(&path).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-}
-
 /// The Project tool window must show folders first, and numbers in names by value.
 #[cfg(unix)]
 #[test]

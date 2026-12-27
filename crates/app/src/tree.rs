@@ -12,6 +12,9 @@
 //!
 //! The view calls [`Tree::refresh`] first in each frame and in each command, as an editor calls
 //! `sync`.
+//!
+//! Select In ([`Tree::reveal`]) can wait for listings of the folders above the file. A command of
+//! the person before the end stops it, so a late reveal does not take the selection back.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -39,6 +42,10 @@ pub struct Tree {
     /// Always a file or a folder row, or nothing.
     selected: Option<Arc<Path>>,
     selected_ix: Option<usize>,
+    /// The path that Select In shows when the listings of the folders above it end.
+    revealing: Option<Arc<Path>>,
+    /// Select In selected its row, and the view did not scroll to it yet.
+    revealed: bool,
 }
 
 struct Folder {
@@ -130,6 +137,8 @@ impl Tree {
             dirty: true,
             selected: None,
             selected_ix: None,
+            revealing: None,
+            revealed: false,
         };
         let job = tree.expand(&root);
         (tree, job)
@@ -203,6 +212,7 @@ impl Tree {
 
     /// Expands a collapsed folder, collapses an expanded one.
     pub fn toggle(&mut self, path: &Path) -> Option<Job> {
+        self.revealing = None;
         if self.folders.get(path).is_some_and(|folder| folder.expanded) {
             self.collapse(path);
             None
@@ -213,6 +223,7 @@ impl Tree {
 
     /// Selects a file or a folder row. Another path changes nothing.
     pub fn select(&mut self, path: &Path) {
+        self.revealing = None;
         self.fresh();
         if let Some(ix) = self.index_of(path) {
             self.select_ix(ix);
@@ -229,6 +240,7 @@ impl Tree {
 
     /// ↓: the next file or folder row. The last row stays.
     pub fn select_next(&mut self) {
+        self.revealing = None;
         self.fresh();
         let from = self.selected_ix.map_or(0, |ix| ix + 1);
         if let Some(ix) = (from..self.rows.len()).find(|&ix| self.rows[ix].is_entry()) {
@@ -238,6 +250,7 @@ impl Tree {
 
     /// ↑: the previous file or folder row. The first row stays.
     pub fn select_previous(&mut self) {
+        self.revealing = None;
         self.fresh();
         let to = self.selected_ix.unwrap_or(self.rows.len());
         if let Some(ix) = (0..to).rev().find(|&ix| self.rows[ix].is_entry()) {
@@ -247,6 +260,7 @@ impl Tree {
 
     /// →: a collapsed folder expands; in an expanded folder its first row becomes selected.
     pub fn right(&mut self) -> Option<Job> {
+        self.revealing = None;
         self.fresh();
         let ix = self.selected_ix?;
         let row = &self.rows[ix];
@@ -272,6 +286,7 @@ impl Tree {
 
     /// ←: an expanded folder collapses; on another row the folder above becomes selected.
     pub fn left(&mut self) {
+        self.revealing = None;
         self.fresh();
         let Some(ix) = self.selected_ix else {
             return;
@@ -286,6 +301,64 @@ impl Tree {
         {
             self.select_ix(parent);
         }
+    }
+
+    /// Select In (2.4): expands the folders above the path and selects its row. A folder that is not
+    /// listed, or whose listing runs, is listed first: [`Tree::listed`] goes on with the reveal. A
+    /// path outside the root, or behind a folder that is gone, changes nothing.
+    pub fn reveal(&mut self, path: &Path) -> Option<Job> {
+        self.revealing = Some(path.into());
+        self.advance()
+    }
+
+    /// True once after a reveal selected its row: then the view scrolls to it.
+    pub fn take_revealed(&mut self) -> bool {
+        mem::take(&mut self.revealed)
+    }
+
+    /// The next step of a reveal: the listing to wait for, or the end.
+    fn advance(&mut self) -> Option<Job> {
+        let target = self.revealing.clone()?;
+        if !target.starts_with(&self.root) {
+            self.revealing = None;
+            return None;
+        }
+        let mut folders: Vec<&Path> = target
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| folder.starts_with(&self.root))
+            .collect();
+        folders.reverse();
+        for folder in folders {
+            let Some(folder) = self.folder_arc(folder) else {
+                self.revealing = None;
+                return None;
+            };
+            // A folder that cannot be read ends the reveal. A new listing of it would end in the
+            // same place, again and again.
+            let failed = self
+                .folders
+                .get(&folder)
+                .is_some_and(|state| matches!(state.content, Content::Failed(_)) && !state.running);
+            if failed {
+                self.revealing = None;
+                return None;
+            }
+            if let Some(job) = self.expand(&folder) {
+                return Some(job);
+            }
+            let state = &self.folders[&folder];
+            if state.running || !matches!(state.content, Content::Entries(_)) {
+                return None;
+            }
+        }
+        self.revealing = None;
+        self.fresh();
+        if let Some(ix) = self.index_of(&target) {
+            self.select_ix(ix);
+            self.revealed = true;
+        }
+        None
     }
 
     /// Call it 300 ms after a listing started: if the first listing of the folder still runs, it
@@ -342,8 +415,8 @@ impl Tree {
     }
 
     /// Applies the result of a listing (2.5.3, 2.5.4). Gives one more listing to run if a report
-    /// came while it ran.
-    pub fn listed(&mut self, done: Done) -> Option<Job> {
+    /// came while it ran, and the next listing of a reveal.
+    pub fn listed(&mut self, done: Done) -> Vec<Job> {
         let Done {
             folder: path,
             listing,
@@ -358,7 +431,9 @@ impl Tree {
                 Some(parent.join(path.file_name()?).into())
             })
         });
-        let state = self.folders.get_mut(&path)?;
+        let Some(state) = self.folders.get_mut(&path) else {
+            return Vec::new();
+        };
         state.running = false;
         state.loading = false;
         let mut again = mem::take(&mut state.again);
@@ -391,7 +466,13 @@ impl Tree {
                 }
             }
         }
-        if again { self.start(&path) } else { None }
+        let mut jobs: Vec<Job> = again
+            .then(|| self.start(&path))
+            .flatten()
+            .into_iter()
+            .collect();
+        jobs.extend(self.advance());
+        jobs
     }
 
     /// The new entries of a listed folder.

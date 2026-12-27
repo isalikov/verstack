@@ -26,7 +26,7 @@ The owner starts Verstack on this repository, finds files in the Project tool wi
 
 - **While the root folder is read**, the tree shows the root row. If the listing takes more than 300 ms, a row "Loading…" appears under it (proposal). The window never waits for the disk.
 - **A file without a project.** JetBrains 2026.3 opens such a file on its Home screen [FW]. Verstack does not watch the folder of the file, because that folder can be the home folder. It checks the file when the window becomes active (section 5).
-- **Open…** is in the File menu. In the JetBrains keymap ⌘O is Go to Class, and Open… has no key [KM]; see decision 2. Open… shows the macOS folder chooser. If the window is empty, the folder opens in it. Else a new window opens, as a new process of Verstack (proposal). JetBrains asks "New Window" or "This Window" by default [OP]. A window that already shows that folder comes to the front: Later. Files in Open… are Later.
+- **Open…** is in the File menu. In the JetBrains keymap ⌘O is Go to Class, and Open… has no key [KM]; see decision 2. Open… shows the macOS folder chooser. If the window is empty, the folder opens in it. Else a new window opens, as a new process of Verstack (proposal). If it does not start, a notification says "Cannot start Verstack for “‹folder›”: ‹reason›." JetBrains asks "New Window" or "This Window" by default [OP]. A window that already shows that folder comes to the front: Later. Files in Open… are Later.
 - **Title**: "‹project› – ‹file of the active tab›" (proposal). While a document of the window has unsaved changes, the close button of the window shows the macOS "edited" dot (proposal).
 - Two windows do not share documents: each is on its own, like two processes ("Edges"). A switch between them saves one and checks the other.
 - Each start of `verstack` is a separate process. One process for all windows is Later.
@@ -78,7 +78,7 @@ When the tool window gets focus, the selected row stays selected. If no row is s
 
 #### 2.4 Select the file of the active tab
 
-- **Select In…** ⌥F1 shows a list of targets in JetBrains, and the Project view is one of them [KM]. Proposal: in stage 1, ⌥F1 goes straight to the Project tool window, because it is the only target. It shows the tool window, expands the folders above the file, selects the row and focuses the tree. S1.
+- **Select In…** ⌥F1 shows a list of targets in JetBrains, and the Project view is one of them [KM]. Proposal: in stage 1, ⌥F1 goes straight to the Project tool window, because it is the only target. It shows the tool window, expands the folders above the file, selects the row and focuses the tree. If the person uses the tree before the folders are read, the selection of the person stays. S1.
 - It scrolls only if the row is not visible. Then the row goes to the middle (proposal; lessons [I137099], [I127827]).
 - **Always Select Opened File** selects the file of each new active tab. It is an option, and the documentation tells how to turn it on [PT]. Later. Lessons: the tree jumped back to an old file after a switch from another application [I122818], and it scrolled while the row was visible [I137099]. Zed selects by default, but never files that Git ignores [ZS].
 
@@ -114,8 +114,22 @@ Stage 1, proposal:
 | Action | Key | Behaviour | Stage |
 |---|---|---|---|
 | New File | ⌘N, then File | A field asks for the name. The file goes into the selected folder, or into the folder of the selected file. `a/b.rs` also creates the folder `a`. ⏎ creates an empty file, opens it in the active split and selects its row. If the name exists, the field says "“b.rs” already exists", and Verstack writes nothing. ⎋ cancels. | S1 |
-| New Directory | ⌘N, then Directory | The same for a folder. | S1 |
+| New Directory | ⌘N, then Directory | The same for a folder. It opens no tab. | S1 |
 | Rename, Delete, Cut, Copy, Paste, drag and drop | ⇧F6, ⌘⌫ | Delete asks first and moves to the Trash. | Later |
+
+**Names.** Verstack removes spaces at both ends of the name. The field says why it refuses a name:
+
+- nothing, or an empty part as in `a//b`: "Enter a name.";
+- `/` at the start: "The name cannot start with “/”.";
+- a part `.` or `..`: "The name cannot have the part “..”.", so the new file stays inside the folder;
+- a name that exists, also with other capital letters if the file system ignores case: "“b.rs” already exists";
+- an error of the system: "Cannot create “b.rs”: ‹reason›."
+
+Verstack creates only the folders that the name has. If the chosen folder is gone, the field says "Cannot create “b.rs”: No such file or directory." Verstack does not make the folder again: after a move of the project, the new file would start a second, empty project at the old place. While the tool window says that the project folder is gone, ⌘N does nothing.
+
+While the write runs, ⎋ does not close the field. Thus a cancelled file never appears.
+
+A link to a folder counts as a folder of the project, also if it points outside.
 
 A new file closes the loop "create, edit, save" in the IDE. Rename and delete need rules for open documents and undo. In stage 1 the terminal does them, and the tree and the tabs follow (sections 2.5 and 5).
 
@@ -440,7 +454,7 @@ From [editor.md](editor.md), section 5:
 
 All of them block, so they run on a background thread.
 
-**New in `project`, small:** create a folder (New Directory); tell whether the person may write a file (case 7). Later: move to the Trash, rename.
+**New in `project`, small:** tell whether the person may write a file (case 7). Later: move to the Trash, rename.
 
 **From `text` and `editor`:**
 

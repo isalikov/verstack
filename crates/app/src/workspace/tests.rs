@@ -1,7 +1,10 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::{Cancel, Confirm};
 use gpui_kit::{
-    AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext, WindowHandle, base,
+    Action, AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
+    base,
 };
 
 use super::{CloseTab, CloseWindow, SplitRight, Start, Workspace, close};
@@ -306,4 +309,35 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
         snapshot.text(0..snapshot.len()).into_owned()
     });
     Some((typed, fs::read_to_string(&path).unwrap()))
+}
+
+/// Section 2.7. The mistake: ⎋ while New… writes closes the dialog, then the write ends, and the file that the person
+/// cancelled opens and takes the focus.
+#[test]
+fn escape_waits_for_the_write_of_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, workspace, window) = window(dir.path());
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    let dispatch = |action: Box<dyn Action>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.dispatch_action(action, cx))
+    };
+    let dialog = |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_entry(window, cx));
+    cx.run_until_parked();
+    dispatch(Box::new(Confirm { secondary: false }), cx);
+    cx.simulate_input("b.rs");
+    // The write waits for the executor, so ⎋ comes while it runs.
+    dispatch(Box::new(Confirm { secondary: false }), cx);
+    dispatch(Box::new(Cancel), cx);
+    assert!(dialog(cx), "⎋ waits for the write");
+
+    cx.run_until_parked();
+    assert!(!dialog(cx));
+    assert!(dir.path().join("b.rs").exists());
+    let tabs = workspace.read_with(cx, |workspace, cx| {
+        let names = workspace.layout.tabs().map(|tab| tab.read(cx).name());
+        names.collect::<Vec<_>>()
+    });
+    assert_eq!(tabs, ["b.rs"]);
 }

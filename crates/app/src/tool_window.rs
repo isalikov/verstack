@@ -1,6 +1,11 @@
 //! The Project tool window: the tree of the project folder. Section 2 of `docs/specs/window.md`.
 
-use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
@@ -9,6 +14,7 @@ use gpui_kit::*;
 use verstack_project::Change;
 
 use crate::tree::{Job, Kind, Row, Tree};
+use crate::workspace::open_button;
 
 gpui_kit::actions!(
     project_tree,
@@ -101,6 +107,7 @@ impl ToolWindow {
                     if let Some(tree) = &mut this.tree {
                         let again = tree.listed(done);
                         this.run(again, cx);
+                        this.scroll_to_revealed();
                         cx.notify();
                     }
                 })
@@ -153,6 +160,55 @@ impl ToolWindow {
         cx.notify();
     }
 
+    /// Select In (2.4). The row becomes selected when the listings of the folders above it end.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.sync();
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        let job = tree.reveal(path);
+        self.run(job, cx);
+        self.scroll_to_revealed();
+        cx.notify();
+    }
+
+    /// After a reveal: a row that is not visible goes to the middle (2.4).
+    fn scroll_to_revealed(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        if !tree.take_revealed() {
+            return;
+        }
+        self.sync();
+        let Some(ix) = self.tree.as_ref().and_then(Tree::selected_index) else {
+            return;
+        };
+        let visible = {
+            let scroll = self.scroll.0.borrow();
+            let top = -scroll.base_handle.offset().y;
+            let height = scroll.base_handle.bounds().size.height;
+            let row = ROW_HEIGHT * ix as f32;
+            row >= top && row + ROW_HEIGHT <= top + height
+        };
+        if !visible {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+    }
+
+    /// The folder for New…: the selected folder, or the folder of the selected file (2.7). `None` while the project
+    /// folder is gone, because then no row shows.
+    pub fn selected_folder(&self) -> Option<PathBuf> {
+        if self.gone {
+            return None;
+        }
+        let row = self.selected_row()?;
+        match row.kind {
+            Kind::File => row.path.parent().map(Path::to_path_buf),
+            _ => Some(row.path.to_path_buf()),
+        }
+    }
+
     fn selected_row(&self) -> Option<&Row> {
         let tree = self.tree.as_ref()?;
         tree.selected_index().map(|ix| &tree.rows()[ix])
@@ -172,7 +228,7 @@ impl ToolWindow {
         }
     }
 
-    fn click(&mut self, path: &Arc<std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
+    fn click(&mut self, path: &Arc<Path>, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         self.command(cx, |tree| {
             tree.select(path);
@@ -305,7 +361,10 @@ impl Render for ToolWindow {
         let note = |text: &'static str| div().p_4().text_color(theme.muted_foreground).child(text);
         let content = match &self.tree {
             _ if self.gone => note("The project folder was deleted or moved.").into_any_element(),
-            None => note("No project is open").into_any_element(),
+            None => v_flex()
+                .child(note("No project is open"))
+                .child(div().px_4().child(open_button()))
+                .into_any_element(),
             Some(tree) => div()
                 .flex_1()
                 .min_h_0()
