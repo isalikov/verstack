@@ -316,6 +316,32 @@ fn compare(path: &Path, known: &DiskState) -> io::Result<(DiskStatus, Option<fs:
     Ok((status, Some(meta)))
 }
 
+/// Whether the user may change the content of the file. Opens it for writing and writes nothing: the same test
+/// that [`write`] makes before the rename.
+pub fn may_write(path: &Path) -> io::Result<bool> {
+    // `File::open` waits forever on a named pipe.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    match File::options().write(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Creates a folder and the folders above it that do not exist. If the path exists, gives `AlreadyExists` and
+/// changes nothing.
+pub fn create_folder(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::create_dir(path)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,

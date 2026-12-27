@@ -1,10 +1,10 @@
 //! One open file: the document, its syntax and the columns of its lines. All views of the file share it.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use gpui_kit::{AppContext as _, Context, Task};
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
-use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId};
+use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
 use crate::columns::Columns;
 
@@ -23,6 +23,10 @@ pub struct Buffer {
     parser: Option<Parser>,
     syntax: Option<Syntax>,
     _parse: Task<()>,
+    /// The views refuse edits: the person may not write the file.
+    read_only: bool,
+    /// The undo steps that reloaded the file. The person must agree before one of them is undone.
+    reloads: HashSet<StepId>,
 }
 
 /// What [`Buffer::change`] does.
@@ -50,6 +54,8 @@ impl Buffer {
             parser: language.map(Parser::new),
             syntax: None,
             _parse: Task::ready(()),
+            read_only: false,
+            reloads: HashSet::new(),
         };
         measure(snapshot, vec![all], cx);
         buffer.parse(cx);
@@ -72,6 +78,44 @@ impl Buffer {
     pub fn mark_saved(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
         self.document.mark_saved(snapshot);
         cx.notify();
+    }
+
+    /// Puts the text of the file on disk in place of the text of `version`: `edits` make one from the other. It is
+    /// one undo step, and the views ask before they undo it. If the document has no undo history, it is no undo
+    /// step. Gives `false` and changes nothing if the document is no longer at `version`. The new text is saved.
+    pub fn reload(&mut self, version: Version, edits: Vec<Edit>, cx: &mut Context<Self>) -> bool {
+        let history = self.document.next_undo().is_some();
+        let step = StepId::new();
+        let Some(patch) = self.document.apply_at(version, edits, step, None) else {
+            return false;
+        };
+        if history {
+            self.reloads.insert(step);
+        } else {
+            self.document.forget_history();
+        }
+        self.document.mark_saved(&self.document.snapshot());
+        self.changed(&[patch], cx);
+        cx.notify();
+        true
+    }
+
+    /// The step of the reload that the next undo would revert.
+    pub(crate) fn reload_to_undo(&self) -> Option<StepId> {
+        let step = self.document.next_undo()?.step;
+        self.reloads.contains(&step).then_some(step)
+    }
+
+    /// While it is `true`, all views refuse edits. A reload still applies.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The newest syntax. It can be for an older version.

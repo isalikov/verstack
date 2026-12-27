@@ -3,12 +3,13 @@
 use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, Styled as _, Subscription, Task, UTF16Selection, Window, div, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollEvent, Styled as _, Subscription, Task, UTF16Selection, Window, div, px,
+    size,
 };
 use verstack_syntax::plain_selection_steps;
-use verstack_text::{Selection, Selections, Side, Snapshot, Version};
+use verstack_text::{Selection, Selections, Side, Snapshot, StepId, Version};
 
 use crate::{
     KEY_CONTEXT,
@@ -24,6 +25,12 @@ use crate::{
 };
 
 const BLINK: Duration = Duration::from_millis(500);
+
+/// ⌘Z would undo the reload from disk with this step. The view does not undo it: the owner of the view asks the
+/// person, and after a yes calls [`Editor::undo_reload`] with the step.
+pub struct AskUndoReload(pub StepId);
+
+impl EventEmitter<AskUndoReload> for Editor {}
 
 pub struct Editor {
     pub(crate) buffer: Entity<Buffer>,
@@ -281,6 +288,9 @@ impl Editor {
 
     /// Applies one edit command at all carets.
     fn transact(&mut self, kind: EditKind, transaction: Transaction, cx: &mut Context<Self>) {
+        if self.buffer.read(cx).is_read_only() {
+            return;
+        }
         let step = self.grouping.step(kind);
         let before = self.selections.clone();
         let changed = self.buffer.update(cx, |buffer, cx| {
@@ -385,6 +395,9 @@ impl Editor {
     }
 
     fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.buffer.read(cx).is_read_only() {
+            return;
+        }
         let (clip, transaction) = clipboard::cut(&self.snapshot(cx), &self.selections);
         write_clipboard(clip, cx);
         self.transact(EditKind::Alone, transaction, cx);
@@ -412,10 +425,26 @@ impl Editor {
             self.select(after, cx);
             return;
         }
+        if let Some(step) = self.buffer.read(cx).reload_to_undo() {
+            cx.emit(AskUndoReload(step));
+            return;
+        }
         self.revert(Change::Undo, cx);
     }
 
+    /// Undoes the reload with `step` after the person agreed. Does nothing if the next undo is no longer that
+    /// reload: another reload or an edit can come while the question is open.
+    pub fn undo_reload(&mut self, step: StepId, cx: &mut Context<Self>) {
+        self.sync(cx);
+        if self.buffer.read(cx).reload_to_undo() == Some(step) {
+            self.revert(Change::Undo, cx);
+        }
+    }
+
     fn revert(&mut self, change: Change, cx: &mut Context<Self>) {
+        if self.buffer.read(cx).is_read_only() {
+            return;
+        }
         let Some(reverted) = self
             .buffer
             .update(cx, |buffer, cx| buffer.change(change, cx))
@@ -880,6 +909,10 @@ impl EntityInputHandler for Editor {
             range: snapshot.utf16_offset(range.start)..snapshot.utf16_offset(range.end),
             reversed: primary.caret < primary.tail,
         })
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.buffer.read(cx).is_read_only()
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {

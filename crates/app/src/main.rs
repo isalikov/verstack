@@ -1,15 +1,29 @@
-use std::path::{Path, PathBuf};
+mod documents;
 
+use std::path::PathBuf;
+
+use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::component::Theme;
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{Buffer, Editor, EditorStyle, KEY_CONTEXT, actions as editor};
-use verstack_syntax::{Highlight, Language};
-use verstack_text::Document;
+use verstack_editor::{AskUndoReload, Editor, EditorStyle, KEY_CONTEXT, actions as editor};
+use verstack_syntax::Highlight;
 
-gpui_kit::actions!(verstack, [Quit, CloseWindow]);
+use crate::documents::{Disk, Documents, OpenFile, Unsaved};
+
+gpui_kit::actions!(
+    verstack,
+    [
+        Quit,
+        CloseWindow,
+        SaveAll,
+        LoadDiskVersion,
+        SaveMyVersion,
+        SaveAgain
+    ]
+);
 
 /// The file to open from the command line, for now: `verstack [--split] <file>`.
 struct Args {
@@ -44,11 +58,19 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-w", CloseWindow, None),
+                KeyBinding::new("cmd-s", SaveAll, None),
+                // For now the banners of the window part are keys.
+                KeyBinding::new("ctrl-alt-l", LoadDiskVersion, None),
+                KeyBinding::new("ctrl-alt-m", SaveMyVersion, None),
+                KeyBinding::new("ctrl-alt-a", SaveAgain, None),
             ]);
             bind_editor_keys(cx);
             cx.set_menus([
                 Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
-                Menu::new("File").items([MenuItem::action("Close Window", CloseWindow)]),
+                Menu::new("File").items([
+                    MenuItem::action("Save All", SaveAll),
+                    MenuItem::action("Close Window", CloseWindow),
+                ]),
             ]);
 
             cx.on_window_closed(|cx, _| {
@@ -202,10 +224,16 @@ enum Content {
     Editors(Vec<Entity<Editor>>),
 }
 
+/// A simple window until the window part exists: one file, its state in one line of text.
 struct MainWindow {
     focus_handle: FocusHandle,
     content: Content,
-    _subscriptions: [Subscription; 2],
+    documents: Entity<Documents>,
+    file: Option<Entity<OpenFile>>,
+    /// The files that the last ⌘S did not save.
+    message: Option<SharedString>,
+    _watcher: Option<verstack_project::Watcher>,
+    _subscriptions: Vec<Subscription>,
     _open: Task<()>,
 }
 
@@ -217,7 +245,7 @@ impl MainWindow {
         focus_handle.focus(window, cx);
 
         Theme::sync_system_appearance(Some(window), cx);
-        let subscriptions = [
+        let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
             }),
@@ -230,60 +258,204 @@ impl MainWindow {
                     }
                 }
             }),
+            // Section 5.2: save when the window stops being active, check when it becomes active.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.documents
+                        .update(cx, |documents, cx| documents.check_all(cx));
+                } else {
+                    this.documents
+                        .update(cx, |documents, cx| documents.save_all(cx))
+                        .detach();
+                }
+            }),
         ];
 
+        let documents = cx.new(|_| Documents::default());
         let (content, open) = match args.path {
-            Some(path) => (Content::Loading, open(path, args.split, window, cx)),
+            Some(path) => (
+                Content::Loading,
+                open(path, args.split, &documents, window, cx),
+            ),
             None => (Content::Empty, Task::ready(())),
         };
         Self {
             focus_handle,
             content,
+            documents,
+            file: None,
+            message: None,
+            _watcher: None,
             _subscriptions: subscriptions,
             _open: open,
         }
     }
+
+    fn show(
+        &mut self,
+        file: Entity<OpenFile>,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer = file.read(cx).buffer().clone();
+        let style = editor_style(cx);
+        let editors: Vec<_> = (0..if split { 2 } else { 1 })
+            .map(|_| cx.new(|cx| Editor::new(buffer.clone(), style.clone(), window, cx)))
+            .collect();
+        for editor in &editors {
+            // The window part asks question Q1 first. Until it exists, a reload is undone without a question.
+            let subscription = cx.subscribe(editor, |_, editor, ask: &AskUndoReload, cx| {
+                editor.update(cx, |editor, cx| editor.undo_reload(ask.0, cx));
+            });
+            self._subscriptions.push(subscription);
+        }
+        self._subscriptions
+            .push(cx.observe(&file, |_, _, cx| cx.notify()));
+        editors[0].read(cx).focus_handle(cx).focus(window, cx);
+        self.content = Content::Editors(editors);
+        self.file = Some(file);
+    }
+
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        let save = self
+            .documents
+            .update(cx, |documents, cx| documents.save_all(cx));
+        cx.spawn(async move |this, cx| {
+            let unsaved = save.await;
+            this.update(cx, |this, cx| {
+                this.message = (!unsaved.is_empty()).then(|| not_saved(&unsaved, cx).into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves the file first. A file that still has unsaved changes keeps the window open, until question Q3 of
+    /// the window part exists.
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.file.clone() else {
+            window.remove_window();
+            return;
+        };
+        let close = self
+            .documents
+            .update(cx, |documents, cx| documents.close(&file, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let closed = close.await;
+            this.update_in(cx, |this, window, cx| match closed {
+                Ok(true) => window.remove_window(),
+                // An open gave the file to this window again during the close.
+                Ok(false) => {}
+                Err(unsaved) => {
+                    this.message = Some(not_saved(&[unsaved], cx).into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn answer(
+        &mut self,
+        cx: &mut Context<Self>,
+        answer: fn(&mut OpenFile, &mut Context<OpenFile>),
+    ) {
+        if let Some(file) = &self.file {
+            file.update(cx, answer);
+        }
+    }
 }
 
-/// Reads the file in the background, then shows it in one view, or in two views of one buffer.
-fn open(path: PathBuf, split: bool, window: &mut Window, cx: &mut Context<MainWindow>) -> Task<()> {
+/// Reads the file in the background, then shows it in one view, or in two views of one buffer. Watches the folder
+/// of the file, so that changes from outside show without a switch of the window.
+fn open(
+    path: PathBuf,
+    split: bool,
+    documents: &Entity<Documents>,
+    window: &mut Window,
+    cx: &mut Context<MainWindow>,
+) -> Task<()> {
+    let read = documents.update(cx, |documents, cx| documents.open(path.clone(), cx));
     cx.spawn_in(window, async move |this, cx| {
-        let read = cx
-            .background_spawn(async move {
-                let file = verstack_project::read(&path).map_err(|error| describe(&path, error))?;
-                Ok::<_, String>((Document::new(&file.text), Language::of_path(&path)))
-            })
-            .await;
+        let file = read.await;
+        let opened = file.is_ok();
         this.update_in(cx, |this, window, cx| {
-            this.content = match read {
-                Ok((document, language)) => {
-                    let buffer = cx.new(|cx| Buffer::new(document, language, cx));
-                    let style = editor_style(cx);
-                    let editors: Vec<_> = (0..if split { 2 } else { 1 })
-                        .map(|_| {
-                            cx.new(|cx| Editor::new(buffer.clone(), style.clone(), window, cx))
-                        })
-                        .collect();
-                    editors[0].read(cx).focus_handle(cx).focus(window, cx);
-                    Content::Editors(editors)
+            match file {
+                Ok(file) => this.show(file, split, window, cx),
+                Err(error) => {
+                    let message = format!("Cannot open “{}”: {error}.", path.display());
+                    this.content = Content::Error(message.into());
                 }
-                Err(error) => Content::Error(error.into()),
-            };
+            }
             cx.notify();
         })
         .ok();
+        if !opened {
+            return;
+        }
+        // The documents compare real paths, so the watcher gets a real folder.
+        let (sender, mut changes) = mpsc::unbounded();
+        let watcher = cx
+            .background_spawn(async move {
+                let folder = path.canonicalize().ok()?.parent()?.to_path_buf();
+                verstack_project::watch(&folder, move |change| {
+                    sender.unbounded_send(change).ok();
+                })
+                .ok()
+            })
+            .await;
+        this.update(cx, |this, _| this._watcher = watcher).ok();
+        while let Some(change) = changes.next().await {
+            let changed = this.update(cx, |this, cx| {
+                this.documents
+                    .update(cx, |documents, cx| documents.changed(change, cx));
+            });
+            if changed.is_err() {
+                break;
+            }
+        }
     })
 }
 
-fn describe(path: &Path, error: verstack_project::ReadError) -> String {
-    let reason = match error {
-        verstack_project::ReadError::NotText => "the file is not UTF-8 text".to_owned(),
-        verstack_project::ReadError::TooLarge { bytes } => {
-            format!("the file is too large: {bytes} bytes")
+/// Message N2, for now as text.
+fn not_saved(unsaved: &[Unsaved], cx: &App) -> String {
+    let files: Vec<String> = unsaved
+        .iter()
+        .map(|unsaved| format!("{} ({:?})", name(unsaved.file.read(cx)), unsaved.reason))
+        .collect();
+    format!("Not saved: {}", files.join(", "))
+}
+
+fn name(file: &OpenFile) -> String {
+    file.path()
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// The state of the file in one line, until the window part draws tab marks and banners.
+fn state_line(file: &OpenFile, cx: &App) -> String {
+    let state = file.state(cx);
+    let mut parts = vec![name(file)];
+    if state.modified {
+        parts.push("unsaved changes".into());
+    }
+    match state.disk {
+        Disk::Seen => {}
+        Disk::Conflict => {
+            parts.push("changed on disk: ⌃⌥L Load Disk Version, ⌃⌥M Save My Version".into())
         }
-        verstack_project::ReadError::Io(error) => error.to_string(),
-    };
-    format!("Cannot open {}: {reason}", path.display())
+        Disk::Deleted => parts.push("deleted on disk: ⌃⌥A Save Again".into()),
+    }
+    if state.read_only {
+        parts.push("read-only".into());
+    }
+    if let Some(error) = state.save_error {
+        parts.push(format!("cannot save: {error}"));
+    }
+    parts.join(" · ")
 }
 
 impl Render for MainWindow {
@@ -291,7 +463,19 @@ impl Render for MainWindow {
         let root = v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_action(|_: &CloseWindow, window, _| window.remove_window());
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
+            .on_action(cx.listener(|this, _: &LoadDiskVersion, _, cx| {
+                this.answer(cx, OpenFile::load_disk_version)
+            }))
+            .on_action(cx.listener(|this, _: &SaveMyVersion, _, cx| {
+                this.answer(cx, OpenFile::save_my_version)
+            }))
+            .on_action(
+                cx.listener(|this, _: &SaveAgain, _, cx| this.answer(cx, OpenFile::save_again)),
+            );
         match &self.content {
             Content::Empty => {
                 root.child(Empty::new().header(
@@ -301,18 +485,33 @@ impl Render for MainWindow {
             Content::Loading => root,
             Content::Error(error) => root.p_4().child(error.clone()),
             Content::Editors(editors) => {
-                let border = Theme::global(cx).border;
-                root.child(
-                    h_flex()
-                        .size_full()
-                        .children(editors.iter().enumerate().map(|(i, editor)| {
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .min_w_0()
-                                .when(i > 0, |div| div.border_l_1().border_color(border))
-                                .child(editor.clone())
-                        })),
+                let theme = Theme::global(cx);
+                let line = self.file.as_ref().map(|file| {
+                    let mut line = state_line(file.read(cx), cx);
+                    if let Some(message) = &self.message {
+                        line = format!("{line} · {message}");
+                    }
+                    line
+                });
+                root.child(h_flex().flex_1().min_h_0().w_full().children(
+                    editors.iter().enumerate().map(|(i, editor)| {
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .when(i > 0, |div| div.border_l_1().border_color(theme.border))
+                            .child(editor.clone())
+                    }),
+                ))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .children(line),
                 )
             }
         }

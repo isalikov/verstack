@@ -263,6 +263,16 @@ impl Document {
         )
     }
 
+    /// Forgets undo and redo: the current text becomes the oldest state. A reload of a file that has no history
+    /// must leave no undo step, so the caller applies it and then calls this.
+    pub fn forget_history(&mut self) {
+        self.base_state = self.state();
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_bytes = 0;
+        self.open = None;
+    }
+
     /// Call it when the file on disk has the text of `snapshot`. The document can be newer.
     pub fn mark_saved(&mut self, snapshot: &Snapshot) {
         self.saved = self.state_at(snapshot.version);

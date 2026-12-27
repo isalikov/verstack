@@ -1,0 +1,654 @@
+//! The open files of one window: open, save, and follow the disk. Sections 5 and 6 of `docs/specs/window.md`.
+//!
+//! Each file has one queue of disk work, and one job of it runs at a time. Thus a report of the watcher waits for a
+//! running save and then compares the file with the state that the save returned (rule 5). A job takes its
+//! snapshot and the known disk state when it starts.
+
+use std::{
+    fmt, io, mem,
+    path::{Path, PathBuf},
+    slice,
+};
+
+use futures::{FutureExt as _, future::Shared};
+use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
+use verstack_editor::Buffer;
+use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
+use verstack_syntax::Language;
+use verstack_text::{Document, Edit, Snapshot};
+
+/// The open files of one window. Two windows do not share files: they act like two processes.
+#[derive(Default)]
+pub struct Documents {
+    files: Vec<Entity<OpenFile>>,
+}
+
+/// One open file. The entity notifies when its [`FileState`] changes.
+pub struct OpenFile {
+    /// The path as the person opened it, for the name.
+    path: PathBuf,
+    /// Links resolved, each name in the form that the disk keeps. Two opens of one real path give one file.
+    real: PathBuf,
+    buffer: Entity<Buffer>,
+    /// The state of the file that Verstack saw last; `None` after the file was deleted. It and `format` always
+    /// change together (rule 9).
+    known: Option<DiskState>,
+    format: Format,
+    disk: Disk,
+    read_only: bool,
+    save_error: Option<SharedString>,
+    wanted: Wanted,
+    /// The queue while a job runs. Callers wait for it.
+    work: Option<Shared<Task<()>>>,
+    modified: bool,
+    /// A close started, and no open gave the file since. Only then a close or a discard removes the file.
+    closing: bool,
+    _buffer: Subscription,
+}
+
+/// What the tab mark and the banner show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileState {
+    pub modified: bool,
+    pub disk: Disk,
+    pub read_only: bool,
+    /// The reason why the last save failed.
+    pub save_error: Option<SharedString>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disk {
+    /// The file on disk has the state that Verstack saw last.
+    Seen,
+    /// The file changed on disk, and the document has other unsaved text.
+    Conflict,
+    Deleted,
+}
+
+/// A file that still has unsaved changes after a save.
+pub struct Unsaved {
+    pub file: Entity<OpenFile>,
+    pub reason: Reason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Conflict,
+    Deleted,
+    ReadOnly,
+    CannotSave(SharedString),
+    /// Nothing blocks the file, but the person typed during the write. The next save writes it.
+    ChangedDuringSave,
+}
+
+/// Why a file cannot be opened. `Display` gives the reason of message B4.
+#[derive(Debug)]
+pub struct OpenError(pub ReadError);
+
+/// Work that waits for its turn in the queue of a file.
+#[derive(Default)]
+struct Wanted {
+    check: bool,
+    /// With the check, also ask whether the person may write the file.
+    permission: bool,
+    save: bool,
+    answer: Option<Answer>,
+}
+
+/// The buttons of the banners.
+#[derive(Clone, Copy)]
+enum Answer {
+    LoadDiskVersion,
+    SaveMyVersion,
+    SaveAgain,
+}
+
+/// One job of the queue. It runs on a background thread.
+enum Job {
+    /// Compares the file with `known` and reads it if it is other. `known: None` always reads. If `reload`, also
+    /// makes the edits from the snapshot to the text of the file.
+    Check {
+        known: Option<DiskState>,
+        permission: bool,
+        snapshot: Snapshot,
+        reload: bool,
+    },
+    /// Writes the snapshot over `expected`, or only where no file is if it is `None`.
+    Save {
+        snapshot: Snapshot,
+        format: Format,
+        expected: Option<DiskState>,
+    },
+    /// Save My Version: takes the state on disk now and writes over it.
+    SaveOver { snapshot: Snapshot, format: Format },
+}
+
+enum Done {
+    Checked {
+        found: Found,
+        may_write: Option<bool>,
+        snapshot: Snapshot,
+    },
+    Saved {
+        result: Result<DiskState, WriteError>,
+        snapshot: Snapshot,
+    },
+}
+
+/// What a check found on disk.
+enum Found {
+    /// The known state.
+    Same,
+    /// No file, or no regular file.
+    Deleted,
+    Other {
+        disk: DiskState,
+        format: Format,
+        text: Text,
+    },
+    /// The file exists but cannot be read as text. The document cannot show it.
+    Unreadable,
+}
+
+enum Text {
+    Equal,
+    /// The edits from the snapshot of the job to the text on disk.
+    Edits(Vec<Edit>),
+    /// Other text, and the job must not reload it.
+    Other,
+}
+
+impl Documents {
+    /// Reads the file in the background. If its real path is open, gives that file.
+    pub fn open(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<OpenFile>, OpenError>> {
+        cx.spawn(async move |this, cx| {
+            let (path, real, file, may_write) = cx
+                .background_spawn(async move {
+                    let real = path.canonicalize().map_err(ReadError::Io)?;
+                    let file = project::read(&real)?;
+                    let may_write = project::may_write(&real).map_err(ReadError::Io)?;
+                    Ok((path, real, file, may_write))
+                })
+                .await
+                .map_err(OpenError)?;
+            this.update(cx, |this, cx| {
+                let found = this.files.iter().find(|open| open.read(cx).real == real);
+                if let Some(open) = found.cloned() {
+                    // The open wins over a close that runs: a view shows the file again.
+                    open.update(cx, |open, _| open.closing = false);
+                    return open;
+                }
+                let language = Language::of_path(&path);
+                let buffer = cx.new(|cx| {
+                    let mut buffer = Buffer::new(Document::new(&file.text), language, cx);
+                    buffer.set_read_only(!may_write, cx);
+                    buffer
+                });
+                let open = cx.new(|cx| OpenFile {
+                    path,
+                    real,
+                    _buffer: cx.observe(&buffer, |this: &mut OpenFile, buffer, cx| {
+                        let modified = buffer.read(cx).is_modified();
+                        if this.modified != modified {
+                            this.modified = modified;
+                            cx.notify();
+                        }
+                    }),
+                    buffer,
+                    known: Some(file.disk),
+                    format: file.format,
+                    disk: Disk::Seen,
+                    read_only: !may_write,
+                    save_error: None,
+                    wanted: Wanted::default(),
+                    work: None,
+                    modified: false,
+                    closing: false,
+                });
+                this.files.push(open.clone());
+                open
+            })
+            .map_err(|_| OpenError(ReadError::Io(io::Error::other("the window is closed"))))
+        })
+    }
+
+    /// Saves the files that have unsaved changes and can be saved. Waits for the work that runs, then asks each
+    /// file again and gives the ones that still have unsaved changes (rule 10).
+    pub fn save(
+        &mut self,
+        files: &[Entity<OpenFile>],
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<Unsaved>> {
+        let work: Vec<_> = files
+            .iter()
+            .map(|file| {
+                file.update(cx, |file, cx| {
+                    file.wanted.save = true;
+                    file.run(cx);
+                    file.work()
+                })
+            })
+            .collect();
+        let files = files.to_vec();
+        cx.spawn(async move |_, cx| {
+            for work in work {
+                work.await;
+            }
+            cx.update(|cx| {
+                files
+                    .into_iter()
+                    .filter_map(|file| {
+                        let reason = file.read(cx).unsaved(cx)?;
+                        Some(Unsaved { file, reason })
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    pub fn save_all(&mut self, cx: &mut Context<Self>) -> Task<Vec<Unsaved>> {
+        let files = self.files.clone();
+        self.save(&files, cx)
+    }
+
+    /// A report of the watcher. Its paths must be real: give the watcher a real root. A folder stands for all
+    /// that is in it.
+    pub fn changed(&mut self, change: project::Change, cx: &mut Context<Self>) {
+        let paths = match change {
+            project::Change::Everything => return self.check_all(cx),
+            project::Change::Paths(paths) => paths,
+        };
+        for file in &self.files {
+            file.update(cx, |file, cx| {
+                if paths.iter().any(|path| file.real.starts_with(path)) {
+                    file.wanted.check = true;
+                    file.run(cx);
+                }
+            });
+        }
+    }
+
+    /// Checks the content of each file and whether the person may write it: when the window becomes active, and
+    /// for Reload All from Disk.
+    pub fn check_all(&mut self, cx: &mut Context<Self>) {
+        for file in &self.files {
+            file.update(cx, |file, cx| {
+                file.wanted.check = true;
+                file.wanted.permission = true;
+                file.run(cx);
+            });
+        }
+    }
+
+    /// Call it when the last view of the file closes. Saves the file, then closes it if it has no unsaved changes.
+    /// Else the file stays open, and the caller gets the reason for question Q2. Gives `Ok(false)` if an open gave
+    /// the file again during the close: then it stays open with its text, and there is nothing to ask.
+    pub fn close(
+        &mut self,
+        file: &Entity<OpenFile>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool, Unsaved>> {
+        file.update(cx, |file, _| file.closing = true);
+        let save = self.save(slice::from_ref(file), cx);
+        let file = file.clone();
+        cx.spawn(async move |this, cx| {
+            save.await;
+            // Ask the file now: the answer of the save can be old.
+            this.update(cx, |this, cx| {
+                let closing = file.read(cx).closing;
+                match file.read(cx).unsaved(cx) {
+                    Some(reason) if closing => Err(Unsaved {
+                        file: file.clone(),
+                        reason,
+                    }),
+                    _ => Ok(this.discard(&file, cx)),
+                }
+            })
+            .unwrap_or(Ok(true))
+        })
+    }
+
+    /// Closes the file without a save: the answer "Close and Lose Changes" of Q2 and Q3 after a close. Gives
+    /// `false` and keeps the file if an open gave it after the close started.
+    pub fn discard(&mut self, file: &Entity<OpenFile>, cx: &mut Context<Self>) -> bool {
+        if !file.read(cx).closing {
+            return false;
+        }
+        self.files.retain(|open| open != file);
+        true
+    }
+}
+
+impl OpenFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn buffer(&self) -> &Entity<Buffer> {
+        &self.buffer
+    }
+
+    pub fn state(&self, cx: &App) -> FileState {
+        FileState {
+            modified: self.buffer.read(cx).is_modified(),
+            disk: self.disk,
+            read_only: self.read_only,
+            save_error: self.save_error.clone(),
+        }
+    }
+
+    /// Reads the file and puts its text in place of the text of the person, as one undo step.
+    pub fn load_disk_version(&mut self, cx: &mut Context<Self>) {
+        self.answer(Answer::LoadDiskVersion, cx);
+    }
+
+    /// Writes the text of the person over the file as it is on disk now.
+    pub fn save_my_version(&mut self, cx: &mut Context<Self>) {
+        self.answer(Answer::SaveMyVersion, cx);
+    }
+
+    /// Creates the deleted file again with the text. Writes only if no file is at the path.
+    pub fn save_again(&mut self, cx: &mut Context<Self>) {
+        self.answer(Answer::SaveAgain, cx);
+    }
+
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        self.wanted.answer = Some(answer);
+        self.run(cx);
+    }
+
+    /// Why the file still has unsaved changes, if it has them.
+    fn unsaved(&self, cx: &App) -> Option<Reason> {
+        if !self.buffer.read(cx).is_modified() {
+            return None;
+        }
+        Some(match (self.disk, &self.save_error) {
+            (Disk::Conflict, _) => Reason::Conflict,
+            (Disk::Deleted, _) => Reason::Deleted,
+            (Disk::Seen, _) if self.read_only => Reason::ReadOnly,
+            (Disk::Seen, Some(error)) => Reason::CannotSave(error.clone()),
+            (Disk::Seen, None) => Reason::ChangedDuringSave,
+        })
+    }
+
+    /// The queue, to wait for it.
+    fn work(&self) -> Shared<Task<()>> {
+        self.work
+            .clone()
+            .unwrap_or_else(|| Task::ready(()).shared())
+    }
+
+    /// Starts the queue if it does not run. The first job starts now, so it takes the text of now.
+    fn run(&mut self, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
+        let Some(mut job) = self.next_job(cx) else {
+            return;
+        };
+        let real = self.real.clone();
+        let work = cx
+            .spawn(async move |this, cx| {
+                loop {
+                    let real = real.clone();
+                    let done = cx.background_spawn(async move { job.run(&real) }).await;
+                    let next = this.update(cx, |this, cx| {
+                        this.finish(done, cx);
+                        let next = this.next_job(cx);
+                        if next.is_none() {
+                            this.work = None;
+                        }
+                        next
+                    });
+                    match next {
+                        Ok(Some(next)) => job = next,
+                        _ => break,
+                    }
+                }
+            })
+            .shared();
+        self.work = Some(work);
+    }
+
+    fn next_job(&mut self, cx: &App) -> Option<Job> {
+        let buffer = self.buffer.read(cx);
+        let snapshot = buffer.snapshot();
+        let modified = buffer.is_modified();
+        let format = self.format;
+        if let Some(answer) = self.wanted.answer.take() {
+            return Some(match answer {
+                Answer::LoadDiskVersion => Job::Check {
+                    known: None,
+                    permission: false,
+                    snapshot,
+                    reload: true,
+                },
+                Answer::SaveMyVersion => Job::SaveOver { snapshot, format },
+                Answer::SaveAgain => Job::Save {
+                    snapshot,
+                    format,
+                    expected: None,
+                },
+            });
+        }
+        if mem::take(&mut self.wanted.check) {
+            return Some(Job::Check {
+                known: self.known.clone(),
+                permission: mem::take(&mut self.wanted.permission),
+                snapshot,
+                // Rule 1: a document with unsaved changes never reloads by itself.
+                reload: !modified,
+            });
+        }
+        // Automatic saves and ⌘S skip a file in conflict, deleted or read-only; the person decides.
+        if mem::take(&mut self.wanted.save)
+            && modified
+            && self.disk == Disk::Seen
+            && !self.read_only
+        {
+            return Some(Job::Save {
+                snapshot,
+                format,
+                expected: self.known.clone(),
+            });
+        }
+        None
+    }
+
+    fn finish(&mut self, done: Done, cx: &mut Context<Self>) {
+        match done {
+            Done::Checked {
+                found,
+                may_write,
+                snapshot,
+            } => {
+                if let Some(may_write) = may_write {
+                    self.read_only = !may_write;
+                    self.buffer
+                        .update(cx, |buffer, cx| buffer.set_read_only(!may_write, cx));
+                }
+                match found {
+                    Found::Same => self.disk = Disk::Seen,
+                    Found::Deleted => {
+                        self.known = None;
+                        self.disk = Disk::Deleted;
+                    }
+                    Found::Unreadable => self.disk = Disk::Conflict,
+                    Found::Other { disk, format, text } => {
+                        let applied = match text {
+                            // Rule 6: the same text is no conflict. The document takes the new format.
+                            Text::Equal => {
+                                self.buffer
+                                    .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
+                                true
+                            }
+                            // Rule 7: only at the version of the job.
+                            Text::Edits(edits) => self.buffer.update(cx, |buffer, cx| {
+                                buffer.reload(snapshot.version(), edits, cx)
+                            }),
+                            Text::Other => false,
+                        };
+                        if applied {
+                            self.known = Some(disk);
+                            self.format = format;
+                            self.disk = Disk::Seen;
+                        } else if self.buffer.read(cx).is_modified() {
+                            self.disk = Disk::Conflict;
+                        } else {
+                            // The text moved after the job started, but without unsaved changes: look again.
+                            self.wanted.check = true;
+                        }
+                    }
+                }
+            }
+            Done::Saved { result, snapshot } => match result {
+                Ok(disk) => {
+                    self.known = Some(disk);
+                    self.disk = Disk::Seen;
+                    self.save_error = None;
+                    // Text typed during the write stays unsaved.
+                    self.buffer
+                        .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
+                }
+                // The file is not in the known state: find out what it is now.
+                Err(WriteError::Changed) => self.wanted.check = true,
+                Err(WriteError::Io(error)) => self.save_error = Some(reason(&error).into()),
+            },
+        }
+        cx.notify();
+    }
+}
+
+impl Job {
+    fn run(self, real: &Path) -> Done {
+        match self {
+            Job::Check {
+                known,
+                permission,
+                snapshot,
+                reload,
+            } => Done::Checked {
+                found: check(real, known.as_ref(), &snapshot, reload),
+                may_write: permission.then(|| project::may_write(real).ok()).flatten(),
+                snapshot,
+            },
+            Job::Save {
+                snapshot,
+                format,
+                expected,
+            } => Done::Saved {
+                result: project::write(
+                    real,
+                    snapshot.chunks(0..snapshot.len()),
+                    format,
+                    expected.as_ref(),
+                ),
+                snapshot,
+            },
+            Job::SaveOver { snapshot, format } => {
+                let expected = match project::read(real) {
+                    Ok(file) => Some(file.disk),
+                    Err(ReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        let error = io::Error::other(OpenError(error).to_string());
+                        return Done::Saved {
+                            result: Err(WriteError::Io(error)),
+                            snapshot,
+                        };
+                    }
+                };
+                Done::Saved {
+                    result: project::write(
+                        real,
+                        snapshot.chunks(0..snapshot.len()),
+                        format,
+                        expected.as_ref(),
+                    ),
+                    snapshot,
+                }
+            }
+        }
+    }
+}
+
+fn check(real: &Path, known: Option<&DiskState>, snapshot: &Snapshot, reload: bool) -> Found {
+    if let Some(known) = known {
+        match project::status(real, known) {
+            Ok(DiskStatus::Same) => return Found::Same,
+            Ok(DiskStatus::Deleted) => return Found::Deleted,
+            Ok(DiskStatus::Changed) => {}
+            Err(_) => return Found::Unreadable,
+        }
+    }
+    let file = match project::read(real) {
+        Ok(file) => file,
+        // A file that became a folder or a pipe counts as deleted.
+        Err(ReadError::Io(error))
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Found::Deleted;
+        }
+        Err(_) => return Found::Unreadable,
+    };
+    let text = if equal(snapshot, &file.text) {
+        Text::Equal
+    } else if reload {
+        Text::Edits(snapshot.edits_to(&file.text))
+    } else {
+        Text::Other
+    };
+    Found::Other {
+        disk: file.disk,
+        format: file.format,
+        text,
+    }
+}
+
+fn equal(snapshot: &Snapshot, text: &str) -> bool {
+    let mut rest = text;
+    snapshot.len() == text.len()
+        && snapshot
+            .chunks(0..snapshot.len())
+            .all(|chunk| match rest.strip_prefix(chunk) {
+                Some(after) => {
+                    rest = after;
+                    true
+                }
+                None => false,
+            })
+}
+
+/// The message of an error of the system, without the number: "Permission denied".
+pub fn reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    match text.find(" (os error") {
+        Some(end) => text[..end].to_owned(),
+        None => text,
+    }
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const MB: u64 = 1024 * 1024;
+        match &self.0 {
+            ReadError::NotText => f.write_str("the file is not UTF-8 text"),
+            ReadError::TooLarge { bytes } => write!(
+                f,
+                "the file is too large ({} MB). The limit is {} MB",
+                bytes.div_ceil(MB),
+                project::MAX_FILE_BYTES / MB
+            ),
+            ReadError::Io(error) => f.write_str(&reason(error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -11,11 +11,17 @@ name = "verstack"
 path = "src/main.rs"
 
 [dependencies]
+futures.workspace = true
 gpui-kit.workspace = true
 verstack-editor.workspace = true
 verstack-project.workspace = true
 verstack-syntax.workspace = true
 verstack-text.workspace = true
+
+[dev-dependencies]
+# The test platform of GPUI: windows without a screen, and the files in a temporary folder.
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

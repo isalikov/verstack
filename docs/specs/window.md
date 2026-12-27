@@ -217,7 +217,7 @@ See decision 1. Verstack saves by itself like JetBrains, with fewer triggers in 
 - A save keeps the line ends, the BOM and the permissions of the file (`project::write`).
 - A save first commits the marked text of an input method ([editor.md](editor.md), section 6, item 9).
 - One save of a file runs at a time. A ⌘S during a save of that file runs once more after it, if the document changed in the meantime.
-- Automatic saves skip a document in conflict, deleted on disk or read-only (5.4, cases 4, 6 and 7). After a failed write they try again (case 8).
+- Automatic saves skip a document in conflict, deleted on disk, read-only or not readable (5.4, cases 4, 6, 7 and 13). After a failed write they try again (case 8).
 
 **Checks.** Verstack checks the open documents:
 
@@ -233,7 +233,7 @@ A check compares the file with the disk state that Verstack saw last, on a backg
 - The disk state that it saw last: the length and a hash of the bytes, from the last read or write (D9).
 - Whether the text has unsaved changes (`Document::is_modified`).
 - Whether a save of it runs.
-- A blocked state, if any: conflict, deleted, read-only, or "cannot save" with the reason.
+- A blocked state, if any: conflict, deleted, read-only, "cannot read" or "cannot save" with the reason.
 
 #### 5.4 Cases
 
@@ -242,15 +242,16 @@ A check compares the file with the disk state that Verstack saw last, on a backg
 | 1 | Saved, not changed on disk | Nothing. | Nothing. |
 | 2 | Unsaved changes, not changed on disk | A save writes with the known disk state. Then the state that the write returned becomes the known one, and the document is saved at the version that was written. Text typed during the write stays unsaved. | The dot goes away. |
 | 3 | Changed only on disk | Read the file in the background. Apply the difference as one transaction of small edits, so carets, scroll and anchors in unchanged parts stay ([editor.md](editor.md), "Edges"). It is one undo step if the document has history (section 6). If the person types before it applies, it does not apply, and case 4 follows. | The new text, within 1 s, without a question. Also in a tab that is not active. |
-| 4 | Changed on disk and in Verstack | No reload and no write. If the text on disk is the same as the document, this is no conflict: the disk state becomes the known one, and the document is saved [I2214] [I3141]. Else the document is in conflict. Automatic saves skip it. ⌘S skips it and shows message N2. | Banner B1 in each view, the conflict mark on the tab. |
+| 4 | Changed on disk and in Verstack | No reload and no write. If the text on disk is the same as the document, this is no conflict: the disk state becomes the known one, and the document is saved [I2214] [I3141]. Else the document is in conflict. If the person then undoes all changes, it is case 3 again. Automatic saves skip it. ⌘S skips it and shows message N2. | Banner B1 in each view, the conflict mark on the tab. |
 | 5 | Deleted on disk, no unsaved changes | Keep the tab and the text (decision 4). If a file comes back at the path, check it as in case 3. | The name struck through, banner B2a. |
 | 6 | Deleted on disk, unsaved changes | Never close the tab. Automatic saves skip it, because a save would create the file again. | The name struck through, banner B2b. |
 | 7 | Read-only: the person may not write the file | The view refuses edits. Verstack checks the permission when the file opens and when the window becomes active. If the document already has unsaved changes, they stay in Verstack: automatic saves skip it, ⌘S skips it and shows N2, and a close asks (cases 9 to 11). | A lock on the tab, banner B3. |
 | 8 | The write fails: no space, no permission for the folder, a disk error | The file on disk stays as it was, and no temporary file stays (D9). The document keeps its unsaved changes. The next trigger tries again. | Message N1, once per file until a save of it works or the person presses ⌘S. The error mark on the tab. |
-| 9 | The last view of a document with unsaved changes closes | Save it. If it still has unsaved changes after that, for any reason (cases 4, 6, 7, 8), ask question Q2. The tab closes only after the save or the answer. | Q2, or nothing. |
+| 9 | The last view of a document with unsaved changes closes | Save it. If it still has unsaved changes after that, for any reason (cases 4, 6, 7, 8, 13), ask question Q2. The tab closes only after the save or the answer. | Q2, or nothing. |
 | 10 | The window closes | Wait for running saves. Save all documents of the window. If a document still has unsaved changes after that, for any reason, ask Q3. | Q3, or nothing. |
 | 11 | Verstack quits with ⌘Q | The same as case 10, for all windows. | Q3 for quit, or nothing. |
-| 12 | macOS ends Verstack without asking it: Quit in the Dock menu, log out, shut down | Verstack can only try to save in 200 ms (GPUI). Documents in cases 4, 6, 7 and 8 lose their changes. Copies of unsaved text for recovery are Later. | Nothing. |
+| 12 | macOS ends Verstack without asking it: Quit in the Dock menu, log out, shut down | Verstack can only try to save in 200 ms (GPUI). Documents in cases 4, 6, 7, 8 and 13 lose their changes. Copies of unsaved text for recovery are Later. | Nothing. |
+| 13 | The file exists but Verstack cannot read it now: not UTF-8 text, too large, no permission to read | Keep the text and the tab. Saves skip it. A later check that can read the file continues with case 3 or 4. | A warning mark on the tab, banner B5. |
 
 #### 5.5 Questions and messages
 
@@ -293,6 +294,12 @@ Each question names the file, what happened and what each button does. "‹name�
 >
 > Cannot open “‹name›”: Permission denied.
 
+**B5. Cannot read any more** (a warning banner):
+
+> “‹name›” changed on disk, and Verstack cannot read it: the file is not UTF-8 text. Here is the last text that Verstack knows.
+
+It has no buttons: Verstack does not write over content that it cannot show.
+
 **N1. Cannot save** (an error notification that stays until the person closes it):
 
 > **Cannot save “‹name›”**
@@ -315,7 +322,7 @@ A click on it activates the tab of the first file.
 >
 > [Cancel] [Close and Lose Changes]
 
-The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes".
+The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot read the file on disk: ‹reason›.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes".
 
 **Q3. Close a window or quit with documents that Verstack cannot save** (a native question):
 
