@@ -2,9 +2,17 @@
 
 ## Now
 
-**Stage 1, step 6: the window.** Steps 1 to 5 are done, but a person has not tried input methods yet. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
+**Stage 1, step 6: the window.** Steps 1 to 5 are done, but a person has not tried input methods yet. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <folder>`, `mise run dev <file>` or `mise run dev --split <file>`.
 
-Step 6 follows [specs/window.md](specs/window.md), in this order: open files with saving and changes on disk, then the window with the Project tool window, tabs and splits. The lead made the decisions at the end of that file; the owner has not confirmed them. Open files, saving and changes on disk are in `crates/app/src/documents.rs`. The window of `main.rs` is temporary: one file, a line of text for its state, and keys in place of the banners. ⌘W, ⌘Q and the close button save first and keep the window if unsaved text is left. The red close button is not tried yet: the driver cannot click it. Question Q1 is there; nobody has pressed its buttons yet, because the driver cannot.
+Step 6 follows [specs/window.md](specs/window.md). The lead made the decisions at the end of that file; the owner has not confirmed them. The parts, in order:
+
+1. Open files, saving and changes on disk (`crates/app/src/documents.rs`): done.
+2. The window with the Project tool window (`workspace.rs`, `tool_window.rs`, `tree.rs`, `keymap.rs`): done. Checks 1 (without Open…), 2, 3, 4 and 6 passed with the driver.
+3. Tabs, banners, messages and the questions Q2 and Q3: next.
+4. Splits. `Editor::split` is ready. `--split` goes away then.
+5. Select in Project View, New File, Reload All from Disk, Open….
+
+Until part 3, the editor area shows one file, a line of text shows its state, and keys stand in for the banners. ⌘W, ⌘Q and the close button save first and keep the window if unsaved text is left. The red close button is not tried yet: the driver cannot click it. Question Q1 is there; nobody has pressed its buttons yet, because the driver cannot.
 
 Input methods are section 6 of [specs/editor.md](specs/editor.md). Tests call the text input functions in the order of macOS, but only a person can use a real input method: checks 12 to 16 and 21 to 23. One doubt needs them: after a save or a command during a composition, macOS may type the text a second time. GPUI has no function to stop a composition. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
@@ -14,9 +22,8 @@ In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tr
 
 Not finished, for step 6:
 
-- The program has no logger, so an error at the start of the window prints nothing.
 - `mise run app` builds `target/Verstack.app` with the icon. It takes no arguments from Finder, so it needs Open… to be useful.
-- After `Change::Everything`, check that the watcher still works if the root is a new folder, or call `watch` again.
+- A file with unsaved changes that goes away and comes back with the same content shows a conflict. It must not (specs/window.md, case 6).
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 

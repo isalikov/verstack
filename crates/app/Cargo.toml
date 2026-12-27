@@ -11,8 +11,10 @@ name = "verstack"
 path = "src/main.rs"
 
 [dependencies]
+env_logger.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
+log.workspace = true
 verstack-editor.workspace = true
 verstack-project.workspace = true
 verstack-syntax.workspace = true

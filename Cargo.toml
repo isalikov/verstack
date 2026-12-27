@@ -11,8 +11,10 @@ publish = false
 
 [workspace.dependencies]
 gpui-kit = "=1.1.0"
-# Already a dependency of GPUI. We use its channels.
+# Already dependencies of GPUI: its channels, its log and the logger.
+env_logger = "0.11.13"
 futures = "0.3.34"
+log = "0.4.35"
 notify = "9.0.1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The same version as in GPUI Kit. See D10 in docs/ARCHITECTURE.md.
@@ -62,3 +64,5 @@ tree-sitter = { opt-level = 3 }
 tree-sitter-rust = { opt-level = 3 }
 unicode-segmentation = { opt-level = 3 }
 unicode-width = { opt-level = 3 }
+# The listing of a folder with 50,000 entries for the Project tool window.
+verstack-project = { opt-level = 3 }

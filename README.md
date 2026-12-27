@@ -6,7 +6,7 @@
 
 Verstack follows the habits of JetBrains IDEs. It is written in Rust, and [GPUI](https://github.com/zed-industries/gpui) draws its interface.
 
-**State: the project has just started. `mise run dev <file>` opens one file, edits it and saves it. There is no project window yet.**
+**State: the project has just started. `mise run dev <folder>` shows the files of a project, and opens, edits and saves one file at a time. There are no tabs yet.**
 
 - [Product](docs/PRODUCT.md): what we make and for whom
 - [Architecture](docs/ARCHITECTURE.md): layers and decisions

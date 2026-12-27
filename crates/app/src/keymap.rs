@@ -1,0 +1,120 @@
+//! The keys and the menus. The keys come from the macOS keymap of JetBrains IDEs: `docs/specs/editor.md`
+//! and `docs/specs/window.md`.
+
+use gpui_kit::*;
+use verstack_editor::actions as editor;
+
+use crate::tool_window::{self, KEY_CONTEXT as TREE};
+use crate::workspace::{
+    ActivateProjectToolWindow, CloseWindow, FocusEditor, HideActiveToolWindow,
+    JumpToLastToolWindow, LoadDiskVersion, Quit, SaveAgain, SaveAll, SaveMyVersion,
+};
+
+/// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-s", SaveAll, None),
+        KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
+        KeyBinding::new("f12", JumpToLastToolWindow, None),
+        // For now the banners of the window part are keys.
+        KeyBinding::new("ctrl-alt-l", LoadDiskVersion, None),
+        KeyBinding::new("ctrl-alt-m", SaveMyVersion, None),
+        KeyBinding::new("ctrl-alt-a", SaveAgain, None),
+    ]);
+    bind_tree_keys(cx);
+    bind_editor_keys(cx);
+    cx.set_menus([
+        Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Save All", SaveAll),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("View")
+            .items([MenuItem::submenu(Menu::new("Tool Windows").items([
+                MenuItem::action("Project", ActivateProjectToolWindow),
+            ]))]),
+    ]);
+}
+
+/// Section 2.1 and 2.3 of `docs/specs/window.md`.
+fn bind_tree_keys(cx: &mut App) {
+    let context = Some(TREE);
+    cx.bind_keys([
+        KeyBinding::new("up", tool_window::SelectPrevious, context),
+        KeyBinding::new("down", tool_window::SelectNext, context),
+        KeyBinding::new("right", tool_window::Expand, context),
+        KeyBinding::new("left", tool_window::Collapse, context),
+        KeyBinding::new("enter", tool_window::JumpToSource, context),
+        KeyBinding::new("f4", tool_window::JumpToSource, context),
+        KeyBinding::new("cmd-down", tool_window::JumpToSource, context),
+        KeyBinding::new("cmd-enter", tool_window::ShowSource, context),
+        KeyBinding::new("escape", FocusEditor, context),
+        KeyBinding::new("shift-escape", HideActiveToolWindow, context),
+    ]);
+}
+
+fn bind_editor_keys(cx: &mut App) {
+    let context = Some(verstack_editor::KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("left", editor::Left, context),
+        KeyBinding::new("ctrl-b", editor::Left, context),
+        KeyBinding::new("right", editor::Right, context),
+        KeyBinding::new("ctrl-f", editor::Right, context),
+        KeyBinding::new("up", editor::Up, context),
+        KeyBinding::new("ctrl-p", editor::Up, context),
+        KeyBinding::new("down", editor::Down, context),
+        KeyBinding::new("ctrl-n", editor::Down, context),
+        KeyBinding::new("alt-left", editor::PreviousWord, context),
+        KeyBinding::new("alt-right", editor::NextWord, context),
+        KeyBinding::new("cmd-left", editor::LineStart, context),
+        KeyBinding::new("home", editor::LineStart, context),
+        KeyBinding::new("ctrl-a", editor::LineStart, context),
+        KeyBinding::new("cmd-right", editor::LineEnd, context),
+        KeyBinding::new("end", editor::LineEnd, context),
+        KeyBinding::new("ctrl-e", editor::LineEnd, context),
+        KeyBinding::new("cmd-home", editor::TextStart, context),
+        KeyBinding::new("cmd-end", editor::TextEnd, context),
+        KeyBinding::new("pageup", editor::PageUp, context),
+        KeyBinding::new("pagedown", editor::PageDown, context),
+        KeyBinding::new("shift-left", editor::SelectLeft, context),
+        KeyBinding::new("ctrl-shift-b", editor::SelectLeft, context),
+        KeyBinding::new("shift-right", editor::SelectRight, context),
+        KeyBinding::new("ctrl-shift-f", editor::SelectRight, context),
+        KeyBinding::new("shift-up", editor::SelectUp, context),
+        KeyBinding::new("ctrl-shift-p", editor::SelectUp, context),
+        KeyBinding::new("shift-down", editor::SelectDown, context),
+        KeyBinding::new("ctrl-shift-n", editor::SelectDown, context),
+        KeyBinding::new("alt-shift-left", editor::SelectPreviousWord, context),
+        KeyBinding::new("alt-shift-right", editor::SelectNextWord, context),
+        KeyBinding::new("cmd-shift-left", editor::SelectLineStart, context),
+        KeyBinding::new("shift-home", editor::SelectLineStart, context),
+        KeyBinding::new("ctrl-shift-a", editor::SelectLineStart, context),
+        KeyBinding::new("cmd-shift-right", editor::SelectLineEnd, context),
+        KeyBinding::new("shift-end", editor::SelectLineEnd, context),
+        KeyBinding::new("ctrl-shift-e", editor::SelectLineEnd, context),
+        KeyBinding::new("cmd-shift-home", editor::SelectTextStart, context),
+        KeyBinding::new("cmd-shift-end", editor::SelectTextEnd, context),
+        KeyBinding::new("shift-pageup", editor::SelectPageUp, context),
+        KeyBinding::new("shift-pagedown", editor::SelectPageDown, context),
+        KeyBinding::new("cmd-a", editor::SelectAll, context),
+        KeyBinding::new("alt-up", editor::ExtendSelection, context),
+        KeyBinding::new("alt-down", editor::ShrinkSelection, context),
+        KeyBinding::new("escape", editor::Escape, context),
+        KeyBinding::new("enter", editor::Enter, context),
+        KeyBinding::new("backspace", editor::Backspace, context),
+        KeyBinding::new("shift-backspace", editor::Backspace, context),
+        KeyBinding::new("delete", editor::Delete, context),
+        KeyBinding::new("alt-backspace", editor::DeleteToWordStart, context),
+        KeyBinding::new("alt-delete", editor::DeleteToWordEnd, context),
+        KeyBinding::new("tab", editor::Tab, context),
+        KeyBinding::new("shift-tab", editor::Unindent, context),
+        KeyBinding::new("cmd-c", editor::Copy, context),
+        KeyBinding::new("cmd-x", editor::Cut, context),
+        KeyBinding::new("cmd-v", editor::Paste, context),
+        KeyBinding::new("cmd-z", editor::Undo, context),
+        KeyBinding::new("cmd-shift-z", editor::Redo, context),
+        KeyBinding::new("ctrl-cmd-space", editor::ShowCharacterPalette, context),
+    ]);
+}
