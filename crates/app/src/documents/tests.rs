@@ -150,6 +150,7 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
             Disk::Seen => {}
             Disk::Conflict => flags.push("conflict"),
             Disk::Deleted => flags.push("deleted"),
+            Disk::Unreadable(_) => flags.push("cannot read"),
         }
         if state.read_only {
             flags.push("read-only");
@@ -312,6 +313,45 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "",
         ),
         (
+            "a save writes over a file that Verstack cannot read",
+            b"one\n",
+            &[Type("a"), Write(b"\xff\n"), Report, Settle, Save, Settle],
+            "aone\n",
+            Some(b"\xff\n"),
+            "modified, cannot read",
+        ),
+        (
+            "Save My Version writes over content that Verstack cannot show",
+            b"one\n",
+            &[
+                Type("a"),
+                Write(b"two\n"),
+                Report,
+                Settle,
+                Write(b"\xff\n"),
+                SaveMyVersion,
+                Settle,
+            ],
+            "aone\n",
+            Some(b"\xff\n"),
+            "modified, cannot read",
+        ),
+        (
+            "a file that can be read again stays blocked",
+            b"one\n",
+            &[
+                Write(b"\xff\n"),
+                Report,
+                Settle,
+                Write(b"two\n"),
+                Report,
+                Settle,
+            ],
+            "two\n",
+            Some(b"two\n"),
+            "",
+        ),
+        (
             "a read-only file takes typing",
             b"one\n",
             &[FileMode(0o444), CheckAll, Settle, Type("a"), Settle],
@@ -349,6 +389,14 @@ fn saves_and_changes_on_disk_lose_no_text() {
             ],
             "aone\n",
             Some(b"aone\n"),
+            "",
+        ),
+        (
+            "the error mark stays when the document has nothing to save",
+            b"one\n",
+            &[Type("a"), FolderMode(0o555), Save, Settle, Undo, Settle],
+            "one\n",
+            Some(b"one\n"),
             "",
         ),
         (
@@ -399,6 +447,14 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "aone\n",
             Some(b"two\n"),
             "modified; asked 1",
+        ),
+        (
+            "a conflict stays after the person undoes all own changes",
+            b"one\n",
+            &[Type("a"), Write(b"two\n"), Report, Settle, Undo, Settle],
+            "two\n",
+            Some(b"two\n"),
+            "",
         ),
         (
             "Save My Version does not write",

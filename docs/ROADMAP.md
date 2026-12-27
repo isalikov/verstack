@@ -4,9 +4,9 @@
 
 **Stage 1, step 6: the window.** Steps 1 to 4 are done, and step 5 except input methods. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
 
-Step 6 follows [specs/window.md](specs/window.md), in this order: open files with saving and changes on disk, then the window with the Project tool window, tabs and splits. The lead made the decisions at the end of that file; the owner has not confirmed them. Open files, saving and changes on disk are in `crates/app/src/documents.rs`. The window of `main.rs` is temporary: one file, a line of text for its state, and keys in place of the banners. Not finished there: ⌘Q and the close button of the window do not save, and case 13 is missing.
+Step 6 follows [specs/window.md](specs/window.md), in this order: open files with saving and changes on disk, then the window with the Project tool window, tabs and splits. The lead made the decisions at the end of that file; the owner has not confirmed them. Open files, saving and changes on disk are in `crates/app/src/documents.rs`. The window of `main.rs` is temporary: one file, a line of text for its state, and keys in place of the banners. ⌘W, ⌘Q and the close button save first and keep the window if unsaved text is left. The red close button is not tried yet: the driver cannot click it.
 
-What is left of step 5 is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. The owner allowed UTF-16 at this border (D3), so it comes after the open points of saving. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
+What is left of step 5 is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. The owner allowed UTF-16 at this border (D3), and an engineer works on it. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
 The checks 1 to 9, 11, 17, 19 and 20 of "Done when" passed with the driver and the test platform of GPUI, except the parts that need saving. Not tried yet: a real keyboard, a trackpad, and the real clipboard (check 10, and ⌘C with ⌘V directly after it).
 

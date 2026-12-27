@@ -52,17 +52,19 @@ pub struct FileState {
     pub modified: bool,
     pub disk: Disk,
     pub read_only: bool,
-    /// The reason why the last save failed.
+    /// The reason why the last save failed, while the document has unsaved changes.
     pub save_error: Option<SharedString>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Disk {
     /// The file on disk has the state that Verstack saw last.
     Seen,
     /// The file changed on disk, and the document has other unsaved text.
     Conflict,
     Deleted,
+    /// The file changed on disk, and Verstack cannot read it now, for this reason (case 13).
+    Unreadable(SharedString),
 }
 
 /// A file that still has unsaved changes after a save.
@@ -75,6 +77,7 @@ pub struct Unsaved {
 pub enum Reason {
     Conflict,
     Deleted,
+    Unreadable(SharedString),
     ReadOnly,
     CannotSave(SharedString),
     /// Nothing blocks the file, but the person typed during the write. The next save writes it.
@@ -146,8 +149,8 @@ enum Found {
         format: Format,
         text: Text,
     },
-    /// The file exists but cannot be read as text. The document cannot show it.
-    Unreadable,
+    /// The file exists but cannot be read as text, for this reason. The document cannot show it.
+    Unreadable(SharedString),
 }
 
 enum Text {
@@ -170,7 +173,9 @@ impl Documents {
                 .background_spawn(async move {
                     let real = path.canonicalize().map_err(ReadError::Io)?;
                     let file = project::read(&real)?;
-                    let may_write = project::may_write(&real).map_err(ReadError::Io)?;
+                    // A file that was read opens also when the test of the permission fails. Then the views
+                    // refuse edits, and the next check asks again.
+                    let may_write = project::may_write(&real).unwrap_or(false);
                     Ok((path, real, file, may_write))
                 })
                 .await
@@ -193,10 +198,16 @@ impl Documents {
                     real,
                     _buffer: cx.observe(&buffer, |this: &mut OpenFile, buffer, cx| {
                         let modified = buffer.read(cx).is_modified();
-                        if this.modified != modified {
-                            this.modified = modified;
-                            cx.notify();
+                        if this.modified == modified {
+                            return;
                         }
+                        this.modified = modified;
+                        // The person undid all own changes in a conflict: now the disk version can load.
+                        if !modified && this.disk == Disk::Conflict {
+                            this.wanted.check = true;
+                            this.run(cx);
+                        }
+                        cx.notify();
                     }),
                     buffer,
                     known: Some(file.disk),
@@ -208,6 +219,11 @@ impl Documents {
                     work: None,
                     modified: false,
                     closing: false,
+                });
+                // A change after the read had no file to report to.
+                open.update(cx, |open, cx| {
+                    open.wanted.check = true;
+                    open.run(cx);
                 });
                 this.files.push(open.clone());
                 open
@@ -333,11 +349,13 @@ impl OpenFile {
     }
 
     pub fn state(&self, cx: &App) -> FileState {
+        let modified = self.buffer.read(cx).is_modified();
         FileState {
-            modified: self.buffer.read(cx).is_modified(),
-            disk: self.disk,
+            modified,
+            disk: self.disk.clone(),
             read_only: self.read_only,
-            save_error: self.save_error.clone(),
+            // Without unsaved changes, a failed save does not matter.
+            save_error: self.save_error.clone().filter(|_| modified),
         }
     }
 
@@ -366,9 +384,10 @@ impl OpenFile {
         if !self.buffer.read(cx).is_modified() {
             return None;
         }
-        Some(match (self.disk, &self.save_error) {
+        Some(match (&self.disk, &self.save_error) {
             (Disk::Conflict, _) => Reason::Conflict,
             (Disk::Deleted, _) => Reason::Deleted,
+            (Disk::Unreadable(reason), _) => Reason::Unreadable(reason.clone()),
             (Disk::Seen, _) if self.read_only => Reason::ReadOnly,
             (Disk::Seen, Some(error)) => Reason::CannotSave(error.clone()),
             (Disk::Seen, None) => Reason::ChangedDuringSave,
@@ -477,7 +496,7 @@ impl OpenFile {
                         self.known = None;
                         self.disk = Disk::Deleted;
                     }
-                    Found::Unreadable => self.disk = Disk::Conflict,
+                    Found::Unreadable(reason) => self.disk = Disk::Unreadable(reason),
                     Found::Other { disk, format, text } => {
                         let applied = match text {
                             // Rule 6: the same text is no conflict. The document takes the new format.
@@ -553,10 +572,11 @@ impl Job {
                 let expected = match project::read(real) {
                     Ok(file) => Some(file.disk),
                     Err(ReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+                    // Verstack does not write over content that it cannot show.
                     Err(error) => {
-                        let error = io::Error::other(OpenError(error).to_string());
-                        return Done::Saved {
-                            result: Err(WriteError::Io(error)),
+                        return Done::Checked {
+                            found: Found::Unreadable(OpenError(error).to_string().into()),
+                            may_write: None,
                             snapshot,
                         };
                     }
@@ -581,7 +601,7 @@ fn check(real: &Path, known: Option<&DiskState>, snapshot: &Snapshot, reload: bo
             Ok(DiskStatus::Same) => return Found::Same,
             Ok(DiskStatus::Deleted) => return Found::Deleted,
             Ok(DiskStatus::Changed) => {}
-            Err(_) => return Found::Unreadable,
+            Err(error) => return Found::Unreadable(reason(&error).into()),
         }
     }
     let file = match project::read(real) {
@@ -595,7 +615,7 @@ fn check(real: &Path, known: Option<&DiskState>, snapshot: &Snapshot, reload: bo
         {
             return Found::Deleted;
         }
-        Err(_) => return Found::Unreadable,
+        Err(error) => return Found::Unreadable(OpenError(error).to_string().into()),
     };
     let text = if equal(snapshot, &file.text) {
         Text::Equal

@@ -53,7 +53,19 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
 
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            // Each window saves first and closes only if no unsaved text is left. Verstack quits when the last
+            // window closes. The handler runs inside the update of the active window, so it defers the loop.
+            cx.on_action(|_: &Quit, cx| {
+                cx.defer(|cx| {
+                    for window in cx.windows() {
+                        window
+                            .update(cx, |_, window, cx| {
+                                window.dispatch_action(Box::new(CloseWindow), cx)
+                            })
+                            .ok();
+                    }
+                })
+            });
             // The menu shows the keys, so bind them before the menu is set.
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
@@ -271,6 +283,13 @@ impl MainWindow {
             }),
         ];
 
+        // The close button of the window goes the way of ⌘W.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.close_window(window, cx))
+                .is_err()
+        });
+
         let documents = cx.new(|_| Documents::default());
         let (content, open) = match args.path {
             Some(path) => (
@@ -448,6 +467,7 @@ fn state_line(file: &OpenFile, cx: &App) -> String {
             parts.push("changed on disk: ⌃⌥L Load Disk Version, ⌃⌥M Save My Version".into())
         }
         Disk::Deleted => parts.push("deleted on disk: ⌃⌥A Save Again".into()),
+        Disk::Unreadable(reason) => parts.push(format!("changed on disk, cannot read: {reason}")),
     }
     if state.read_only {
         parts.push("read-only".into());

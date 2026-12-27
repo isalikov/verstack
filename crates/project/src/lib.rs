@@ -328,7 +328,15 @@ pub fn may_write(path: &Path) -> io::Result<bool> {
     }
     match File::options().write(true).open(path) {
         Ok(_) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+        // A read-only volume, for example a mounted disk image, gives its own error.
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Ok(false)
+        }
         Err(err) => Err(err),
     }
 }
