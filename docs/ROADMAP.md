@@ -2,7 +2,7 @@
 
 ## Now
 
-**Stage 1, step 2.** Steps 1 and 3 are done. `text` is in work: the contract is in `crates/text/src/lib.rs`. The contract of `syntax` is ready, and its code starts when `text` is accepted. The editor is described in [specs/editor.md](specs/editor.md).
+**Stage 1, step 4.** Steps 1 to 3 are done. `syntax` is in work: the contract is in `crates/syntax/src/lib.rs`. After it comes step 5, described in [specs/editor.md](specs/editor.md).
 
 Not finished, for step 6:
 
@@ -19,9 +19,9 @@ Update this section at the end of each session: the current step, what is not fi
 | Step | Result | State |
 |---|---|---|
 | 1 | Cargo workspace, a window with GPUI Kit, `mise run check` passes | done |
-| 2 | `text`: document, edits, undo, anchors, selections, snapshots | in work |
+| 2 | `text`: document, edits, undo, anchors, selections, snapshots | done |
 | 3 | `project`: open a folder, read, save, see changes on disk | done |
-| 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | |
+| 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | in work |
 | 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | |
 | 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | |
 

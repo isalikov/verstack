@@ -136,7 +136,7 @@ Undo ⌘Z, Redo ⌘⇧Z [KM]. S1.
 **Rules:**
 
 - A new edit clears Redo. Save does not clear Redo [Z30505].
-- At least 100 steps per document; JetBrains keeps 100 [IC].
+- At least 100 steps per document, but not more than 256 MB of text; JetBrains keeps 100 [IC].
 - The history belongs to the document. A step stores the selections of the view that made it, and Undo in any view gives them to that view [IC].
 - A reload from disk is one step if the document has history [IC]. Its undo asks "Undo Reload from Disk?" [IC] [I12074]. We keep the question because D9 promises that an outside edit never disappears without a question.
 - Undo goes past a save without a question; the document is modified again (concluded from [IC]).
@@ -156,7 +156,7 @@ All S1.
 6. **Emoji & Symbols**: ⌃⌘Space opens the macOS panel [KF]; the emoji comes as committed text.
 7. **Undo**: the stages of a composition are not undo steps. The committed text joins the typing step; a cancel leaves no step (proposal).
 8. **Click elsewhere**: the marked text stays as normal text, then the caret moves to the click [GP].
-9. **Another command during a composition** (a menu action, a focus change, an edit from another view inside the marked text): commit the marked text where it is, then run the command (proposal, from [J1995] and [Z62058]).
+9. **Another command during a composition** (a menu action, a focus change): commit the marked text where it is, then run the command (proposal, from [J1995] and [Z62058]). A reload from disk waits until the composition ends.
 10. **Many carets**: the marked text is at the primary caret only. The commit types the text at the other carets too (proposal).
 11. **Two views**: the marked text is in the document (see "Contract"), so other views show it as plain text.
 
@@ -238,7 +238,7 @@ Undo in B can undo a step of A, because the history is common [IC]. B gets the s
 
 **Unicode.** Russian text, emoji and CJK follow section 1. GPUI picks fallback fonts. Right-to-left text shows in logical order; bidirectional layout is later (not checked in GPUI). The document is valid UTF-8; `project` decides about other bytes.
 
-**A change on disk.** `project` applies a reload as one transaction of small edits, for example a line diff, so carets, scroll and anchors in unchanged parts stay (proposal).
+**A change on disk.** `app` applies a reload as one transaction of small edits, for example a line diff, so carets, scroll and anchors in unchanged parts stay (proposal).
 
 **Slow or no syntax.** The editor never waits for `syntax`. Without a current tree it draws plain text and uses the text-only Extend Selection steps.
 
@@ -263,34 +263,32 @@ Undo in B can undo a step of A, because the history is common [IC]. B gets the s
 
 `editor` owns all behaviour here. Each function a person can call is an action with a stable ID. `app` binds the keys and owns the split of views (step 6). Only `editor` and `app` know GPUI.
 
-**How the editor uses `text`** (the contract in `crates/text/src/lib.rs`, commit 52237a1). `text` sends no events: the owner of a document (a GPUI entity) gives each patch from `apply`, `undo` and `redo` to all views of that document.
+**How the editor uses `text`**. `text` sends no events: the owner of a document (a GPUI entity) gives each patch from `apply`, `undo` and `redo` to all views of that document.
 
 | Behaviour | Built on |
 |---|---|
-| One caret step | `Snapshot::next_caret`, `previous_caret`. UAX #29 keeps CR LF in one cluster [UAX]; these functions must stop between CR and LF, as "Line ends" below requires. |
+| One caret step | `Snapshot::next_caret`, `previous_caret`. They stop between CR and LF, as "Line ends" below requires. |
 | ⌥←, ⌥→, ⌥⌫ | `Snapshot::previous_word`, `next_word`, with the rules of "Words" in section 1. |
-| Double click | `Snapshot::word_at`, with the run rule of "Words". |
+| Double click, ⌥⌦ | `Snapshot::run_at`, with the run rule of "Words". |
 | Smart Home, End, page keys, Extend Selection without a tree | `Snapshot::line_count`, `line_range`, `point`, `text`. |
 | Remembered column | `Selection::goal`, in cells (section 1). |
 | Many carets, merge, primary | `Selections::new`, `all`, `primary`. Two carets at one offset count as overlapping and become one. |
+| The first ⌘Z after a caret move, the question before undo of a reload | `Document::next_undo`: the step and the selections after it. The editor compares only the two ends of each selection, not the goal. |
 | Grouping into undo steps | `Document::apply` with a `StepId`. A view keeps its current id while the step continues (section 5) and takes `StepId::new()` when a new step starts. Another view has another id, so its edits never join the step. |
 | Carets after undo and redo | `before` of `apply`, `Document::set_selections_after`, `Reverted::selections`. Undo in view B gives B the selections that view A stored. |
-| Composition | Each change of the marked text and the commit are transactions with the id of the current typing step. Undo then removes the composition with the typing, in one step. |
+| Composition | Each change of the marked text and the commit are transactions with the id of the current typing step. Undo then removes the composition with the typing, in one step. A cancelled composition leaves no step. |
 | View B after an edit of A | `Selections::move_through`, with the sides below. |
-| Reload from disk | `project` uses `Snapshot::edits_to` and `apply` with a new id. |
+| Reload from disk | `Snapshot::edits_to` in the background, then `Document::apply_at` with a new id. If the document has changed since the snapshot, `apply_at` refuses, and the reload starts again. |
 | Save | `Document::mark_saved`, `is_modified`. `mark_saved` must not clear Redo and must not end a step [Z30505]. |
 | Input method offsets | `Snapshot::utf16_offset`, `offset_of_utf16`. |
 | Old highlights, the marked range, the scroll position | `Document::patches_since`, `Patch::move_offset`. |
 
 **Sides in `move_through`.** A caret (an empty selection) uses `Side::Before`, so text that view A inserts exactly at it comes after it. In a selection with text, the start uses `Side::After` and the end uses `Side::Before`, so text inserted at its edges stays outside, as in `Anchors`. If the two ends cross because A replaced the whole selection, the selection becomes a caret at the start of the new text.
 
-**What the contract does not have:**
+**Two rules that the editor adds:**
 
-1. **A cancelled composition leaves a step.** If a composition starts a new step and the person cancels it, the step changes nothing in total. It stays in the history, so the next ⌘Z does nothing that the person can see. Missing in `Document::apply` or in the history: a step whose transactions leave the text as it was before the step must disappear.
-2. **No look at the last step without undoing it.** `Document::undo` is the only access. The editor needs to know, without a change: whether there is a step to undo (for the Undo menu item, and for "a reload is a step only if there is history"), the selections stored after it (for "the first ⌘Z only puts the carets back"), and its `StepId` (so that `project` can know that the step is its reload and ask "Undo Reload from Disk?").
-3. **Delete to Word End.** ⌥⌦ in whitespace deletes only the whitespace, but `next_word` goes on to the end of the next word. The editor can find the end of the whitespace with `Snapshot::chunks`, so this does not block. Proposal: keep `next_word` as it is.
-4. **Combining marks.** Backspace in a cluster with combining marks deletes one mark (section 3). `previous_caret` gives only the cluster start. The editor reads the cluster with `Snapshot::text` and needs a check for Unicode marks (category M). `unicode-segmentation` has no such check, so the editor or `text` needs a small Unicode property table. This does not block.
-5. **History size.** The contract does not say it. `text` must keep at least 100 steps per document (section 5).
+1. **Delete to Word End.** ⌥⌦ in whitespace deletes only the whitespace, but `next_word` goes on to the end of the next word. The editor uses the end of `Snapshot::run_at`.
+2. **Combining marks.** Backspace in a cluster with combining marks deletes one mark (section 3). `previous_caret` gives only the cluster start, so the editor needs a check for Unicode marks (category M).
 
 **The editor asks `syntax`**, and each answer carries its version (D4):
 

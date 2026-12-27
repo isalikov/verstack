@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `app` opens an empty window. `project` is ready. `text` and `syntax` are contracts: types and functions without code. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `app` opens an empty window. `text` and `project` are ready. `syntax` is a contract: types and functions without code. When a part is built, change this file to match the code.
 
 ## Layers
 
@@ -42,7 +42,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D3. Positions are UTF-8 byte offsets.** The `lsp` crate converts them to the encoding that a server uses. No other crate knows UTF-16.
 
-**D4. Answers have a version.** Highlighting, diagnostics and completion return the version of the document they are for. The receiver moves an old result through the edits, or drops it.
+**D4. Answers have a version.** Highlighting, diagnostics and completion return the version of the document they are for. The receiver moves an old result through the edits, or drops it. Edits that were made in the background also have a version: the document refuses them if it has changed since.
 
 **D5. A language is behind our own interface.** `language` defines the questions. LSP is the first answer, not the only one. Later, our own analysis can replace a part of it, and the interface of the IDE does not change.
 
@@ -64,7 +64,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 | find the text at an offset, for the parser | 57 ns | 54 ns | 411 ns |
 | read 60 lines | 19 µs | 15 µs | 18 µs |
 
-**D11. Anchors are a sorted list with a version.** The owner of the list moves it through the edits when it needs the positions. The document does not know its anchors, so nothing must be removed from it. One edit moves 100,000 ranges in 0.12 ms, so a tree is not necessary.
+**D11. Anchors are a sorted list with a version.** The owner of the list moves it through the edits when it needs the positions. The document does not know its anchors, so nothing must be removed from it. One edit moves 100,000 ranges in less than 1 ms, so a tree is not necessary.
 
 ## Open decisions
 
