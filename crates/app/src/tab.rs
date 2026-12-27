@@ -1,5 +1,5 @@
-//! One tab: a file in a view (in two views with `--split` until Split Right exists), with its banners and marks,
-//! or message B4 for a file that cannot open. Sections 3, 5.5 and 6 of `docs/specs/window.md`.
+//! One tab: a view of a file, with its banners and marks, or message B4 for a file that cannot open. Two tabs in two
+//! splits can show one file. Sections 3, 4, 5.5 and 6 of `docs/specs/window.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,8 @@ pub struct Tab {
     /// The path as the person opened it.
     path: PathBuf,
     content: Content,
-    /// A close of the tab runs. A second close does nothing, and an open of the file stops the close.
+    /// A close of the tab waits for a save or an answer. A second close does nothing, and an open that shows the
+    /// tab again stops the close.
     pub closing: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -28,7 +29,7 @@ pub struct Tab {
 enum Content {
     File {
         file: Entity<OpenFile>,
-        editors: Vec<Entity<Editor>>,
+        editor: Entity<Editor>,
     },
     /// Message B4, with the reason.
     Failed(SharedString),
@@ -37,37 +38,29 @@ enum Content {
 impl EventEmitter<Close> for Tab {}
 
 impl Tab {
+    /// A tab with the view `editor` of the file.
     pub fn new(
         path: PathBuf,
         file: Entity<OpenFile>,
-        views: usize,
-        style: EditorStyle,
+        editor: Entity<Editor>,
         questions: Questions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let buffer = file.read(cx).buffer().clone();
-        let editors: Vec<_> = (0..views)
-            .map(|_| cx.new(|cx| Editor::new(buffer.clone(), style.clone(), window, cx)))
-            .collect();
-        let mut subscriptions: Vec<_> = editors
-            .iter()
-            .map(|editor| {
-                let questions = questions.clone();
-                cx.subscribe_in(
-                    editor,
-                    window,
-                    move |this, editor, ask: &AskUndoReload, window, cx| {
-                        let name = this.name();
-                        ask_undo_reload(&questions, name, editor.clone(), ask.0, window, cx)
-                    },
-                )
-            })
-            .collect();
-        subscriptions.push(cx.observe(&file, |_, _, cx| cx.notify()));
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &editor,
+                window,
+                move |this, editor, ask: &AskUndoReload, window, cx| {
+                    let name = this.name();
+                    ask_undo_reload(&questions, name, editor.clone(), ask.0, window, cx)
+                },
+            ),
+            cx.observe(&file, |_, _, cx| cx.notify()),
+        ];
         Self {
             path,
-            content: Content::File { file, editors },
+            content: Content::File { file, editor },
             closing: false,
             _subscriptions: subscriptions,
         }
@@ -109,16 +102,17 @@ impl Tab {
             .into_owned()
     }
 
-    fn editors(&self) -> &[Entity<Editor>] {
+    /// The view. Message B4 has none.
+    pub fn editor(&self) -> Option<&Entity<Editor>> {
         match &self.content {
-            Content::File { editors, .. } => editors,
-            Content::Failed(_) => &[],
+            Content::File { editor, .. } => Some(editor),
+            Content::Failed(_) => None,
         }
     }
 
-    /// Focuses the first view. Gives `false` for message B4, which has no view.
+    /// Focuses the view. Gives `false` for message B4, which has no view.
     pub fn focus(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Some(editor) = self.editors().first() else {
+        let Some(editor) = self.editor() else {
             return false;
         };
         editor.read(cx).focus_handle(cx).focus(window, cx);
@@ -126,7 +120,7 @@ impl Tab {
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.editors().iter().any(|editor| {
+        self.editor().is_some_and(|editor| {
             editor
                 .read(cx)
                 .focus_handle(cx)
@@ -135,7 +129,7 @@ impl Tab {
     }
 
     pub fn set_style(&self, style: &EditorStyle, cx: &mut App) {
-        for editor in self.editors() {
+        if let Some(editor) = self.editor() {
             editor.update(cx, |editor, cx| editor.set_style(style.clone(), cx));
         }
     }
@@ -270,7 +264,8 @@ enum Level {
     Warning,
 }
 
-/// A banner above the text: an icon, the text and the buttons.
+/// A banner above the text: an icon, the text and the buttons. In a narrow split the buttons go to the next line,
+/// so the text keeps a width that people can read.
 fn banner(level: Level, text: String, buttons: Vec<Button>, cx: &App) -> AnyElement {
     let theme = Theme::global(cx);
     let (icon, color) = match level {
@@ -280,6 +275,7 @@ fn banner(level: Level, text: String, buttons: Vec<Button>, cx: &App) -> AnyElem
     h_flex()
         .w_full()
         .flex_none()
+        .flex_wrap()
         .gap_2()
         .px_3()
         .py_1p5()
@@ -288,7 +284,7 @@ fn banner(level: Level, text: String, buttons: Vec<Button>, cx: &App) -> AnyElem
         .border_b_1()
         .border_color(color.opacity(0.4))
         .child(Icon::new(icon).size_4().flex_none().text_color(color))
-        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_1().min_w(px(160.)).child(text))
         .children(buttons)
         .into_any_element()
 }
@@ -328,8 +324,8 @@ fn ask_undo_reload(
 
 impl Render for Tab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let file = match &self.content {
-            Content::File { file, .. } => file.clone(),
+        let (file, editor) = match &self.content {
+            Content::File { file, editor } => (file.clone(), editor.clone()),
             Content::Failed(reason) => {
                 let text = format!("Cannot open “{}”: {reason}.", self.name());
                 return div()
@@ -342,23 +338,10 @@ impl Render for Tab {
                     .into_any_element();
             }
         };
-        let border = Theme::global(cx).border;
         v_flex()
             .size_full()
             .children(self.banners(&file, cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(self.editors().iter().enumerate().map(|(i, editor)| {
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .when(i > 0, |view| view.border_l_1().border_color(border))
-                            .child(editor.clone())
-                    })),
-            )
+            .child(div().flex_1().min_h_0().child(editor))
             .into_any_element()
     }
 }

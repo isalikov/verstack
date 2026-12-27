@@ -1,10 +1,12 @@
 //! The close of a tab, of a window and of Verstack, with questions Q2 and Q3: section 5.4, cases 9 to 11, of
 //! `docs/specs/window.md`. Each path closes only documents without unsaved changes, and asks about the others
-//! (rule 10). It asks the document after its save, not a list of cases.
+//! (rule 10). It asks the document after its save, not a list of cases. The close of a tab closes its document
+//! only if no other view of the document stays (section 4).
 //!
-//! The rule of each path: the check "no unsaved changes" and the act that closes are in one update, with no await
-//! between them. Between two updates the person can type, an open can give the file again, and a file can open.
-//! A question shows in the update of its check, from the same state that the answer is compared with later.
+//! The rule of each path (rule 13): the check "no unsaved changes" and the act that closes are in one update, with
+//! no await between them. Between two updates the person can type, an open can give the file again, a file can
+//! open, and another view can close. The count of the other views is a part of the check. A question shows in the
+//! update of its check, from the same state that the answer is compared with later.
 //!
 //! A window shows one native question at a time, and the others wait for their turn in [`Questions`]. A path
 //! saves again when its turn comes, because the state can change while it waits. An answer fits only the state
@@ -107,8 +109,8 @@ enum Step<S> {
     Ask(S, oneshot::Receiver<usize>),
 }
 
-/// Case 9: saves the document, then removes the tab, or asks Q2 if the document still has unsaved changes. An open
-/// of the file during the close keeps the tab.
+/// Case 9. If another view of the document stays, removes the tab at once. Else saves the document, then removes
+/// the tab, or asks Q2 if the document still has unsaved changes. An open that shows the tab again keeps it.
 fn close_tab(
     workspace: &mut Workspace,
     tab: Entity<Tab>,
@@ -123,6 +125,10 @@ fn close_tab(
         workspace.remove_tab(&tab, window, cx);
         return;
     };
+    if workspace.has_other_view(&tab, cx) {
+        workspace.remove_tab(&tab, window, cx);
+        return;
+    }
     tab.update(cx, |tab, _| tab.closing = true);
     let documents = workspace.documents.clone();
     let questions = workspace.questions.clone();
@@ -133,12 +139,12 @@ fn close_tab(
             save.await;
             let step = this
                 .update_in(cx, |this, window, cx| {
-                    if !tab.read(cx).closing {
-                        return Step::Keep;
+                    if let Some(step) = view_step(this, &tab, window, cx) {
+                        return step;
                     }
                     match documents.update(cx, |documents, cx| documents.finish_close(&file, cx)) {
                         Ok(true) => {
-                            this.remove_tab(&tab, window, cx);
+                            this.remove_views(&file, window, cx);
                             Step::Closed
                         }
                         Ok(false) => Step::Keep,
@@ -169,8 +175,8 @@ fn close_tab(
                     }
                     let step: Step<()> = this
                         .update_in(cx, |this, window, cx| {
-                            if !tab.read(cx).closing {
-                                return Step::Keep;
+                            if let Some(step) = view_step(this, &tab, window, cx) {
+                                return step;
                             }
                             let state = file.read(cx).unsaved(cx);
                             if state.map(|reason| (reason, now(&file, cx))) != Some(shown) {
@@ -179,7 +185,7 @@ fn close_tab(
                             if !documents.update(cx, |documents, cx| documents.discard(&file, cx)) {
                                 return Step::Keep;
                             }
-                            this.remove_tab(&tab, window, cx);
+                            this.remove_views(&file, window, cx);
                             Step::Closed
                         })
                         .ok()?;
@@ -196,6 +202,27 @@ fn close_tab(
         }
     })
     .detach();
+}
+
+/// The step that the views alone decide, before the document is asked: the tab is gone with its document, an open
+/// showed it again, or another view stays and the tab goes without its document. `None`: the close goes on.
+fn view_step<S>(
+    workspace: &mut Workspace,
+    tab: &Entity<Tab>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Step<S>> {
+    if !workspace.has_tab(tab) {
+        return Some(Step::Closed);
+    }
+    if !tab.read(cx).closing {
+        return Some(Step::Keep);
+    }
+    if workspace.has_other_view(tab, cx) {
+        workspace.remove_tab(tab, window, cx);
+        return Some(Step::Closed);
+    }
+    None
 }
 
 /// Ends a close that keeps the tab.

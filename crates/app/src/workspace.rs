@@ -1,4 +1,4 @@
-//! The window: the Project tool window, the tab row and the editor area. Sections 1 and 3 of
+//! The window: the Project tool window and the editor area with its splits. Sections 1, 3 and 4 of
 //! `docs/specs/window.md`.
 
 use std::{
@@ -9,22 +9,21 @@ use std::{
 };
 
 use futures::{StreamExt as _, channel::mpsc, future::Shared};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::tab::{Tab as TabItem, TabBar};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{IconName, Sizable as _, Theme, WindowExt as _, v_flex};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::{Theme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::EditorStyle;
+use verstack_editor::{Editor, EditorStyle};
 use verstack_project::Change;
 use verstack_syntax::Highlight;
 
 use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
+use crate::layout::{Layout, Node, Side, SplitId};
+use crate::split::{self, Drop};
 use crate::tab::{self, Tab};
 use crate::tool_window::{self, ToolWindow};
 
@@ -37,6 +36,10 @@ gpui_kit::actions!(
         SelectNextTab,
         SelectPreviousTab,
         SaveAll,
+        SplitRight,
+        SplitDown,
+        NextSplitter,
+        PreviousSplitter,
         ActivateProjectToolWindow,
         JumpToLastToolWindow,
         HideActiveToolWindow,
@@ -53,23 +56,14 @@ pub enum Start {
 }
 
 impl Start {
-    /// `verstack [--split] [path]`. `--split` shows a file in two views until Split Right exists.
-    pub fn from_args(args: impl Iterator<Item = std::ffi::OsString>) -> (Self, bool) {
-        let mut split = false;
-        let mut paths = Vec::new();
-        for arg in args {
-            if arg == "--split" {
-                split = true;
-            } else {
-                paths.push(PathBuf::from(arg));
-            }
-        }
-        let start = match paths.len() {
+    /// `verstack [path]`.
+    pub fn from_args(args: impl Iterator<Item = std::ffi::OsString>) -> Self {
+        let mut paths: Vec<PathBuf> = args.map(PathBuf::from).collect();
+        match paths.len() {
             0 => Start::Empty,
             1 => Start::Path(paths.remove(0)),
             _ => Start::Many,
-        };
-        (start, split)
+        }
     }
 }
 
@@ -98,23 +92,21 @@ pub struct Workspace {
     tool_window_shown: bool,
     /// The real path of the project folder, and its identity when the watch started.
     root: Option<(PathBuf, Option<FolderId>)>,
-    /// The tabs in the order of the tab row.
-    tabs: Vec<Entity<Tab>>,
-    /// The tabs in the order of activation. The last one is active.
-    history: Vec<Entity<Tab>>,
-    tab_scroll: ScrollHandle,
+    /// The splits and their tabs.
+    layout: Layout<Entity<Tab>>,
+    /// Where a dragged tab drops now.
+    pub drop: Option<Drop>,
     /// The subscriptions to each tab.
-    tab_subscriptions: HashMap<EntityId, [Subscription; 2]>,
+    tab_subscriptions: HashMap<EntityId, Vec<Subscription>>,
     /// The files that show message N1 now.
     cannot_save: HashSet<EntityId>,
-    split: bool,
     /// Holds the watcher of the project folder.
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(start: Start, split: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Actions go up from the focused element. Without focus they reach only the root of the
         // window, and the handlers of this view do not run.
         let focus_handle = cx.focus_handle();
@@ -129,7 +121,7 @@ impl Workspace {
             // editors new colours.
             cx.observe_global::<Theme>(|this, cx| {
                 let style = editor_style(cx);
-                for tab in &this.tabs {
+                for tab in this.layout.tabs() {
                     tab.update(cx, |tab, cx| tab.set_style(&style, cx));
                 }
             }),
@@ -167,12 +159,10 @@ impl Workspace {
             tool_window: None,
             tool_window_shown: true,
             root: None,
-            tabs: Vec::new(),
-            history: Vec::new(),
-            tab_scroll: ScrollHandle::new(),
+            layout: Layout::new(),
+            drop: None,
             tab_subscriptions: HashMap::new(),
             cannot_save: HashSet::new(),
-            split,
             _watch: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -212,7 +202,7 @@ impl Workspace {
                     Ok(None) => {
                         let tool_window = cx.new(|cx| ToolWindow::new(None, cx));
                         this.set_tool_window(tool_window, window, cx);
-                        this.open(path, true, window, cx);
+                        this.open(path, true, false, window, cx);
                     }
                     Err(error) => {
                         let text = format!("Cannot open “{}”: {}.", path.display(), reason(&error));
@@ -237,7 +227,7 @@ impl Workspace {
             &tool_window,
             window,
             |this, _, open: &tool_window::Open, window, cx| {
-                this.open(open.path.clone(), open.focus, window, cx)
+                this.open(open.path.clone(), open.focus, open.right, window, cx)
             },
         );
         self._subscriptions.push(open);
@@ -333,12 +323,14 @@ impl Workspace {
         .detach();
     }
 
-    /// Reads the file in the background, then shows it in its tab, or in a new tab right of the
-    /// active one. An open of a file whose tab closes stops the close (section 5.4, case 9).
+    /// Reads the file in the background, then shows it in the active split, or with `right` in the
+    /// split on its right (sections 3 and 4). An open of a file whose tab closes stops the close
+    /// (section 5.4, case 9).
     pub fn open(
         &mut self,
         path: PathBuf,
         focus: bool,
+        right: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -347,43 +339,46 @@ impl Workspace {
             .update(cx, |documents, cx| documents.open(path.clone(), cx));
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
-            this.update_in(cx, |this, window, cx| match read {
-                Ok(file) => {
-                    let found = this
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.read(cx).file() == Some(&file))
-                        .cloned();
-                    let tab = found.unwrap_or_else(|| {
-                        let (views, style) = (if this.split { 2 } else { 1 }, editor_style(cx));
-                        let questions = this.questions.clone();
-                        let tab =
-                            cx.new(|cx| Tab::new(path, file, views, style, questions, window, cx));
-                        this.add_tab(tab.clone(), window, cx);
-                        tab
-                    });
-                    tab.update(cx, |tab, _| tab.closing = false);
-                    this.activate(&tab, focus, window, cx);
-                }
-                Err(error) => {
-                    let found = this
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.read(cx).path() == path)
-                        .cloned();
-                    let reason: SharedString = error.to_string().into();
-                    if let Some(tab) = found {
-                        tab.update(cx, |tab, cx| tab.set_failed(reason, cx));
+            this.update_in(cx, |this, window, cx| {
+                // The split that gets the file. `None`: a new split on the right.
+                let active = this.layout.active_split().id;
+                let target = if right {
+                    this.layout.right_of(active)
+                } else {
+                    Some(active)
+                };
+                let found = |this: &Self, cx: &App, same: &dyn Fn(&Tab) -> bool| {
+                    let split = this.layout.split(target?)?;
+                    split.tabs.iter().find(|tab| same(tab.read(cx))).cloned()
+                };
+                match read {
+                    Ok(file) => {
+                        let tab = match found(this, cx, &|tab| tab.file() == Some(&file)) {
+                            Some(tab) => tab,
+                            None => {
+                                let tab = this.new_tab(path, file, window, cx);
+                                this.place(tab.clone(), target, window, cx);
+                                tab
+                            }
+                        };
+                        tab.update(cx, |tab, _| tab.closing = false);
                         this.activate(&tab, focus, window, cx);
-                    } else if this.root.is_none() && this.tabs.is_empty() {
-                        // A file from the command line is all that the window shows.
-                        let text = format!("Cannot open “{}”: {reason}.", path.display());
-                        this.notice = Some(text.into());
-                        cx.notify();
-                    } else {
-                        let tab = cx.new(|_| Tab::failed(path, reason));
-                        this.add_tab(tab.clone(), window, cx);
-                        this.activate(&tab, focus, window, cx);
+                    }
+                    Err(error) => {
+                        let reason: SharedString = error.to_string().into();
+                        if let Some(tab) = found(this, cx, &|tab| tab.path() == path) {
+                            tab.update(cx, |tab, cx| tab.set_failed(reason, cx));
+                            this.activate(&tab, focus, window, cx);
+                        } else if this.root.is_none() && this.layout.tabs().next().is_none() {
+                            // A file from the command line is all that the window shows.
+                            let text = format!("Cannot open “{}”: {reason}.", path.display());
+                            this.notice = Some(text.into());
+                            cx.notify();
+                        } else {
+                            let tab = cx.new(|_| Tab::failed(path, reason));
+                            this.place(tab.clone(), target, window, cx);
+                            this.activate(&tab, focus, window, cx);
+                        }
                     }
                 }
             })
@@ -392,60 +387,130 @@ impl Workspace {
         .detach();
     }
 
-    /// Puts a new tab right of the active one. A file that opens now takes the place of its message
-    /// B4.
-    fn add_tab(&mut self, tab: Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
-        let path = tab.read(cx).path();
-        let failed = self
-            .tabs
-            .iter()
-            .position(|old| old.read(cx).file().is_none() && old.read(cx).path() == path);
-        if let Some(ix) = failed {
-            let old = std::mem::replace(&mut self.tabs[ix], tab.clone());
-            self.history.retain(|tab| *tab != old);
-            self.tab_subscriptions.remove(&old.entity_id());
-        } else {
-            let ix = self
-                .active()
-                .and_then(|active| self.tabs.iter().position(|tab| tab == active))
-                .map_or(self.tabs.len(), |ix| ix + 1);
-            self.tabs.insert(ix, tab.clone());
+    /// A tab of the file. If another split shows the file, the new view starts with its carets and
+    /// scroll.
+    fn new_tab(
+        &self,
+        path: PathBuf,
+        file: Entity<OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Tab> {
+        let shown = self
+            .views(&file, cx)
+            .find_map(|tab| tab.read(cx).editor().cloned());
+        let editor = match shown {
+            Some(editor) => editor.update(cx, |editor, cx| editor.split(window, cx)),
+            None => {
+                let (buffer, style) = (file.read(cx).buffer().clone(), editor_style(cx));
+                cx.new(|cx| Editor::new(buffer, style, window, cx))
+            }
+        };
+        let questions = self.questions.clone();
+        cx.new(|cx| Tab::new(path, file, editor, questions, window, cx))
+    }
+
+    /// Puts a new tab into the split, right of its active tab, or in the place of message B4 of the
+    /// same path. Without a split, the tab gets a new split right of the active one.
+    fn place(
+        &mut self,
+        tab: Entity<Tab>,
+        target: Option<SplitId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = tab.read(cx).path().to_path_buf();
+        match target.and_then(|id| self.layout.split(id)) {
+            Some(split) => {
+                let id = split.id;
+                let failed = split
+                    .tabs
+                    .iter()
+                    .find(|old| old.read(cx).file().is_none() && old.read(cx).path() == path)
+                    .cloned();
+                if let Some(old) = failed {
+                    self.layout.replace(&old, tab.clone());
+                    self.tab_subscriptions.remove(&old.entity_id());
+                } else {
+                    self.layout.insert(id, tab.clone());
+                }
+            }
+            None => {
+                let active = self.layout.active_split().id;
+                self.layout.add_split(active, Side::Right, tab.clone());
+            }
         }
-        let subscriptions = [
-            cx.observe_in(&tab, window, |this, _, window, cx| {
+        self.watch_tab(&tab, window, cx);
+    }
+
+    fn watch_tab(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut subscriptions = vec![
+            cx.observe_in(tab, window, |this, _, window, cx| {
                 this.file_changed(window, cx)
             }),
-            cx.subscribe_in(&tab, window, |this, tab, _: &tab::Close, window, cx| {
+            cx.subscribe_in(tab, window, |this, tab, _: &tab::Close, window, cx| {
                 close::close_tabs(this, vec![tab.clone()], window, cx)
             }),
         ];
+        // Focus in a view makes its tab and its split active (section 4).
+        if let Some(editor) = tab.read(cx).editor() {
+            let focus = editor.read(cx).focus_handle(cx);
+            let tab = tab.clone();
+            subscriptions.push(cx.on_focus_in(&focus, window, move |this, window, cx| {
+                if this.layout.activate(&tab) {
+                    this.update_title(window, cx);
+                    cx.notify();
+                }
+            }));
+        }
         self.tab_subscriptions
             .insert(tab.entity_id(), subscriptions);
     }
 
-    fn active(&self) -> Option<&Entity<Tab>> {
-        self.history.last()
+    /// The active tab of the active split.
+    pub fn active(&self) -> Option<&Entity<Tab>> {
+        self.layout.active()
     }
 
     pub fn has_tab(&self, tab: &Entity<Tab>) -> bool {
-        self.tabs.contains(tab)
+        self.layout.find(tab).is_some()
     }
 
-    /// Makes the tab active. A tab from an old frame that is no longer in the window stays closed.
-    fn activate(
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_ref().map(|(root, _)| root.as_path())
+    }
+
+    /// The tabs of the file, in all splits.
+    fn views<'a>(
+        &'a self,
+        file: &'a Entity<OpenFile>,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Entity<Tab>> {
+        self.layout
+            .tabs()
+            .filter(move |tab| tab.read(cx).file() == Some(file))
+    }
+
+    /// Another tab shows the file of this one. Then a close of this tab keeps the document and asks
+    /// nothing (section 4). A tab that closes too counts: its own close decides about the document.
+    pub fn has_other_view(&self, tab: &Entity<Tab>, cx: &App) -> bool {
+        let Some(file) = tab.read(cx).file() else {
+            return false;
+        };
+        self.views(file, cx).any(|other| other != tab)
+    }
+
+    /// Makes the tab and its split active. A tab from an old frame that is no longer in the window
+    /// stays closed.
+    pub fn activate(
         &mut self,
         tab: &Entity<Tab>,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_tab(tab) {
+        if !self.layout.activate(tab) {
             return;
-        }
-        self.history.retain(|old| old != tab);
-        self.history.push(tab.clone());
-        if let Some(ix) = self.tabs.iter().position(|old| old == tab) {
-            self.tab_scroll.scroll_to_item(ix);
         }
         if focus && !tab.update(cx, |tab, cx| tab.focus(window, cx)) {
             self.focus_handle.focus(window, cx);
@@ -454,33 +519,33 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Activates the tab of the file, for the answers to questions and messages.
+    /// Activates a tab of the file, for the answers to questions and messages. A tab in the active
+    /// split comes first.
     pub fn activate_file(
         &mut self,
         file: &Entity<OpenFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = self
-            .tabs
-            .iter()
-            .find(|tab| tab.read(cx).file() == Some(file))
+        let is_file = |tab: &&Entity<Tab>| tab.read(cx).file() == Some(file);
+        let tab = (self.layout.active_split().tabs.iter().find(is_file))
+            .or_else(|| self.layout.tabs().find(is_file))
             .cloned();
         if let Some(tab) = tab {
             self.activate(&tab, true, window, cx);
         }
     }
 
-    /// Removes the tab after its close. The tab that was active before becomes active. If the
-    /// closed tab had focus, that tab gets it.
+    /// Removes the tab after its close. The tab that was active before in its split becomes active.
+    /// A split without tabs goes away, and the split that was active before becomes active. If the
+    /// closed tab had focus, the new active tab gets it.
     pub fn remove_tab(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = tab.read(cx).has_focus(window, cx);
-        self.tabs.retain(|old| old != tab);
-        self.history.retain(|old| old != tab);
+        self.layout.remove(tab);
         self.tab_subscriptions.remove(&tab.entity_id());
-        if let Some(file) = tab.read(cx).file() {
+        if let Some(file) = tab.read(cx).file().cloned() {
             let id = file.entity_id();
-            if self.cannot_save.remove(&id) {
+            if self.views(&file, cx).next().is_none() && self.cannot_save.remove(&id) {
                 window.remove_notification1::<CannotSave>(("n1", id), cx);
             }
         }
@@ -492,15 +557,92 @@ impl Workspace {
         self.file_changed(window, cx);
     }
 
-    /// Drag to reorder. The kit gives the index from the start of the drag, and a tab can close
-    /// during the drag.
-    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from >= self.tabs.len() {
+    /// Removes all tabs of a file that closed.
+    pub fn remove_views(
+        &mut self,
+        file: &Entity<OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let views: Vec<_> = self.views(file, cx).cloned().collect();
+        for tab in views {
+            self.remove_tab(&tab, window, cx);
+        }
+    }
+
+    /// Split Right and Split Down: a second view of the document of the tab, in a new split beside
+    /// the split of the tab. The new view gets focus.
+    pub fn split_tab(
+        &mut self,
+        tab: &Entity<Tab>,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.layout.find(tab) else {
+            return;
+        };
+        // Message B4 has no document to show twice.
+        let (Some(file), Some(editor)) = (tab.read(cx).file(), tab.read(cx).editor()) else {
+            return;
+        };
+        let (path, file, editor) = (
+            tab.read(cx).path().to_path_buf(),
+            file.clone(),
+            editor.clone(),
+        );
+        let editor = editor.update(cx, |editor, cx| editor.split(window, cx));
+        let questions = self.questions.clone();
+        let new = cx.new(|cx| Tab::new(path, file, editor, questions, window, cx));
+        self.layout.add_split(id, side, new.clone());
+        self.watch_tab(&new, window, cx);
+        self.activate(&new, true, window, cx);
+    }
+
+    /// A drop of a tab on a row, at the place `ix`. A split shows a file in one tab only, so a drop on
+    /// another split with a tab of the same file does nothing.
+    pub fn move_tab(
+        &mut self,
+        tab: &Entity<Tab>,
+        to: SplitId,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.find(tab) != Some(to) && self.shows_file_of(to, tab, cx) {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to.min(self.tabs.len()), tab);
-        cx.notify();
+        self.layout.move_tab(tab, to, ix);
+        self.activate(tab, true, window, cx);
+    }
+
+    /// A drop of a tab on the view of a split: a new split at the edge, or the split itself.
+    pub fn move_to_side(
+        &mut self,
+        tab: &Entity<Tab>,
+        beside: SplitId,
+        side: Option<Side>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match side {
+            Some(side) => self.layout.move_to_side(tab, beside, side),
+            None => return self.move_tab(tab, beside, usize::MAX, window, cx),
+        }
+        self.activate(tab, true, window, cx);
+    }
+
+    /// The split has a tab of the same file as `tab`.
+    fn shows_file_of(&self, id: SplitId, tab: &Entity<Tab>, cx: &App) -> bool {
+        let Some(file) = tab.read(cx).file() else {
+            return false;
+        };
+        self.layout.split(id).is_some_and(|split| {
+            split
+                .tabs
+                .iter()
+                .any(|other| other.read(cx).file() == Some(file))
+        })
     }
 
     /// ⌘W: closes the active tab, also when the focus is in a tool window.
@@ -510,24 +652,42 @@ impl Workspace {
         }
     }
 
-    /// ⌃→ and ⌃←: the next tab in the row, around the end.
+    /// ⌃→ and ⌃←: the next tab in the row of the active split, around the end.
     fn select_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self
-            .active()
-            .and_then(|active| self.tabs.iter().position(|tab| tab == active))
-        else {
+        let split = self.layout.active_split();
+        let Some(ix) = split.active().and_then(|active| split.position(active)) else {
             return;
         };
-        let len = self.tabs.len() as isize;
-        let tab = self.tabs[(ix as isize + step).rem_euclid(len) as usize].clone();
+        let len = split.tabs.len() as isize;
+        let tab = split.tabs[(ix as isize + step).rem_euclid(len) as usize].clone();
         self.activate(&tab, true, window, cx);
+    }
+
+    /// ⌥⇥ and ⌥⇧⇥: the active tab of the next split gets focus.
+    fn select_split(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.layout.next_split(step);
+        let tab = self
+            .layout
+            .split(id)
+            .and_then(|split| split.active())
+            .cloned();
+        if let Some(tab) = tab {
+            self.activate(&tab, true, window, cx);
+        }
+    }
+
+    /// Split Right and Split Down of the Window menu: the active tab.
+    fn split_active(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active().cloned() {
+            self.split_tab(&tab, side, window, cx);
+        }
     }
 
     /// A file or a tab changed: the marks, the dot of the close button, message N1.
     fn file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let files: Vec<_> = self
-            .tabs
-            .iter()
+            .layout
+            .tabs()
             .filter_map(|tab| tab.read(cx).file().cloned())
             .collect();
         let edited = files.iter().any(|file| file.read(cx).state(cx).modified);
@@ -704,137 +864,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tab row of section 3. The close button, a middle click and the menu of a tab go the
-    /// way of ⌘W.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.root.as_ref().map(|(root, _)| root.as_path());
-        let paths: Vec<&Path> = self.tabs.iter().map(|tab| tab.read(cx).path()).collect();
-        let folders = folders(&paths, root);
-        let active = self
-            .active()
-            .and_then(|active| self.tabs.iter().position(|tab| tab == active));
-        let this = cx.entity().downgrade();
-        let close = move |this: &WeakEntity<Self>, tabs: Vec<Entity<Tab>>| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| {
-                    close::close_tabs(this, tabs.clone(), window, cx)
-                })
-                .ok();
-            }
-        };
-        let items = self
-            .tabs
-            .iter()
-            .zip(folders.clone())
-            .enumerate()
-            .map(|(ix, (tab, folder))| {
-                let path = tab.read(cx).path();
-                let tooltip: SharedString = root
-                    .and_then(|root| path.strip_prefix(root).ok())
-                    .unwrap_or(path)
-                    .display()
-                    .to_string()
-                    .into();
-                let close_button = close(&this, vec![tab.clone()]);
-                let close_middle = close(&this, vec![tab.clone()]);
-                TabItem::new()
-                    .child(tab.read(cx).label(folder, cx))
-                    .suffix(
-                        Button::new(("close-tab", ix))
-                            .icon(IconName::Close)
-                            .xsmall()
-                            .ghost()
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                close_button(window, cx);
-                            }),
-                    )
-                    .on_aux_click(move |event, window, cx| {
-                        if event.is_middle_click() {
-                            close_middle(window, cx);
-                        }
-                    })
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            });
-        let tabs = self.tabs.clone();
-        let menu_tabs = self.tabs.clone();
-        // The menu tells equal names apart as the tabs do.
-        let names: Vec<_> = self
-            .tabs
-            .iter()
-            .zip(folders)
-            .map(|(tab, folder)| match folder {
-                Some(folder) => format!("{} {folder}", tab.read(cx).name()),
-                None => tab.read(cx).name(),
-            })
-            .collect();
-        let overflowing = self.tab_scroll.max_offset().x > px(0.);
-        TabBar::new("tabs")
-            .track_scroll(&self.tab_scroll)
-            .children(items)
-            .when_some(active, |bar, ix| bar.selected_index(ix))
-            .on_click({
-                let (this, tabs) = (this.clone(), tabs.clone());
-                move |&ix, window, cx| {
-                    let tab = tabs[ix].clone();
-                    this.update(cx, |this, cx| this.activate(&tab, true, window, cx))
-                        .ok();
-                }
-            })
-            .context_menu({
-                let this = this.clone();
-                move |ix, menu, _, _| {
-                    let others: Vec<_> = tabs
-                        .iter()
-                        .enumerate()
-                        .filter(|&(other, _)| other != ix)
-                        .map(|(_, tab)| tab.clone())
-                        .collect();
-                    let item = |label: &'static str, tabs: Vec<Entity<Tab>>| {
-                        let close = close(&this, tabs);
-                        PopupMenuItem::new(label).on_click(move |_, window, cx| close(window, cx))
-                    };
-                    menu.item(item("Close", vec![tabs[ix].clone()]))
-                        .item(item("Close Other Tabs", others))
-                        .item(item("Close All Tabs", tabs.clone()))
-                }
-            })
-            .on_reorder({
-                let this = this.clone();
-                move |from, to, _, cx| {
-                    this.update(cx, |this, cx| this.reorder(from, to, cx)).ok();
-                }
-            })
-            // The tabs that do not fit are in this menu (section 3).
-            .when(overflowing, |bar| {
-                bar.suffix(
-                    Button::new("all-tabs")
-                        .icon(IconName::ChevronDown)
-                        .xsmall()
-                        .ghost()
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (ix, name) in names.iter().enumerate() {
-                                let (this, tab) = (this.clone(), menu_tabs[ix].clone());
-                                menu = menu.item(
-                                    PopupMenuItem::new(name.clone())
-                                        .checked(Some(ix) == active)
-                                        .on_click(move |_, window, cx| {
-                                            this.update(cx, |this, cx| {
-                                                this.activate(&tab, true, window, cx)
-                                            })
-                                            .ok();
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                )
-            })
-    }
-
     fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(active) = self.active() else {
+        if self.active().is_none() {
             let theme = Theme::global(cx);
             return div()
                 .size_full()
@@ -846,12 +877,51 @@ impl Workspace {
                     area.child("No file is open. Select a file in the Project tool window (⌘1).")
                 })
                 .into_any_element();
+        }
+        // Two views of one file count as one name.
+        let mut paths: Vec<&Path> = self.layout.tabs().map(|tab| tab.read(cx).path()).collect();
+        paths.sort();
+        paths.dedup();
+        let folders = folders(&paths, self.root());
+        let folders: HashMap<PathBuf, String> = paths
+            .iter()
+            .zip(folders)
+            .filter_map(|(path, folder)| Some((path.to_path_buf(), folder?)))
+            .collect();
+        self.render_node(self.layout.root(), &folders, cx)
+    }
+
+    /// Splits side by side or one above the other. The id of a group changes with its splits, so
+    /// new splits share the space equally (section 4).
+    fn render_node(
+        &self,
+        node: &Node<Entity<Tab>>,
+        folders: &HashMap<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (axis, nodes) = match node {
+            Node::Split(split) => return split::render(self, split, folders, cx),
+            Node::Group(axis, nodes) => (*axis, nodes),
         };
-        v_flex()
-            .size_full()
-            .child(self.render_tabs(cx))
-            .child(div().flex_1().min_h_0().child(active.clone()))
-            .into_any_element()
+        let mut ids = Vec::new();
+        collect_ids(node, &mut ids);
+        let id = ElementId::Name(format!("splits-{axis:?}-{ids:?}").into());
+        let group = match axis {
+            Axis::Horizontal => h_resizable(id),
+            Axis::Vertical => v_resizable(id),
+        };
+        let panels: Vec<_> = nodes
+            .iter()
+            .map(|node| resizable_panel().child(self.render_node(node, folders, cx)))
+            .collect();
+        group.children(panels).into_any_element()
+    }
+}
+
+fn collect_ids(node: &Node<Entity<Tab>>, ids: &mut Vec<SplitId>) {
+    match node {
+        Node::Split(split) => ids.push(split.id),
+        Node::Group(_, nodes) => nodes.iter().for_each(|node| collect_ids(node, ids)),
     }
 }
 
@@ -924,8 +994,8 @@ fn name(path: &Path) -> String {
         .into_owned()
 }
 
-/// For each tab with a name that another tab also has: the shortest end of its folder path that
-/// no such tab has. A file in the root folder shows the name of the root folder (section 3).
+/// For each path with a name that another path also has: the shortest end of its folder path that
+/// no such path has. A file in the root folder shows the name of the root folder (section 3).
 fn folders(paths: &[&Path], root: Option<&Path>) -> Vec<Option<String>> {
     let folder = |path: &Path| -> Vec<String> {
         let parent = path.parent().unwrap_or(Path::new(""));
@@ -983,6 +1053,18 @@ impl Render for Workspace {
                 this.select_tab(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split_active(Side::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split_active(Side::Bottom, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextSplitter, window, cx| this.select_split(1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PreviousSplitter, window, cx| {
+                this.select_split(-1, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
                     this.activate_project(window, cx)

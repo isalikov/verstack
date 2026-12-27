@@ -7,7 +7,8 @@ use verstack_editor::actions as editor;
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
     ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor, HideActiveToolWindow,
-    JumpToLastToolWindow, Quit, SaveAll, SelectNextTab, SelectPreviousTab,
+    JumpToLastToolWindow, NextSplitter, PreviousSplitter, Quit, SaveAll, SelectNextTab,
+    SelectPreviousTab, SplitDown, SplitRight,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -21,6 +22,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-left", SelectPreviousTab, None),
         KeyBinding::new("cmd-shift-[", SelectPreviousTab, None),
         KeyBinding::new("cmd-s", SaveAll, None),
+        KeyBinding::new("alt-tab", NextSplitter, None),
+        KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
         KeyBinding::new("f12", JumpToLastToolWindow, None),
     ]);
@@ -38,6 +41,13 @@ pub fn init(cx: &mut App) {
             .items([MenuItem::submenu(Menu::new("Tool Windows").items([
                 MenuItem::action("Project", ActivateProjectToolWindow),
             ]))]),
+        Menu::new("Window").items([MenuItem::submenu(Menu::new("Editor Tabs").items([
+            MenuItem::action("Split Right", SplitRight),
+            MenuItem::action("Split Down", SplitDown),
+            MenuItem::separator(),
+            MenuItem::action("Goto Next Splitter", NextSplitter),
+            MenuItem::action("Goto Previous Splitter", PreviousSplitter),
+        ]))]),
     ]);
 }
 
@@ -53,6 +63,7 @@ fn bind_tree_keys(cx: &mut App) {
         KeyBinding::new("f4", tool_window::JumpToSource, context),
         KeyBinding::new("cmd-down", tool_window::JumpToSource, context),
         KeyBinding::new("cmd-enter", tool_window::ShowSource, context),
+        KeyBinding::new("shift-enter", tool_window::OpenInRightSplit, context),
         KeyBinding::new("escape", FocusEditor, context),
         KeyBinding::new("shift-escape", HideActiveToolWindow, context),
     ]);

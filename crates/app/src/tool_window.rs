@@ -18,7 +18,8 @@ gpui_kit::actions!(
         Expand,
         Collapse,
         JumpToSource,
-        ShowSource
+        ShowSource,
+        OpenInRightSplit
     ]
 );
 
@@ -38,6 +39,8 @@ pub struct Open {
     pub path: PathBuf,
     /// Jump to Source moves focus to the view of the file. Show Source keeps it in the tree.
     pub focus: bool,
+    /// Open in Right Split (section 4).
+    pub right: bool,
 }
 
 pub struct ToolWindow {
@@ -156,15 +159,15 @@ impl ToolWindow {
     }
 
     /// A file opens. A folder expands or collapses with Jump to Source only.
-    fn activate(&mut self, focus: bool, cx: &mut Context<Self>) {
+    fn activate(&mut self, focus: bool, right: bool, cx: &mut Context<Self>) {
         self.sync();
         let Some(row) = self.selected_row() else {
             return;
         };
         let path = row.path.to_path_buf();
         match row.kind {
-            Kind::File => cx.emit(Open { path, focus }),
-            Kind::Folder { .. } if focus => self.command(cx, |tree| tree.toggle(&path)),
+            Kind::File => cx.emit(Open { path, focus, right }),
+            Kind::Folder { .. } if focus && !right => self.command(cx, |tree| tree.toggle(&path)),
             _ => {}
         }
     }
@@ -263,7 +266,8 @@ impl ToolWindow {
                 )
                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                     if event.click_count() == 2 {
-                        this.activate(true, cx);
+                        // ⌥ double click: Open in Right Split.
+                        this.activate(true, event.modifiers().alt, cx);
                     }
                 }))
             })
@@ -344,8 +348,11 @@ impl Render for ToolWindow {
                     None
                 })
             }))
-            .on_action(cx.listener(|this, _: &JumpToSource, _, cx| this.activate(true, cx)))
-            .on_action(cx.listener(|this, _: &ShowSource, _, cx| this.activate(false, cx)))
+            .on_action(cx.listener(|this, _: &JumpToSource, _, cx| this.activate(true, false, cx)))
+            .on_action(cx.listener(|this, _: &ShowSource, _, cx| this.activate(false, false, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenInRightSplit, _, cx| this.activate(true, true, cx)),
+            )
             .child(
                 h_flex()
                     .h(px(32.))

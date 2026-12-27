@@ -4,7 +4,7 @@ use gpui_kit::{
     AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext, WindowHandle, base,
 };
 
-use super::{CloseTab, CloseWindow, Start, Workspace, close};
+use super::{CloseTab, CloseWindow, SplitRight, Start, Workspace, close};
 
 /// A window with the file at `path`, after the open.
 fn window(path: &Path) -> (TestAppContext, Entity<Workspace>, WindowHandle<base::Root>) {
@@ -12,7 +12,7 @@ fn window(path: &Path) -> (TestAppContext, Entity<Workspace>, WindowHandle<base:
     app.update(gpui_kit::init);
     let path = path.to_owned();
     let window = app.add_window(move |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(Start::Path(path), false, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(Start::Path(path), window, cx));
         base::Root::new(workspace, window, cx)
     });
     let workspace = window
@@ -48,15 +48,15 @@ fn closes_lose_no_text_without_a_question() {
 
     let tabs = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            let names = workspace.tabs.iter().map(|tab| tab.read(cx).name());
+            let names = workspace.layout.tabs().map(|tab| tab.read(cx).name());
             names.collect::<Vec<_>>()
         })
     };
     let text = |name: &str, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
             let tab = workspace
-                .tabs
-                .iter()
+                .layout
+                .tabs()
                 .find(|tab| tab.read(cx).name() == name);
             let snapshot = tab
                 .unwrap()
@@ -92,9 +92,35 @@ fn closes_lose_no_text_without_a_question() {
     cx.dispatch_action(CloseTab);
     assert!(cx.has_pending_prompt());
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(a.clone(), true, window, cx)
+        workspace.open(a.clone(), true, false, window, cx)
     });
     cx.run_until_parked();
+    answer("Close and Lose Changes", cx);
+    assert_eq!(tabs(cx), ["a.txt"]);
+    assert_eq!(text("a.txt", cx), "xone\n");
+
+    // Two views of one document: the close of one view asks nothing and keeps the text. Two closes at once of the
+    // two last views ask once, so neither of them thinks that the other view stays.
+    cx.dispatch_action(SplitRight);
+    assert_eq!(tabs(cx), ["a.txt", "a.txt"]);
+    cx.dispatch_action(CloseTab);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(tabs(cx), ["a.txt"]);
+    cx.dispatch_action(SplitRight);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let views = workspace.layout.tabs().cloned().collect();
+        close::close_tabs(workspace, views, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    answer("Cancel", cx);
+    assert_eq!(tabs(cx), ["a.txt"]);
+    assert_eq!(text("a.txt", cx), "xone\n");
+
+    // A new view of the document before the answer keeps the document: the answer closes only the old view.
+    cx.dispatch_action(CloseTab);
+    assert!(cx.has_pending_prompt());
+    cx.dispatch_action(SplitRight);
     answer("Close and Lose Changes", cx);
     assert_eq!(tabs(cx), ["a.txt"]);
     assert_eq!(text("a.txt", cx), "xone\n");
@@ -102,11 +128,23 @@ fn closes_lose_no_text_without_a_question() {
     // The question was about a deleted file, but the file came back with the content seen last (case 6). The answer
     // no longer fits: the close saves the text instead of losing it.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(b.clone(), true, window, cx)
+        workspace.open(b.clone(), true, false, window, cx)
     });
     cx.run_until_parked();
     let tab_b = workspace.read_with(cx, |workspace, _| workspace.active().cloned().unwrap());
     cx.simulate_input("y");
+    // The close of a view that is not the last one does not save. In a conflict a save writes nothing, so this check
+    // needs a file without one.
+    cx.dispatch_action(SplitRight);
+    cx.dispatch_action(CloseTab);
+    cx.run_until_parked();
+    assert_eq!(
+        (tabs(cx), fs::read(&b).unwrap()),
+        (
+            vec!["a.txt".to_owned(), "b.txt".to_owned()],
+            b"b\n".to_vec()
+        )
+    );
     fs::remove_file(&b).unwrap();
     check(cx);
     cx.dispatch_action(CloseTab);
@@ -117,10 +155,11 @@ fn closes_lose_no_text_without_a_question() {
     assert_eq!(tabs(cx), ["a.txt"]);
     assert_eq!(fs::read(&b).unwrap(), b"yb\n");
 
-    // The overflow menu of an old frame activates the closed tab, and a drag ends after a tab closed.
+    // The overflow menu of an old frame activates the closed tab, and a drag of it ends after its close.
     workspace.update_in(cx, |workspace, window, cx| {
+        let split = workspace.layout.active_split().id;
         workspace.activate(&tab_b, true, window, cx);
-        workspace.reorder(5, 0, cx);
+        workspace.move_tab(&tab_b, split, 0, window, cx);
     });
     let active = workspace.read_with(cx, |workspace, cx| {
         workspace.active().unwrap().read(cx).name()
@@ -136,7 +175,7 @@ fn closes_lose_no_text_without_a_question() {
     fs::create_dir(&folder).unwrap();
     fs::write(&c, "c\n").unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(c.clone(), true, window, cx)
+        workspace.open(c.clone(), true, false, window, cx)
     });
     cx.run_until_parked();
     let file_c = workspace.read_with(cx, |workspace, cx| {
@@ -175,6 +214,8 @@ fn closes_lose_no_text_without_a_question() {
 #[derive(Clone, Copy, Debug)]
 enum Close {
     Tab,
+    /// Two views of the file close at once.
+    TwoViews,
     Window,
     /// One file in conflict, so Q3 asks, and the letter goes into another file.
     WindowWithConflict,
@@ -184,7 +225,12 @@ enum Close {
 /// are two updates, so a letter between them goes into a document that closes, or that Q3 does not name.
 #[test]
 fn a_letter_typed_during_a_close_is_not_lost() {
-    for close in [Close::Tab, Close::Window, Close::WindowWithConflict] {
+    for close in [
+        Close::Tab,
+        Close::TwoViews,
+        Close::Window,
+        Close::WindowWithConflict,
+    ] {
         for step in 0.. {
             let Some((text, disk)) = close_with_a_letter(close, step) else {
                 break;
@@ -206,11 +252,15 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
     cx.simulate_input("x");
     let path = match close {
         Close::Tab | Close::Window => a,
+        Close::TwoViews => {
+            cx.dispatch_action(SplitRight);
+            a
+        }
         Close::WindowWithConflict => {
             fs::write(&a, "two\n").unwrap();
             check_all(&workspace, cx);
             workspace.update_in(cx, |workspace, window, cx| {
-                workspace.open(b.clone(), true, window, cx)
+                workspace.open(b.clone(), true, false, window, cx)
             });
             cx.run_until_parked();
             b
@@ -219,10 +269,14 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
     let file = workspace.read_with(cx, |workspace, cx| {
         workspace.active().unwrap().read(cx).file().unwrap().clone()
     });
-    cx.update(|window, cx| match close {
-        Close::Tab => window.dispatch_action(Box::new(CloseTab), cx),
-        _ => window.dispatch_action(Box::new(CloseWindow), cx),
-    });
+    match close {
+        Close::Tab => cx.update(|window, cx| window.dispatch_action(Box::new(CloseTab), cx)),
+        Close::TwoViews => workspace.update_in(cx, |workspace, window, cx| {
+            let views = workspace.layout.tabs().cloned().collect();
+            close::close_tabs(workspace, views, window, cx)
+        }),
+        _ => cx.update(|window, cx| window.dispatch_action(Box::new(CloseWindow), cx)),
+    }
     for _ in 0..step {
         if !cx.executor().tick() || app.windows().is_empty() {
             return None;
@@ -238,7 +292,9 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
         cx.run_until_parked();
     }
     let closed = match close {
-        Close::Tab => workspace.read_with(cx, |workspace, _| workspace.tabs.is_empty()),
+        Close::Tab | Close::TwoViews => {
+            workspace.read_with(cx, |workspace, _| workspace.layout.tabs().next().is_none())
+        }
         _ => app.windows().is_empty(),
     };
     assert!(

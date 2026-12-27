@@ -29,7 +29,7 @@ The owner starts Verstack on this repository, finds files in the Project tool wi
 - **Open…** is in the File menu. In the JetBrains keymap ⌘O is Go to Class, and Open… has no key [KM]; see decision 2. Open… shows the macOS folder chooser. If the window is empty, the folder opens in it. Else a new window opens, as a new process of Verstack (proposal). JetBrains asks "New Window" or "This Window" by default [OP]. A window that already shows that folder comes to the front: Later. Files in Open… are Later.
 - **Title**: "‹project› – ‹file of the active tab›" (proposal). While a document of the window has unsaved changes, the close button of the window shows the macOS "edited" dot (proposal).
 - Two windows do not share documents: each is on its own, like two processes ("Edges"). A switch between them saves one and checks the other.
-- Each start of `verstack` is a separate process. One process for all windows is Later. The `--split` flag of step 5 goes away when Split Right works.
+- Each start of `verstack` is a separate process. One process for all windows is Later.
 
 ### 2. Project tool window
 

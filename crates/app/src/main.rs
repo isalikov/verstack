@@ -1,6 +1,8 @@
 mod close;
 mod documents;
 mod keymap;
+mod layout;
+mod split;
 mod tab;
 mod tool_window;
 mod tree;
@@ -35,7 +37,7 @@ impl AssetSource for Assets {
 fn main() {
     // Warnings and errors by default; RUST_LOG gives more.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let (start, split) = Start::from_args(std::env::args_os().skip(1));
+    let start = Start::from_args(std::env::args_os().skip(1));
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
 
@@ -61,7 +63,7 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Workspace::new(start, split, window, cx))
+            cx.new(|cx| Workspace::new(start, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
