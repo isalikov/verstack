@@ -1,0 +1,44 @@
+---
+name: gpui
+description: Facts about GPUI and GPUI Kit for Verstack - versions, what we take from the kit, what we write ourselves, where the documentation is. Use before you change code that draws or handles input.
+---
+# GPUI and GPUI Kit
+
+Checked on 2026-12-27 against GPUI Kit 1.1.0.
+
+## Dependency
+
+- Depend on `gpui-kit` only. It pins the matching GPUI (`=0.3.0`) and exports it. Do not add `gpui` itself.
+- Both libraries are young: GPUI 0.3.0 is from 2026-12-09, GPUI Kit 1.0.0 from 2026-12-14. Update them in a separate commit, never together with a feature.
+- This computer has the Command Line Tools without the `metal` compiler. GPUI Kit turns on `runtime_shaders`, so Xcode is not necessary.
+- An unoptimized GPUI is slow. Set `opt-level = 3` for `gpui`, `gpui-base`, `gpui-component` and the text crates in `[profile.dev.package]`.
+
+## What we take and what we write
+
+| Part | Source |
+|---|---|
+| Dock, tabs, tree, lists, menus, dialogs, command palette, themes, icons | GPUI Kit |
+| The code editor | ours, a GPUI element over our document |
+| Documents, undo, selections, anchors | ours, without GPUI |
+| Terminal | not in GPUI Kit |
+
+We do not use the `Editor` of GPUI Kit for code. Its text, undo and selections are fields of one widget state, so two views cannot show one document. Its LSP providers are only an interface: the host starts and runs the servers.
+
+Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside `app`.
+
+## Rules for code that draws
+
+- The UI thread draws and handles input. It does not read files, parse, search or wait for a server.
+- Background work takes a snapshot of the document and returns a result with its version. If the version is old, drop the result or move it.
+- Draw only the visible lines. The time of a frame must not depend on the length of the file.
+- Take colours and sizes from the theme.
+- Each function that the user can call is an action with a stable ID.
+
+## Documentation
+
+- Guides and components: https://gpui-kit.com/docs/getting-started, https://gpui-kit.com/component
+- Skills of the kit for agents: https://github.com/longbridge/gpui-kit/tree/main/skills. Read `skills/gpui-kit/references/gpui/element*.md` before you write an element.
+- GPUI: https://github.com/zed-industries/gpui, with `AGENTS.md` and `.agents/skills`.
+- The exact source of our versions is in `~/.cargo/registry/src`. Trust it more than the documentation.
+
+When you learn something here that cost you time, add it to this file.
