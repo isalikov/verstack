@@ -1,0 +1,29 @@
+min_version = "2026.12.0"
+
+[settings]
+# The version of Rust is in rust-toolchain.toml. rustup and editors read it there too.
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tools]
+gh = { version = "2", lazy = true }
+
+# Heavy tasks go through scripts/heavy, so that only one of them runs at a time.
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Check the format and run clippy"
+run = [
+  "cargo fmt --all --check",
+  "scripts/heavy cargo clippy --workspace --all-targets --locked -- -D warnings",
+]
+
+[tasks.test]
+description = "Run all tests"
+run = "scripts/heavy cargo test --workspace --locked"
+
+[tasks.check]
+description = "Everything before a push: lint, then test"
+run = [{ task = "lint" }, { task = "test" }]

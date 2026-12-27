@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs one heavy command at a time on this computer. Other callers wait in a queue.
+#
+#   scripts/heavy cargo test -p verstack-text
+#
+# Exit code 75: the queue did not move for VERSTACK_HEAVY_WAIT seconds (540 by default).
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+  echo "usage: scripts/heavy <command> [arguments]" >&2
+  exit 64
+fi
+
+# A command inside a heavy command already has the lock.
+if [[ -n "${VERSTACK_HEAVY:-}" ]]; then
+  exec "$@"
+fi
+
+lock_dir="${XDG_CACHE_HOME:-$HOME/.cache}/verstack"
+mkdir -p "$lock_dir"
+lock="$lock_dir/heavy.lock"
+wait_seconds="${VERSTACK_HEAVY_WAIT:-540}"
+
+# Leave cores for the owner's work.
+cores="$(getconf _NPROCESSORS_ONLN)"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$((cores > 6 ? cores - 4 : 2))}"
+export VERSTACK_HEAVY=1
+
+if command -v lockf >/dev/null; then
+  exec lockf -k -t "$wait_seconds" "$lock" nice -n 10 "$@"
+fi
+exec flock -E 75 -w "$wait_seconds" "$lock" nice -n 10 "$@"
