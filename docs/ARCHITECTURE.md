@@ -54,14 +54,24 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D9. Files are safe.** Verstack saves to a temporary file and then renames it. It finds a change on disk and does not write over it without a question.
 
+**D10. The rope is ropey 2.0.0-beta.1, behind our own types.** Its positions are bytes, as in D3, and a snapshot is a clone. All candidates are fast enough, so safety and the interface decide. The published crop 0.4.3 has a data race when another thread drops a snapshot. ropey 1 counts characters, so each edit converts positions. ropey 2 is a beta: we pin the exact version, and no other crate sees its types.
+
+| 200,000 lines, 9.6 MB, M2 Pro | ropey 1.6.1 | ropey 2.0.0-beta.1 | crop 0.4.3 |
+|---|---|---|---|
+| load | 3.6 ms | 2.4 ms | 1.8 ms |
+| type one character and take a snapshot | 583 ns | 514 ns | 288 ns |
+| edit at a random place | 629 ns | 421 ns | 386 ns |
+| find the text at an offset, for the parser | 57 ns | 54 ns | 411 ns |
+| read 60 lines | 19 µs | 15 µs | 18 µs |
+
+**D11. Anchors are a sorted list with a version.** The owner of the list moves it through the edits when it needs the positions. The document does not know its anchors, so nothing must be removed from it. One edit moves 100,000 ranges in 0.12 ms, so a tree is not necessary.
+
 ## Open decisions
 
 Decide each one in the stage that needs it, with a small measurement. Then write the result above.
 
 | Question | Candidates | Stage |
 |---|---|---|
-| The rope | ropey 1, ropey 2 (beta), crop | 1 |
-| Anchors: how to store many of them | interval tree, sorted list with offsets | 1 |
 | The LSP client | async-lsp, our own small client | 2 |
 | Git | gix, the `git` program | 3 |
 | Terminal | alacritty_terminal | 3 |
