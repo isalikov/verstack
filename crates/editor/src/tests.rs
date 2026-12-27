@@ -420,9 +420,11 @@ fn enter_keeps_the_indent_and_opens_brackets() {
 
 /// Mistakes: the last line of a selection that ends at column 0 is indented; the spaces to a stop are counted in
 /// bytes, so a tab or a wide character before the caret breaks the stop; a second caret on the line misses its
-/// stop; a selection of only whitespace indents lines; a selection that starts at a line start loses the new
-/// indent; spaces go after an indent of tabs, or a tab at a line start; the carets do not move by the length of
-/// the unit of their line; unindent removes more than one unit, or a part of a tab.
+/// stop, also after a tab that the first one made wider; a selection of only whitespace indents lines; spaces
+/// replace a selected line break; an empty line gets an indent; a selection that starts at a line start loses the
+/// new indent; the end of a selection takes the indent of the next line, so that two selections join; spaces go
+/// after an indent of tabs or at column 0 before a tab, or a tab at a line start; the carets do not move by the
+/// length of the unit of their line; unindent removes more than one unit, or a part of a tab.
 #[test]
 fn tab_and_unindent_use_indent_stops() {
     let tab = |snapshot: &Snapshot, selections: &Selections| {
@@ -434,10 +436,15 @@ fn tab_and_unindent_use_indent_stops() {
         ("\tab|", "\tab  |"),
         ("日|", "日  |"),
         ("a|b|", "a   |b   |"),
+        ("a|\tb|", "a   |\tb   |"),
         ("«  »x", "    |x"),
+        ("foo«\n    »bar", "    foo«\n        »bar"),
+        ("a\n«\n»b", "a\n«\n»b"),
         ("«a\nb\n»c", "«    a\n    b\n»c"),
+        ("«a\n»«b\n»c\n", "«    a\n»«    b\n»c\n"),
         ("x«a\nb»", "    x«a\n    b»"),
         ("«\ta\n  b»", "«\t\ta\n      b»"),
+        ("|\tfoo", "\t|\tfoo"),
     ];
     for (text, expected) in cases {
         assert_eq!(run(text, tab), expected, "tab {text:?}");
@@ -526,8 +533,10 @@ fn shown(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
 
 /// Mistakes: the pieces of many carets or the mark of a whole line do not survive the clipboard, so a paste puts
 /// all the text at each caret or a line in at the caret; a whole line goes in at the caret, not above its line, or
-/// the caret does not stay with its text; ⌘C does not select the line, ⌘X does not remove it, also the last line
-/// without a line break; with other numbers of pieces and carets some text is lost.
+/// the caret does not stay with its text; a whole line goes above a caret line also when another caret has a
+/// selection; ⌘C does not select the line, ⌘X does not remove it, also the last line without a line break; ⌘C and
+/// then ⌘V adds a line break to a last line without one, or a line when an empty last line joins a selection; ⌘X
+/// of lines down to the last line leaves a line break; with other numbers of pieces and carets some text is lost.
 #[test]
 fn copy_cut_and_paste_keep_pieces_and_whole_lines() {
     #[derive(Clone, Copy, Debug)]
@@ -551,7 +560,17 @@ fn copy_cut_and_paste_keep_pieces_and_whole_lines() {
             "two\nab|cd",
         ),
         ("one\ntw|o", Take::Cut, "one|", "|", "two\n|"),
+        ("a\n|b\n|c", Take::Cut, "a|", "|", "b\nc\n|"),
         ("tw|o", Take::Copy, "«two»", "a«b»c", "atwo\n|c"),
+        ("x|", Take::Copy, "«x»", "ab «cd» e|f", "ab x\n| ex\n|f"),
+        (
+            "one\ntw|o",
+            Take::Copy,
+            "one\n«two»",
+            "one\n«two»",
+            "one\ntwo|",
+        ),
+        ("|a\n|", Take::Copy, "«a\n»", "«a\n»", "a\n|"),
         ("a|\nb|", Take::Copy, "«a\n»«b»", "x|\ny|", "a\nx|\nb\ny|"),
         (
             "«ab» «cd» «ef»",

@@ -152,9 +152,12 @@ pub(crate) fn copy(snapshot: &Snapshot, selections: &Selections) -> (Clip, Optio
         })
         .collect();
     let primary = lines.partition_point(|&line| line < primary);
+    // An empty last line joins the selection above it. The clip has a piece for each selection that stays, so that
+    // ⌘V after ⌘C changes nothing.
+    let after = Selections::new(list, primary);
     (
-        whole_lines(snapshot, &lines),
-        Some(Selections::new(list, primary)),
+        whole_lines(snapshot, after.all().iter().map(range)),
+        Some(after),
     )
 }
 
@@ -166,28 +169,45 @@ pub(crate) fn cut(snapshot: &Snapshot, selections: &Selections) -> (Clip, Transa
         });
         return (selected(snapshot, selections), transaction);
     }
+    let lines = caret_lines(snapshot, selections);
+    // The last line has no line break. If a run of caret lines goes down to it, the line break before the run goes.
+    let mut run_start = None;
+    if lines.last() == Some(&snapshot.point(snapshot.len()).line) {
+        let mut first = lines.len() - 1;
+        while first > 0 && lines[first - 1] + 1 == lines[first] {
+            first -= 1;
+        }
+        run_start = Some(lines[first]);
+    }
     let transaction = replace(selections, |selection| {
         let line = snapshot.point(selection.caret).line;
         let mut range = with_break(snapshot, line);
-        // The last line has no line break: the one before it goes.
-        if line > 0 && snapshot.line_range(line).end == snapshot.len() {
+        if line > 0 && run_start == Some(line) {
             range.start -= 1;
         }
         Replacement::new(range, "")
     });
     (
-        whole_lines(snapshot, &caret_lines(snapshot, selections)),
+        whole_lines(
+            snapshot,
+            lines.into_iter().map(|line| with_break(snapshot, line)),
+        ),
         transaction,
     )
 }
 
-/// ⌘V. Replaces each selection. A whole line goes above the line of a caret without a selection, and the caret
-/// stays with its text.
+/// ⌘V. Replaces each selection. If no caret has a selection, a whole line goes above the line of each caret, and
+/// the caret stays with its text.
 pub(crate) fn paste(snapshot: &Snapshot, selections: &Selections, clip: &Clip) -> Transaction {
     let mut pieces = clip.for_carets(selections.all().len()).into_iter();
+    let above = !has_selection(selections);
+    // A text without a line break at its end keeps it so: a whole line put at the end comes without its break.
+    let open_end = !snapshot
+        .line_range(snapshot.point(snapshot.len()).line)
+        .is_empty();
     replace(selections, |selection| {
         let (text, whole_line) = pieces.next().expect("one piece for each caret");
-        if whole_line && selection.tail == selection.caret {
+        if whole_line && above {
             let start = snapshot
                 .line_range(snapshot.point(selection.caret).line)
                 .start;
@@ -197,7 +217,12 @@ pub(crate) fn paste(snapshot: &Snapshot, selections: &Selections, clip: &Clip) -
                 caret: Caret::Stays(selection.caret),
             };
         }
-        Replacement::new(range(selection), text)
+        let range = range(selection);
+        let text = match text.strip_suffix('\n') {
+            Some(body) if whole_line && open_end && range.end == snapshot.len() => body,
+            _ => text,
+        };
+        Replacement::new(range, text)
     })
 }
 
@@ -229,10 +254,10 @@ fn caret_lines(snapshot: &Snapshot, selections: &Selections) -> Vec<usize> {
     lines
 }
 
-/// The lines, each with a line break, also the last line of the text.
-fn whole_lines(snapshot: &Snapshot, lines: &[usize]) -> Clip {
-    Clip::join(lines.iter().map(|&line| {
-        let mut text = snapshot.text(with_break(snapshot, line));
+/// The text of whole lines in `ranges`, each piece with a line break, also at the end of the text.
+fn whole_lines(snapshot: &Snapshot, ranges: impl Iterator<Item = Range<usize>>) -> Clip {
+    Clip::join(ranges.map(|range| {
+        let mut text = snapshot.text(range);
         if !text.ends_with('\n') {
             text.to_mut().push('\n');
         }

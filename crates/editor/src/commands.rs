@@ -4,10 +4,11 @@
 use std::ops::Range;
 
 use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
+use unicode_segmentation::UnicodeSegmentation as _;
 use verstack_text::{Edit, Selection, Selections, Snapshot, StepId};
 
 use crate::{
-    columns::{Columns, TAB_WIDTH},
+    columns::{Columns, TAB_WIDTH, cluster_width},
     motion::{is_blank, leading_end, primary_index, trailing_start},
 };
 
@@ -90,51 +91,58 @@ pub(crate) fn enter(snapshot: &Snapshot, selections: &Selections) -> Transaction
     })
 }
 
-/// ⇥. If a selection has a character that is not whitespace, indents each touched line by one unit. Otherwise puts
-/// spaces to the next indent stop at each caret, in place of a selection of whitespace, or a tab if only tabs are
-/// before the caret on its line. Until the code style exists, tabs follow the tabs that the text has.
+/// ⇥. If a selection has a line break or a character that is not whitespace, indents each touched line by one unit.
+/// Otherwise puts spaces to the next indent stop at each caret, in place of a selection of whitespace, or a tab if
+/// the line starts with a tab and only tabs are before the caret. Until the code style exists, tabs follow the tabs
+/// that the text has.
 pub(crate) fn tab(snapshot: &Snapshot, columns: &Columns, selections: &Selections) -> Transaction {
-    let has_text = |selection: &Selection| {
+    let indents = |selection: &Selection| {
         snapshot
             .chunks(range(selection))
-            .any(|chunk| chunk.chars().any(|c| !c.is_whitespace()))
+            .any(|chunk| chunk.chars().any(|c| c == '\n' || !c.is_whitespace()))
     };
-    if selections.all().iter().any(has_text) {
+    if selections.all().iter().any(indents) {
         return indent_lines(snapshot, selections);
     }
-    // Carets on one line: the spaces at a caret move the carets after it.
-    let mut line_shift: (usize, i64) = (usize::MAX, 0);
+    // The line, the old end and the new column of the last replacement. A caret after it on its line counts its
+    // column from there: the spaces before a tab can change the width of the tab.
+    let mut last: Option<(usize, usize, u32)> = None;
     replace(selections, |selection| {
         let range = range(selection);
         let line = snapshot.point(range.start).line;
-        if line_shift.0 != line {
-            line_shift = (line, 0);
-        }
-        let line_start = snapshot.line_range(line).start;
-        let after_tabs = range.start > line_start
-            && leading_end(snapshot, &(line_start..range.start), |c| c == '\t') == range.start;
-        let start = i64::from(columns.column(snapshot, range.start));
-        let removed = i64::from(columns.column(snapshot, range.end)) - start;
-        let column = (start + line_shift.1).max(0) as u32;
-        let (text, width) = if after_tabs {
+        let column = match last {
+            Some((last_line, end, column)) if last_line == line => snapshot
+                .text(end..range.start)
+                .graphemes(true)
+                .fold(column, |column, cluster| {
+                    column + cluster_width(cluster, column)
+                }),
+            _ => columns.column(snapshot, range.start),
+        };
+        let line_range = snapshot.line_range(line);
+        let tabs_end = leading_end(snapshot, &line_range, |c| c == '\t');
+        let (text, width) = if line_range.start < tabs_end && range.start <= tabs_end {
             ("\t".to_owned(), TAB_WIDTH - column % TAB_WIDTH)
         } else {
             let spaces = INDENT_WIDTH - column % INDENT_WIDTH;
             (" ".repeat(spaces as usize), spaces)
         };
-        line_shift.1 += i64::from(width) - removed;
+        last = Some((line, range.end, column + width));
         Replacement::new(range, text)
     })
 }
 
-/// Indents each touched line by one unit: a tab if the line starts with a tab. A selection that starts at a line
-/// start keeps the new indent in it.
+/// Indents each touched line by one unit: a tab if the line starts with a tab. An empty line stays empty. A
+/// selection keeps the new indent of its first line in it, but not an indent at its end.
 fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
     let mut edits = Vec::new();
     for_each_line(
         snapshot,
         &touched_lines(snapshot, selections),
         |start, text| {
+            if text.is_empty() {
+                return;
+            }
             let unit = if text.starts_with('\t') { "\t" } else { INDENT };
             edits.push(Edit {
                 range: start..start,
@@ -148,9 +156,11 @@ fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
     for edit in &edits {
         inserted.push(inserted.last().copied().unwrap_or(0) + edit.text.len());
     }
-    let moved = |offset: usize, keeps_indent: bool| {
+    // A caret goes after an indent at its offset. A selection stays before one at each end: at its start the indent
+    // is in it, and at its end the indent belongs to the next line, maybe to the next selection.
+    let moved = |offset: usize, caret: bool| {
         let before = edits.partition_point(|edit| {
-            edit.range.start < offset || (edit.range.start == offset && !keeps_indent)
+            edit.range.start < offset || (edit.range.start == offset && caret)
         });
         offset + inserted[before]
     };
@@ -159,12 +169,12 @@ fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
         .iter()
         .map(|selection| {
             let range = range(selection);
-            let (start, end) = if range.is_empty() {
-                (moved(range.start, false), moved(range.end, false))
-            } else {
-                (moved(range.start, true), moved(range.end, false))
-            };
-            oriented(selection, start, end)
+            let caret = range.is_empty();
+            oriented(
+                selection,
+                moved(range.start, caret),
+                moved(range.end, caret),
+            )
         })
         .collect();
     Transaction {

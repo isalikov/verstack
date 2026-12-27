@@ -112,7 +112,7 @@ All S1, except where marked.
 
 - **With a selection.** ⌘C and ⌘X copy the selected text. With many carets the pieces are joined with LF, and the borders of the pieces go to the clipboard as extra data.
 - **Without a selection.** ⌘C and ⌘X take the whole line with its line break and mark it as a whole line [SC] [TU]. After ⌘C the line becomes selected [AS]; ⌘X removes it. If no caret has a selection, each caret copies its line. If some have one, only selections are copied (proposal).
-- **Paste.** ⌘V replaces each selection. If no caret has a selection, a whole-line piece goes above the caret line, not at the caret [SC], and the caret stays with its text (proposal). ⌘C and then ⌘V never changes the text, also on a last line without a line break.
+- **Paste.** ⌘V replaces each selection. If no caret has a selection, a whole-line piece goes above the caret line, not at the caret [SC], and the caret stays with its text (proposal). ⌘C and then ⌘V does not change the text, also on a last line without a line break. An empty last line has nothing to select, so there ⌘V adds an empty line.
 - **Many carets.** If the pieces are as many as the carets, caret N gets piece N. Text from another app counts one piece per line. One piece goes to each caret [IC]. In other cases each caret gets the whole text (proposal). JetBrains gives line N to caret N and drops the lines without a caret [IC]; that loses text without a word, so we change it.
 - **Line ends.** Paste turns CRLF and CR into LF [IC].
 - **Extra data.** GPUI 0.3.0 stores extra data with clipboard text. On macOS it drops the data if another app changed the text, by a hash check [GP]. Then the paste is plain.
