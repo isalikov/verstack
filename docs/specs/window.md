@@ -347,12 +347,14 @@ For ⌘Q the words are "Quit Verstack and lose changes in 2 files?" and "Quit an
 8. Reads, writes, hashes and listings never run on the UI thread.
 9. The disk state and the format (line ends, BOM) always change together. If only the line ends changed on disk, the text is equal, but the document takes the new format. Else the next save puts the old line ends back.
 10. No path closes a document with unsaved changes without a question. The rule asks about the document ("does it still have unsaved changes?"), not about the list of cases, so a new case cannot forget it.
+11. An answer of the person fits only the state that its banner shows. If the state has changed before the answer runs, Verstack drops the answer and shows the new state. Thus a second click on Save My Version cannot write over a newer change.
+12. A save waits for its own work only. A file that another program writes all the time does not hold a save or a close.
 
 ### 6. Undo after a reload
 
 From [editor.md](editor.md), section 5:
 
-- A reload is one undo step if the document has history. A reload of a document without history is no undo step.
+- A reload is one undo step if the document has history or unsaved changes. A reload of a document without both is no undo step.
 - ⌘Z on that step asks Q1. The words "Undo Reload from Disk?" are the words of JetBrains [I12074].
 
 **Q1. Undo of a reload** (a native question):
@@ -439,14 +441,14 @@ All of them block, so they run on a background thread.
 
 - `Document::is_modified`; `Buffer::mark_saved` with the snapshot that was written, so text typed during a save stays unsaved.
 - `Snapshot::edits_to` on a background thread, then `Document::apply_at` with a new step id for a reload. If the document changed, `apply_at` refuses.
-- `Document::next_undo` tells whether the next undo is a reload: `app` keeps the step id of each reload step.
+- `Document::next_undo` tells whether the next undo is a reload: the `Buffer` keeps the step id of each reload step, and the view asks `app` with that id (`AskUndoReload`).
 - One `Buffer` for all views of a document.
 - A view that refuses edits, for read-only files. `accepts_text_input` is false in it.
 - The commit of marked text before a save.
 
 **From GPUI 0.3.0:** `Window::prompt` for Q1 to Q3; `App::prompt_for_paths` for Open…; `Window::on_window_should_close` for Q3 at a window close; `observe_window_activation` for saves and checks; `set_window_title`, `set_window_edited`, `set_document_path`. `App::on_app_quit` cannot stop a quit and waits at most 200 ms (`SHUTDOWN_TIMEOUT`), so ⌘Q runs the questions in the action of `app` before it calls quit.
 
-**What `app` keeps per document:** the real path, the disk state seen last, the format, whether a save runs, the blocked state, and the step ids of reloads.
+**What `app` keeps per document:** the real path, the disk state seen last, the format, whether a save runs, and the blocked state.
 
 ## Done when
 
