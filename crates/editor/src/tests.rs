@@ -1,12 +1,18 @@
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
+use gpui_kit::{
+    AppContext as _, Entity, Focusable as _, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, font, point, px,
+};
 use proptest::{prelude::*, sample::Index};
 use unicode_segmentation::UnicodeSegmentation;
 use verstack_syntax::{Highlight, Language, Parser};
 use verstack_text::{Document, Edit, Patch, Selection, Selections, Snapshot, StepId};
 
 use crate::{
-    buffer::{moved_highlights, unchanged},
+    Buffer, Editor, EditorStyle, actions,
+    buffer::{Change, moved_highlights, unchanged},
+    clipboard::{self, Clip},
     columns::{Columns, cluster_width},
     commands::{self, EditKind, Grouping, Transaction},
     motion::{ExtendChain, Motion, follow_changes, move_carets},
@@ -323,4 +329,337 @@ proptest! {
             end = now.end;
         }
     }
+}
+
+/// A text with carets: `|` is a caret, `«` the tail and `»` the caret of a selection.
+fn marked(text: &str) -> (Document, Selections) {
+    let (mut plain, mut list, mut open) = (String::new(), Vec::new(), None);
+    for c in text.chars() {
+        let offset = plain.len();
+        match (c, open) {
+            ('|', _) => list.push(Selection {
+                tail: offset,
+                caret: offset,
+                goal: None,
+            }),
+            ('«' | '»', None) => open = Some((c, offset)),
+            ('«' | '»', Some((first, start))) => {
+                let (tail, caret) = if first == '«' {
+                    (start, offset)
+                } else {
+                    (offset, start)
+                };
+                list.push(Selection {
+                    tail,
+                    caret,
+                    goal: None,
+                });
+                open = None;
+            }
+            _ => plain.push(c),
+        }
+    }
+    (Document::new(&plain), Selections::new(list, 0))
+}
+
+/// The reverse of [`marked`].
+fn show(snapshot: &Snapshot, selections: &Selections) -> String {
+    let mut marks = Vec::new();
+    for (i, selection) in selections.all().iter().enumerate() {
+        if selection.tail == selection.caret {
+            marks.push((selection.caret, i, '|'));
+        } else {
+            marks.push((selection.tail, i, '«'));
+            marks.push((selection.caret, i, '»'));
+        }
+    }
+    marks.sort_by_key(|&(offset, i, _)| (offset, i));
+    let text = all_text(snapshot);
+    let mut shown = String::new();
+    let mut position = 0;
+    for (offset, _, mark) in marks {
+        shown.push_str(&text[position..offset]);
+        shown.push(mark);
+        position = offset;
+    }
+    shown + &text[position..]
+}
+
+/// Runs a command on a marked text and shows the result.
+fn run(text: &str, command: impl Fn(&Snapshot, &Selections) -> Transaction) -> String {
+    let (mut document, selections) = marked(text);
+    let transaction = command(&document.snapshot(), &selections);
+    document.apply(transaction.edits, StepId::new(), None);
+    show(&document.snapshot(), &transaction.after)
+}
+
+/// Mistakes: the indent of the line is lost, or tabs in it become spaces; no extra unit after an opening bracket,
+/// or spaces after an indent of tabs; `}` stays on the caret line; the whitespace after the caret stays, or goes
+/// also in the indent, so that the line loses a part of its indent; an Enter in a selection takes the indent from
+/// the wrong place.
+#[test]
+fn enter_keeps_the_indent_and_opens_brackets() {
+    let cases = [
+        ("    foo|", "    foo\n    |"),
+        ("fn f() {|", "fn f() {\n    |"),
+        ("fn f() {|}", "fn f() {\n    |\n}"),
+        ("    if x {  |  }", "    if x {  \n        |\n    }"),
+        ("call(|", "call(\n    |"),
+        ("\tfoo|", "\tfoo\n\t|"),
+        ("\tif x {|}", "\tif x {\n\t\t|\n\t}"),
+        ("foo|   bar", "foo\n|bar"),
+        ("  |  foo", "  \n  |  foo"),
+        ("|    foo", "\n|    foo"),
+        ("    a«bc»d", "    a\n    |d"),
+        ("a|\nb {|", "a\n|\nb {\n    |"),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(run(text, commands::enter), expected, "{text:?}");
+    }
+}
+
+/// Mistakes: the last line of a selection that ends at column 0 is indented; the spaces to a stop are counted in
+/// bytes, so a tab or a wide character before the caret breaks the stop; a second caret on the line misses its
+/// stop; a selection of only whitespace indents lines; a selection that starts at a line start loses the new
+/// indent; spaces go after an indent of tabs, or a tab at a line start; the carets do not move by the length of
+/// the unit of their line; unindent removes more than one unit, or a part of a tab.
+#[test]
+fn tab_and_unindent_use_indent_stops() {
+    let tab = |snapshot: &Snapshot, selections: &Selections| {
+        commands::tab(snapshot, &Columns::default(), selections)
+    };
+    let cases = [
+        ("ab|c", "ab  |c"),
+        ("\t|x", "\t\t|x"),
+        ("\tab|", "\tab  |"),
+        ("日|", "日  |"),
+        ("a|b|", "a   |b   |"),
+        ("«  »x", "    |x"),
+        ("«a\nb\n»c", "«    a\n    b\n»c"),
+        ("x«a\nb»", "    x«a\n    b»"),
+        ("«\ta\n  b»", "«\t\ta\n      b»"),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(run(text, tab), expected, "tab {text:?}");
+    }
+    let cases = [
+        ("      |x", "  |x"),
+        ("\t\t|x", "\t|x"),
+        ("  \tx|", "x|"),
+        ("«    a\n  b\n»c", "«a\nb\n»c"),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(run(text, commands::unindent), expected, "unindent {text:?}");
+    }
+}
+
+/// Mistakes: Backspace goes to an indent stop also after a tab or text; ⌥⌦ in whitespace deletes the next word
+/// too; ⌥⌫ and ⌥⌦ do not join lines at a line edge.
+#[test]
+fn deletions_go_to_indent_stops_and_word_edges() {
+    let backspace =
+        |snapshot: &Snapshot, selections: &Selections| commands::backspace(snapshot, selections).0;
+    let word_start = |snapshot: &Snapshot, selections: &Selections| {
+        commands::delete_to_word_start(snapshot, selections).0
+    };
+    type Command<'a> = &'a dyn Fn(&Snapshot, &Selections) -> Transaction;
+    let cases: [(&str, Command, &str); 10] = [
+        ("      |x", &backspace, "    |x"),
+        ("        |", &backspace, "    |"),
+        ("  a |", &backspace, "  a|"),
+        ("\t  |", &backspace, "\t |"),
+        ("foo bar|", &word_start, "foo |"),
+        ("a\n|b", &word_start, "a|b"),
+        ("|foo bar", &commands::delete_to_word_end, "| bar"),
+        ("foo|   bar", &commands::delete_to_word_end, "foo|bar"),
+        ("foo|\nbar", &commands::delete_to_word_end, "foo|bar"),
+        ("сло|во x", &commands::delete_to_word_end, "сло| x"),
+    ];
+    for (text, command, expected) in cases {
+        assert_eq!(run(text, command), expected, "{text:?}");
+    }
+}
+
+fn style() -> EditorStyle {
+    EditorStyle {
+        background: Hsla::default(),
+        text: Hsla::default(),
+        selection: Hsla::default(),
+        current_line: Hsla::default(),
+        gutter: Hsla::default(),
+        line_number: Hsla::default(),
+        current_line_number: Hsla::default(),
+        caret: Hsla::default(),
+        scrollbar: Hsla::default(),
+        highlights: HashMap::new(),
+        font: font("Menlo"),
+        font_size: px(13.),
+        line_height: px(20.),
+    }
+}
+
+/// A focused view of `text` with marks, in a new window of the GPUI test platform, which has a clipboard of its
+/// own.
+fn open<'a>(
+    app: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<Editor>, &'a mut VisualTestContext) {
+    let (document, selections) = marked(text);
+    let (editor, cx) = app.add_window_view(|window, cx| {
+        let buffer = cx.new(|cx| Buffer::new(document, None, cx));
+        Editor::new(buffer, style(), window, cx)
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.selections = selections;
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+    });
+    (editor, cx)
+}
+
+fn shown(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, cx| {
+        show(&editor.buffer.read(cx).snapshot(), &editor.selections)
+    })
+}
+
+/// Mistakes: the pieces of many carets or the mark of a whole line do not survive the clipboard, so a paste puts
+/// all the text at each caret or a line in at the caret; a whole line goes in at the caret, not above its line, or
+/// the caret does not stay with its text; ⌘C does not select the line, ⌘X does not remove it, also the last line
+/// without a line break; with other numbers of pieces and carets some text is lost.
+#[test]
+fn copy_cut_and_paste_keep_pieces_and_whole_lines() {
+    #[derive(Clone, Copy, Debug)]
+    enum Take {
+        Copy,
+        Cut,
+    }
+    let cases = [
+        (
+            "one\ntw|o\nthree",
+            Take::Copy,
+            "one\n«two\n»three",
+            "x\nab|cd",
+            "x\ntwo\nab|cd",
+        ),
+        (
+            "one\ntw|o\nthree",
+            Take::Cut,
+            "one\n|three",
+            "ab|cd",
+            "two\nab|cd",
+        ),
+        ("one\ntw|o", Take::Cut, "one|", "|", "two\n|"),
+        ("tw|o", Take::Copy, "«two»", "a«b»c", "atwo\n|c"),
+        ("a|\nb|", Take::Copy, "«a\n»«b»", "x|\ny|", "a\nx|\nb\ny|"),
+        (
+            "«ab» «cd» «ef»",
+            Take::Copy,
+            "«ab» «cd» «ef»",
+            "1| 2| 3|",
+            "1ab| 2cd| 3ef|",
+        ),
+        (
+            "«ab» «cd» «ef»",
+            Take::Copy,
+            "«ab» «cd» «ef»",
+            "1| 2|",
+            "1ab\ncd\nef| 2ab\ncd\nef|",
+        ),
+        ("«ab»c|d", Take::Cut, "|c|d", "«x»", "ab|"),
+    ];
+    for (source, take, source_after, target, expected) in cases {
+        let app = TestAppContext::single();
+        let (mut first, mut second) = (app.clone(), app.clone());
+        let (editor, cx) = open(&mut first, source);
+        match take {
+            Take::Copy => cx.dispatch_action(actions::Copy),
+            Take::Cut => cx.dispatch_action(actions::Cut),
+        }
+        assert_eq!(shown(&editor, cx), source_after, "{take:?} {source:?}");
+        let (editor, cx) = open(&mut second, target);
+        cx.dispatch_action(actions::Paste);
+        assert_eq!(shown(&editor, cx), expected, "{source:?} into {target:?}");
+    }
+}
+
+/// Mistakes: CR or CRLF from another app goes into the text; text from another app, or extra data that is not
+/// ours or does not fit the text, does not paste as one piece for each line.
+#[test]
+fn paste_reads_text_from_other_apps_by_lines() {
+    let cases = [
+        ("a\r\nb\rc\n", None, "|", "a\nb\nc\n|"),
+        ("abc\n", None, "|", "abc\n|"),
+        ("x\ny\nz\n", None, "1| 2| 3|", "1x| 2y| 3z|"),
+        ("x\ny\nz", None, "1| 2|", "1x\ny\nz| 2x\ny\nz|"),
+        ("x\ny\n", Some("verstack-pieces 9L"), "a|b", "ax\ny\n|b"),
+        ("x\ny\n", Some("other 4L"), "a|b", "ax\ny\n|b"),
+    ];
+    for (text, metadata, target, expected) in cases {
+        let read = Clip::read(text, metadata);
+        let pasted = run(target, |snapshot, selections| {
+            clipboard::paste(snapshot, selections, &read)
+        });
+        assert_eq!(pasted, expected, "{text:?} {metadata:?} into {target:?}");
+    }
+}
+
+/// Mistake: a click between a change and the next frame finds its offset in the new text with the geometry of the
+/// old frame, so the caret goes to a line that the person did not see at that place.
+#[test]
+fn a_click_before_the_next_frame_hits_the_text_that_the_frame_showed() {
+    let mut app = TestAppContext::single();
+    let (editor, cx) = open(&mut app, "|a\nb\nc\n");
+    cx.update(|window, cx| {
+        let (buffer, frame) = {
+            let editor = editor.read(cx);
+            (
+                editor.buffer.clone(),
+                editor.frame.clone().expect("a frame"),
+            )
+        };
+        buffer.update(cx, |buffer, cx| {
+            let edits = vec![Edit {
+                range: 0..0,
+                text: "x\n".to_owned(),
+            }];
+            let (before, after) = (&caret(0), &caret(2));
+            let step = StepId::new();
+            buffer.change(
+                Change::Edit {
+                    edits,
+                    step,
+                    before,
+                    after,
+                },
+                cx,
+            );
+        });
+        let position = point(
+            frame.line_left(),
+            frame.line_top(2) + frame.line_height / 2.,
+        );
+        let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                modifiers,
+                button,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                modifiers,
+                button,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    assert_eq!(shown(&editor, cx), "x\na\nb\n|c\n");
 }

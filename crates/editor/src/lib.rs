@@ -7,6 +7,7 @@
 
 pub mod actions;
 mod buffer;
+mod clipboard;
 mod columns;
 mod commands;
 mod editor;

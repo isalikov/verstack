@@ -113,17 +113,23 @@ pub(crate) fn line_end(snapshot: &Snapshot, caret: usize) -> usize {
     if caret < text_end { text_end } else { line.end }
 }
 
-fn is_blank(c: char) -> bool {
+pub(crate) fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
 /// The end of the spaces and tabs at the start of `line`.
 fn indent_end(snapshot: &Snapshot, line: &Range<usize>) -> usize {
-    let mut offset = line.start;
-    for chunk in snapshot.chunks(line.clone()) {
-        let blank = chunk.len() - chunk.trim_start_matches(is_blank).len();
-        offset += blank;
-        if blank < chunk.len() {
+    leading_end(snapshot, line, is_blank)
+}
+
+/// The end of the characters at the start of `range` for which `f` is true. Reads in parts and stops at the first
+/// other character, so that a long line costs as much as a short one.
+pub(crate) fn leading_end(snapshot: &Snapshot, range: &Range<usize>, f: fn(char) -> bool) -> usize {
+    let mut offset = range.start;
+    for chunk in snapshot.chunks(range.clone()) {
+        let kept = chunk.len() - chunk.trim_start_matches(f).len();
+        offset += kept;
+        if kept < chunk.len() {
             break;
         }
     }
@@ -132,7 +138,7 @@ fn indent_end(snapshot: &Snapshot, line: &Range<usize>) -> usize {
 
 /// The start of the spaces and tabs at the end of `line`. Reads back from the end in parts, so that a long line
 /// costs as much as a short one.
-fn trailing_start(snapshot: &Snapshot, line: &Range<usize>) -> usize {
+pub(crate) fn trailing_start(snapshot: &Snapshot, line: &Range<usize>) -> usize {
     const PART: usize = 1024;
     let mut end = line.end;
     while end > line.start {

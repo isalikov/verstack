@@ -127,6 +127,13 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("backspace", editor::Backspace, context),
         KeyBinding::new("shift-backspace", editor::Backspace, context),
         KeyBinding::new("delete", editor::Delete, context),
+        KeyBinding::new("alt-backspace", editor::DeleteToWordStart, context),
+        KeyBinding::new("alt-delete", editor::DeleteToWordEnd, context),
+        KeyBinding::new("tab", editor::Tab, context),
+        KeyBinding::new("shift-tab", editor::Unindent, context),
+        KeyBinding::new("cmd-c", editor::Copy, context),
+        KeyBinding::new("cmd-x", editor::Cut, context),
+        KeyBinding::new("cmd-v", editor::Paste, context),
         KeyBinding::new("cmd-z", editor::Undo, context),
         KeyBinding::new("cmd-shift-z", editor::Redo, context),
     ]);

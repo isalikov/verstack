@@ -35,8 +35,17 @@ gpui_kit::actions!(
         Escape,
         /// Breaks the line at each caret.
         Enter,
+        /// Indents the selected lines, or puts spaces to the next indent stop.
+        Tab,
+        /// Unindent Line or Selection.
+        Unindent,
         Backspace,
         Delete,
+        DeleteToWordStart,
+        DeleteToWordEnd,
+        Copy,
+        Cut,
+        Paste,
         Undo,
         Redo,
     ]

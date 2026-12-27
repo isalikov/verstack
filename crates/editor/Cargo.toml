@@ -15,6 +15,8 @@ verstack-syntax.workspace = true
 verstack-text.workspace = true
 
 [dev-dependencies]
+# The test platform of GPUI: a window without a screen, and a clipboard of its own.
+gpui-kit = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 
 [lints]

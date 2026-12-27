@@ -59,6 +59,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - Useful commands: `click x y count=2 mods=alt+shift`, `down`, `move` and `up` for a drag by words, `drag x1 y1 x2 y2`, `scroll x y dx dy pixel`, `type text`, `wait 500`, `appearance dark`. Positions are in points, and the picture has two pixels for each point.
 - With `GPUI_KIT_DRIVER` the program draws only when a command asks for it, and each frame is a full one. Thus the driver measures the cost of a frame, not how many frames a person sees.
 - A release build needs `--features gpui-kit/driver-in-release`. Without it the driver does not start, and a normal window opens.
+- The driver uses the real clipboard of the owner. Do not send ⌘C, ⌘X or ⌘V to it. Test the clipboard on the test platform of GPUI (`gpui-kit` with `test-support`), which has its own: `TestAppContext::single()`, `add_window_view`, `dispatch_action`. There a test can also put an event between a change and the next frame.
 - To cut a picture, use `ffmpeg -vf crop=w:h:0:0`. `sips --cropOffset 0 0` cuts the middle.
 - Find the process with `pgrep -x verstack`. Stop it when you finish.
 

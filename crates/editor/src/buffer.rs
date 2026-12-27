@@ -42,7 +42,7 @@ impl Buffer {
     /// Starts the first parse and the measurement of all lines in the background.
     pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
         let snapshot = document.snapshot();
-        let lines = 0..snapshot.line_count();
+        let all = 0..snapshot.len();
         let mut buffer = Self {
             document,
             columns: Columns::default(),
@@ -51,7 +51,7 @@ impl Buffer {
             syntax: None,
             _parse: Task::ready(()),
         };
-        measure(snapshot, vec![lines], cx);
+        measure(snapshot, vec![all], cx);
         buffer.parse(cx);
         buffer
     }
@@ -139,7 +139,7 @@ impl Buffer {
         }
         // Only the changed lines are measured again, so the widest line can be wider than any line now. The new
         // text of an earlier patch moves through the later ones to the current text.
-        let lines: Vec<Range<usize>> = patches
+        let changed: Vec<Range<usize>> = patches
             .iter()
             .enumerate()
             .flat_map(|(i, patch)| {
@@ -151,16 +151,22 @@ impl Buffer {
                     })
                 })
             })
-            .map(|range| snapshot.point(range.start).line..snapshot.point(range.end).line + 1)
             .collect();
-        if lines.iter().map(ExactSizeIterator::len).sum::<usize>() <= MEASURE_NOW {
-            let widest = lines
-                .into_iter()
-                .flatten()
+        // Many hunks: even the lookup of their lines is left to the background.
+        let now = changed.len() <= MEASURE_NOW
+            && changed
+                .iter()
+                .map(|range| lines(&snapshot, range).len())
+                .sum::<usize>()
+                <= MEASURE_NOW;
+        if now {
+            let widest = changed
+                .iter()
+                .flat_map(|range| lines(&snapshot, range))
                 .map(|line| self.columns.line_width(&snapshot, line));
             self.widest = self.widest.max(widest.max().unwrap_or(0));
         } else {
-            measure(snapshot, lines, cx);
+            measure(snapshot, changed, cx);
         }
         self.parse(cx);
         cx.notify();
@@ -296,16 +302,21 @@ fn fill(
     }
 }
 
-/// Measures `lines` of `snapshot` in the background, then widens [`Buffer::widest`]. Each measurement adds to the
-/// others, so a new one does not stop an old one.
-fn measure(snapshot: Snapshot, lines: Vec<Range<usize>>, cx: &mut Context<Buffer>) {
+/// The lines that have a part of `range`.
+fn lines(snapshot: &Snapshot, range: &Range<usize>) -> Range<usize> {
+    snapshot.point(range.start).line..snapshot.point(range.end).line + 1
+}
+
+/// Measures the lines of `ranges` of `snapshot` in the background, then widens [`Buffer::widest`]. Each measurement
+/// adds to the others, so a new one does not stop an old one.
+fn measure(snapshot: Snapshot, ranges: Vec<Range<usize>>, cx: &mut Context<Buffer>) {
     cx.spawn(async move |this, cx| {
         let widest = cx
             .background_spawn(async move {
                 let columns = Columns::default();
-                lines
-                    .into_iter()
-                    .flatten()
+                ranges
+                    .iter()
+                    .flat_map(|range| lines(&snapshot, range))
                     .map(|line| columns.line_width(&snapshot, line))
                     .max()
                     .unwrap_or(0)

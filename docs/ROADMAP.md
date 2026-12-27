@@ -2,11 +2,13 @@
 
 ## Now
 
-**Stage 1, step 5, second part.** Steps 1 to 4 are done, and so is the first part of the editor: it draws, scrolls, moves many carets, selects, takes plain typing, and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
+**Stage 1, step 5, last part: input methods.** Steps 1 to 4 are done. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
 
-The second part, from [specs/editor.md](specs/editor.md): indent with Enter and Tab, deletion by words and lines, clipboard, input methods. The checks 1 to 7, 11, 17, 19 and 20 of "Done when" passed with the driver of the kit, except the parts that need the second part or saving. A person has not tried them in a real window yet.
+What is left is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. It waits for the owner's answer about UTF-16 in `editor` (D3). The owner has also not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
-In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tree after one key takes 25 ms. Both run in the background, so the editor moves the old highlighting through the edits. In a release build no key and no frame in this file takes more than 10 ms.
+The checks 1 to 9, 11, 17, 19 and 20 of "Done when" passed with the driver and the test platform of GPUI, except the parts that need saving. Not tried yet: a real keyboard, a trackpad, and the real clipboard (check 10, and ⌘C with ⌘V directly after it).
+
+In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tree after one key takes 25 ms. Both run in the background, so the editor moves the old highlighting through the edits. In a release build no key and no frame in this file takes more than 10 ms. A known limit: ⇥ on all of its lines takes half a second, because `text` applies 200,000 edits one by one.
 
 Not finished, for step 6:
 
@@ -27,7 +29,7 @@ Update this section at the end of each session: the current step, what is not fi
 | 2 | `text`: document, edits, undo, anchors, selections, snapshots | done |
 | 3 | `project`: open a folder, read, save, see changes on disk | done |
 | 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | done |
-| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | first part done |
+| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | input methods are left |
 | 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | |
 
 After step 1, steps 2 to 4 do not depend on each other. Step 5 needs 2 and 4. Step 6 needs 3 and 5.

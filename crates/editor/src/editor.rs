@@ -3,7 +3,7 @@
 use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point,
     Render, ScrollEvent, Styled as _, Subscription, Task, UTF16Selection, Window, div, px, size,
 };
@@ -14,6 +14,7 @@ use crate::{
     KEY_CONTEXT,
     actions::*,
     buffer::{Buffer, Change},
+    clipboard::{self, Clip},
     columns::{Columns, cluster_start},
     commands::{self, EditKind, Grouping, Transaction},
     element::{EditorElement, Frame, LineShape},
@@ -329,7 +330,7 @@ impl Editor {
     }
 
     fn enter(&mut self, cx: &mut Context<Self>) {
-        let transaction = commands::insert(&self.selections, "\n");
+        let transaction = commands::enter(&self.snapshot(cx), &self.selections);
         self.transact(EditKind::Enter, transaction, cx);
     }
 
@@ -346,6 +347,59 @@ impl Editor {
     fn delete(&mut self, cx: &mut Context<Self>) {
         let transaction = commands::delete(&self.snapshot(cx), &self.selections);
         self.transact(EditKind::Deletion, transaction, cx);
+    }
+
+    fn delete_to_word_start(&mut self, cx: &mut Context<Self>) {
+        let (transaction, joins) =
+            commands::delete_to_word_start(&self.snapshot(cx), &self.selections);
+        let kind = if joins {
+            EditKind::Alone
+        } else {
+            EditKind::Deletion
+        };
+        self.transact(kind, transaction, cx);
+    }
+
+    fn delete_to_word_end(&mut self, cx: &mut Context<Self>) {
+        let transaction = commands::delete_to_word_end(&self.snapshot(cx), &self.selections);
+        self.transact(EditKind::Deletion, transaction, cx);
+    }
+
+    fn tab(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx);
+        let transaction = commands::tab(&buffer.snapshot(), buffer.columns(), &self.selections);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn unindent(&mut self, cx: &mut Context<Self>) {
+        let transaction = commands::unindent(&self.snapshot(cx), &self.selections);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let (clip, selected) = clipboard::copy(&self.snapshot(cx), &self.selections);
+        write_clipboard(clip, cx);
+        if let Some(selected) = selected {
+            self.select(selected, cx);
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        let (clip, transaction) = clipboard::cut(&self.snapshot(cx), &self.selections);
+        write_clipboard(clip, cx);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let clip = Clip::read(&text, item.metadata().map(String::as_str));
+        let transaction = clipboard::paste(&self.snapshot(cx), &self.selections, &clip);
+        self.transact(EditKind::Alone, transaction, cx);
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -684,6 +738,11 @@ impl Editor {
     }
 }
 
+fn write_clipboard(clip: Clip, cx: &mut App) {
+    let metadata = clip.metadata();
+    cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(clip.text, metadata));
+}
+
 fn caret(offset: usize) -> Selection {
     Selection {
         tail: offset,
@@ -773,8 +832,15 @@ impl Render for Editor {
             ShrinkSelection => |this, cx| this.shrink_selection(cx);
             Escape => |this, cx| this.escape(cx);
             Enter => |this, cx| this.enter(cx);
+            Tab => |this, cx| this.tab(cx);
+            Unindent => |this, cx| this.unindent(cx);
             Backspace => |this, cx| this.backspace(cx);
             Delete => |this, cx| this.delete(cx);
+            DeleteToWordStart => |this, cx| this.delete_to_word_start(cx);
+            DeleteToWordEnd => |this, cx| this.delete_to_word_end(cx);
+            Copy => |this, cx| this.copy(cx);
+            Cut => |this, cx| this.cut(cx);
+            Paste => |this, cx| this.paste(cx);
             Undo => |this, cx| this.undo(cx);
             Redo => |this, cx| this.revert(Change::Redo, cx);
         )

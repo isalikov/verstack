@@ -6,7 +6,14 @@ use std::ops::Range;
 use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 use verstack_text::{Edit, Selection, Selections, Snapshot, StepId};
 
-use crate::motion::primary_index;
+use crate::{
+    columns::{Columns, TAB_WIDTH},
+    motion::{is_blank, leading_end, primary_index, trailing_start},
+};
+
+/// One unit of indent. Later it comes from the code style and `.editorconfig`.
+pub(crate) const INDENT: &str = "    ";
+const INDENT_WIDTH: u32 = INDENT.len() as u32;
 
 /// Edits for one transaction and the selections after them.
 #[derive(Debug)]
@@ -15,26 +22,286 @@ pub(crate) struct Transaction {
     pub after: Selections,
 }
 
+/// What a command does at one caret: `range` becomes `text`.
+pub(crate) struct Replacement {
+    pub range: Range<usize>,
+    pub text: String,
+    pub caret: Caret,
+}
+
+/// Where the caret goes after a [`Replacement`].
+pub(crate) enum Caret {
+    /// This many bytes into the new text.
+    InText(usize),
+    /// It stays at this offset of the old text, which is outside the replaced range, and moves with the text.
+    Stays(usize),
+}
+
+impl Replacement {
+    /// Puts `text` in place of `range`, with the caret after it.
+    pub fn new(range: Range<usize>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            caret: Caret::InText(text.len()),
+            range,
+            text,
+        }
+    }
+}
+
 /// Replaces each selection with `text`. The caret goes after the new text.
 pub(crate) fn insert(selections: &Selections, text: &str) -> Transaction {
-    replace(selections, |selection| (range(selection), text))
+    replace(selections, |selection| {
+        Replacement::new(range(selection), text)
+    })
+}
+
+/// Breaks the line at each caret. The new line gets the indent of the line, and one unit more after an opening
+/// bracket: a tab if the indent ends with a tab. Between `{` and `}`, the `}` goes to a line of its own. The
+/// whitespace after the caret goes away, but not in the indent: there the line keeps its indent.
+pub(crate) fn enter(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+    replace(selections, |selection| {
+        let range = range(selection);
+        let line = snapshot.line_range(snapshot.point(range.start).line);
+        let indent_end = leading_end(snapshot, &(line.start..range.start), is_blank);
+        let indent = snapshot.text(line.start..indent_end);
+        let code_end = trailing_start(snapshot, &(line.start..range.start));
+        let last = snapshot.text(snapshot.clip(code_end.saturating_sub(1))..code_end);
+        let end = if indent_end == range.start {
+            range.end
+        } else {
+            let end_line = snapshot.line_range(snapshot.point(range.end).line);
+            leading_end(snapshot, &(range.end..end_line.end), is_blank)
+        };
+        let mut text = format!("\n{indent}");
+        if last.ends_with(['{', '(', '[']) {
+            text.push_str(if indent.ends_with('\t') { "\t" } else { INDENT });
+        }
+        let caret = text.len();
+        if last.ends_with('{') && snapshot.chunk_at(end).starts_with('}') {
+            text.push('\n');
+            text.push_str(&indent);
+        }
+        Replacement {
+            range: range.start..end,
+            text,
+            caret: Caret::InText(caret),
+        }
+    })
+}
+
+/// ⇥. If a selection has a character that is not whitespace, indents each touched line by one unit. Otherwise puts
+/// spaces to the next indent stop at each caret, in place of a selection of whitespace, or a tab if only tabs are
+/// before the caret on its line. Until the code style exists, tabs follow the tabs that the text has.
+pub(crate) fn tab(snapshot: &Snapshot, columns: &Columns, selections: &Selections) -> Transaction {
+    let has_text = |selection: &Selection| {
+        snapshot
+            .chunks(range(selection))
+            .any(|chunk| chunk.chars().any(|c| !c.is_whitespace()))
+    };
+    if selections.all().iter().any(has_text) {
+        return indent_lines(snapshot, selections);
+    }
+    // Carets on one line: the spaces at a caret move the carets after it.
+    let mut line_shift: (usize, i64) = (usize::MAX, 0);
+    replace(selections, |selection| {
+        let range = range(selection);
+        let line = snapshot.point(range.start).line;
+        if line_shift.0 != line {
+            line_shift = (line, 0);
+        }
+        let line_start = snapshot.line_range(line).start;
+        let after_tabs = range.start > line_start
+            && leading_end(snapshot, &(line_start..range.start), |c| c == '\t') == range.start;
+        let start = i64::from(columns.column(snapshot, range.start));
+        let removed = i64::from(columns.column(snapshot, range.end)) - start;
+        let column = (start + line_shift.1).max(0) as u32;
+        let (text, width) = if after_tabs {
+            ("\t".to_owned(), TAB_WIDTH - column % TAB_WIDTH)
+        } else {
+            let spaces = INDENT_WIDTH - column % INDENT_WIDTH;
+            (" ".repeat(spaces as usize), spaces)
+        };
+        line_shift.1 += i64::from(width) - removed;
+        Replacement::new(range, text)
+    })
+}
+
+/// Indents each touched line by one unit: a tab if the line starts with a tab. A selection that starts at a line
+/// start keeps the new indent in it.
+fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+    let mut edits = Vec::new();
+    for_each_line(
+        snapshot,
+        &touched_lines(snapshot, selections),
+        |start, text| {
+            let unit = if text.starts_with('\t') { "\t" } else { INDENT };
+            edits.push(Edit {
+                range: start..start,
+                text: unit.to_owned(),
+            });
+        },
+    );
+    // The bytes that the edits before each one insert.
+    let mut inserted = Vec::with_capacity(edits.len() + 1);
+    inserted.push(0);
+    for edit in &edits {
+        inserted.push(inserted.last().copied().unwrap_or(0) + edit.text.len());
+    }
+    let moved = |offset: usize, keeps_indent: bool| {
+        let before = edits.partition_point(|edit| {
+            edit.range.start < offset || (edit.range.start == offset && !keeps_indent)
+        });
+        offset + inserted[before]
+    };
+    let list = selections
+        .all()
+        .iter()
+        .map(|selection| {
+            let range = range(selection);
+            let (start, end) = if range.is_empty() {
+                (moved(range.start, false), moved(range.end, false))
+            } else {
+                (moved(range.start, true), moved(range.end, false))
+            };
+            oriented(selection, start, end)
+        })
+        .collect();
+    Transaction {
+        edits,
+        after: Selections::new(list, primary_index(selections)),
+    }
+}
+
+/// ⇧⇥: removes up to one unit of indent from each touched line.
+pub(crate) fn unindent(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+    let mut edits = Vec::new();
+    for_each_line(
+        snapshot,
+        &touched_lines(snapshot, selections),
+        |start, text| {
+            let (mut column, mut end) = (0, start);
+            for c in text.chars() {
+                match c {
+                    _ if column >= INDENT_WIDTH => break,
+                    ' ' => column += 1,
+                    '\t' => column += TAB_WIDTH - column % TAB_WIDTH,
+                    _ => break,
+                }
+                end += 1;
+            }
+            if end > start {
+                edits.push(Edit {
+                    range: start..end,
+                    text: String::new(),
+                });
+            }
+        },
+    );
+    // The bytes that the edits before each one remove.
+    let mut removed = Vec::with_capacity(edits.len() + 1);
+    removed.push(0);
+    for edit in &edits {
+        removed.push(removed.last().copied().unwrap_or(0) + edit.range.len());
+    }
+    let moved = |offset: usize| {
+        let i = edits.partition_point(|edit| edit.range.end <= offset);
+        match edits.get(i) {
+            Some(edit) if edit.range.start < offset => edit.range.start - removed[i],
+            _ => offset - removed[i],
+        }
+    };
+    let list = selections
+        .all()
+        .iter()
+        .map(|selection| {
+            let range = range(selection);
+            oriented(selection, moved(range.start), moved(range.end))
+        })
+        .collect();
+    Transaction {
+        edits,
+        after: Selections::new(list, primary_index(selections)),
+    }
+}
+
+/// The lines that a command for lines changes: each line of each selection, but not a last line where the
+/// selection ends at column 0. Sorted, each once.
+fn touched_lines(snapshot: &Snapshot, selections: &Selections) -> Vec<usize> {
+    let mut lines: Vec<usize> = Vec::new();
+    for selection in selections.all() {
+        let range = range(selection);
+        let first = snapshot.point(range.start).line;
+        let mut last = snapshot.point(range.end).line;
+        if last > first && snapshot.line_range(last).start == range.end {
+            last -= 1;
+        }
+        let from = lines
+            .last()
+            .map_or(first, |&previous| first.max(previous + 1));
+        lines.extend(from..=last);
+    }
+    lines
+}
+
+/// Calls `f` with the start and the text of each of `lines`, which are sorted. Lines in a row are read in one
+/// piece: a lookup of each line in the rope costs more than a copy of its text.
+fn for_each_line(snapshot: &Snapshot, lines: &[usize], mut f: impl FnMut(usize, &str)) {
+    let mut first = 0;
+    while first < lines.len() {
+        let mut end = first + 1;
+        while end < lines.len() && lines[end] == lines[end - 1] + 1 {
+            end += 1;
+        }
+        let start = snapshot.line_range(lines[first]).start;
+        let text = snapshot.text(start..snapshot.line_range(lines[end - 1]).end);
+        let mut offset = start;
+        for line in text.split('\n') {
+            f(offset, line);
+            offset += line.len() + 1;
+        }
+        first = end;
+    }
+}
+
+/// A selection from `start` to `end` in the direction of `selection`.
+fn oriented(selection: &Selection, start: usize, end: usize) -> Selection {
+    let (tail, caret) = if selection.caret < selection.tail {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    Selection {
+        tail,
+        caret,
+        goal: None,
+    }
 }
 
 /// Deletes each selection, or the cluster before each caret. In a letter with combining marks, only the last mark.
-/// Also tells whether a caret joins two lines: such a Backspace is an undo step of its own.
+/// If only spaces are before a caret, deletes back to the previous indent stop. Also tells whether a caret joins
+/// two lines: such a Backspace is an undo step of its own.
 pub(crate) fn backspace(snapshot: &Snapshot, selections: &Selections) -> (Transaction, bool) {
     let mut joins = false;
     let transaction = replace(selections, |selection| {
         if selection.tail != selection.caret {
-            return (range(selection), "");
+            return Replacement::new(range(selection), "");
         }
         let caret = selection.caret;
+        let line_start = snapshot.line_range(snapshot.point(caret).line).start;
+        if caret > line_start && leading_end(snapshot, &(line_start..caret), |c| c == ' ') == caret
+        {
+            let stop = (caret - line_start - 1) / INDENT.len() * INDENT.len();
+            return Replacement::new(line_start + stop..caret, "");
+        }
         let start = snapshot.previous_caret(caret);
         let cluster = snapshot.text(start..caret);
         joins |= cluster.ends_with('\n');
         match cluster.char_indices().next_back() {
-            Some((last, _)) if deletes_last_mark(&cluster) => (start + last..caret, ""),
-            _ => (start..caret, ""),
+            Some((last, _)) if deletes_last_mark(&cluster) => {
+                Replacement::new(start + last..caret, "")
+            }
+            _ => Replacement::new(start..caret, ""),
         }
     });
     (transaction, joins)
@@ -44,9 +311,44 @@ pub(crate) fn backspace(snapshot: &Snapshot, selections: &Selections) -> (Transa
 pub(crate) fn delete(snapshot: &Snapshot, selections: &Selections) -> Transaction {
     replace(selections, |selection| {
         if selection.tail != selection.caret {
-            return (range(selection), "");
+            return Replacement::new(range(selection), "");
         }
-        (selection.caret..snapshot.next_caret(selection.caret), "")
+        Replacement::new(selection.caret..snapshot.next_caret(selection.caret), "")
+    })
+}
+
+/// ⌥⌫: deletes each selection, or back to the previous word start. Also tells whether a caret joins two lines.
+pub(crate) fn delete_to_word_start(
+    snapshot: &Snapshot,
+    selections: &Selections,
+) -> (Transaction, bool) {
+    let mut joins = false;
+    let transaction = replace(selections, |selection| {
+        if selection.tail != selection.caret {
+            return Replacement::new(range(selection), "");
+        }
+        let start = snapshot.previous_word(selection.caret);
+        joins |= snapshot.point(start).line != snapshot.point(selection.caret).line;
+        Replacement::new(start..selection.caret, "")
+    });
+    (transaction, joins)
+}
+
+/// ⌥⌦: deletes each selection, or to the end of the run after the caret, so that in whitespace only the whitespace
+/// goes. At a line end it joins the next line.
+pub(crate) fn delete_to_word_end(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+    replace(selections, |selection| {
+        if selection.tail != selection.caret {
+            return Replacement::new(range(selection), "");
+        }
+        let caret = selection.caret;
+        let end = snapshot.run_at(caret).end;
+        let end = if end > caret {
+            end
+        } else {
+            snapshot.next_word(caret)
+        };
+        Replacement::new(caret..end, "")
     })
 }
 
@@ -62,40 +364,58 @@ fn deletes_last_mark(cluster: &str) -> bool {
         && last.general_category_group() == GeneralCategoryGroup::Mark
 }
 
-fn range(selection: &Selection) -> Range<usize> {
+pub(crate) fn range(selection: &Selection) -> Range<usize> {
     selection.tail.min(selection.caret)..selection.tail.max(selection.caret)
 }
 
-/// Replaces a range at each selection. Each caret goes to the end of its new text. If two ranges overlap, the
-/// later one starts where the earlier one ends.
-fn replace<'a>(
+/// Makes one replacement at each selection. If two ranges overlap, the later one starts where the earlier one ends.
+pub(crate) fn replace(
     selections: &Selections,
-    mut edit: impl FnMut(&Selection) -> (Range<usize>, &'a str),
+    mut replacement: impl FnMut(&Selection) -> Replacement,
 ) -> Transaction {
-    let mut edits: Vec<Edit> = Vec::with_capacity(selections.all().len());
-    let mut carets = Vec::with_capacity(edits.capacity());
+    let count = selections.all().len();
+    let mut edits: Vec<Edit> = Vec::with_capacity(count);
+    // The change of length after each edit, from the start of the text.
+    let mut shifts: Vec<isize> = Vec::with_capacity(count);
+    let mut carets = Vec::with_capacity(count);
     let mut shift: isize = 0;
     for selection in selections.all() {
-        let (mut range, text) = edit(selection);
+        let Replacement {
+            mut range,
+            text,
+            caret,
+        } = replacement(selection);
         if let Some(previous) = edits.last() {
             range.start = range.start.max(previous.range.end);
             range.end = range.end.max(range.start);
         }
-        let caret = (range.start as isize + shift) as usize + text.len();
+        carets.push(match caret {
+            Caret::InText(bytes) => Ok((range.start as isize + shift) as usize + bytes),
+            Caret::Stays(offset) => Err(offset),
+        });
         shift += text.len() as isize - range.len() as isize;
-        carets.push(Selection {
-            tail: caret,
-            caret,
-            goal: None,
-        });
-        edits.push(Edit {
-            range,
-            text: text.to_owned(),
-        });
+        shifts.push(shift);
+        edits.push(Edit { range, text });
     }
+    // An offset that stays moves by the edits before it; an insertion at the offset goes before it.
+    let list = carets
+        .into_iter()
+        .map(|caret| {
+            let caret = caret.unwrap_or_else(|offset| {
+                let before = edits.partition_point(|edit| edit.range.end <= offset);
+                let shift = before.checked_sub(1).map_or(0, |i| shifts[i]);
+                (offset as isize + shift) as usize
+            });
+            Selection {
+                tail: caret,
+                caret,
+                goal: None,
+            }
+        })
+        .collect();
     Transaction {
         edits,
-        after: Selections::new(carets, primary_index(selections)),
+        after: Selections::new(list, primary_index(selections)),
     }
 }
 
@@ -105,7 +425,7 @@ pub(crate) enum EditKind {
     Typing,
     Enter,
     Deletion,
-    /// A step of its own, for example a Backspace that joins two lines.
+    /// A step of its own: a paste, a cut, a Tab, or a Backspace that joins two lines.
     Alone,
 }
 
