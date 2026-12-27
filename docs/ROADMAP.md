@@ -15,7 +15,7 @@ In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tr
 Not finished, for step 6:
 
 - The program has no logger, so an error at the start of the window prints nothing.
-- The icon `assets/icon.icns` shows in the Dock only when Verstack is a macOS application bundle. No command builds one yet.
+- `mise run app` builds `target/Verstack.app` with the icon. It takes no arguments from Finder, so it needs Open… to be useful.
 - After `Change::Everything`, check that the watcher still works if the root is a new folder, or call `watch` again.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.

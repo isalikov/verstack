@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Builds a release of Verstack in the queue and puts target/Verstack.app together, with an ad-hoc signature.
+# No notarization, no disk image, no installation.
+#
+#   scripts/bundle
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+scripts/heavy cargo build --release --locked --bin verstack
+
+# "path+file:///…/crates/app#verstack-app@0.1.0": the version of the workspace.
+version="$(cargo pkgid -p verstack-app)"
+version="${version##*@}"
+
+app=target/Verstack.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp target/release/verstack "$app/Contents/MacOS/verstack"
+cp assets/icon.icns "$app/Contents/Resources/icon.icns"
+
+# The smallest macOS is the target of the GPUI shaders (gpui_platform_apple 0.3.0, build.rs).
+# No CFBundleDocumentTypes: Verstack opens no file type by default.
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Verstack</string>
+  <key>CFBundleDisplayName</key>
+  <string>Verstack</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.isalikov.verstack</string>
+  <key>CFBundleExecutable</key>
+  <string>verstack</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$version</string>
+  <key>CFBundleVersion</key>
+  <string>$version</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --sign - "$app"
+echo "$app"

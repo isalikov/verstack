@@ -30,5 +30,6 @@ Read skill `gpui` before you change code that draws.
 | `mise run lint`, `mise run test`, `mise run fmt` | one part of it |
 | `scripts/heavy cargo clippy -p <crate> --all-targets` | a check of one crate while you work |
 | `mise run dev [arguments]` | build Verstack in the queue, then start it outside the queue with the arguments |
+| `mise run app` | build a release in the queue and put `target/Verstack.app` together, with an ad-hoc signature |
 
 Do not add a command to this file before it works.

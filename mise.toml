@@ -33,3 +33,7 @@ run = [{ task = "lint" }, { task = "test" }]
 [tasks.dev]
 description = "Build Verstack and start it"
 run = ["scripts/heavy cargo build --bin verstack", "target/debug/verstack"]
+
+[tasks.app]
+description = "Build a release and put target/Verstack.app together"
+run = "scripts/bundle"

@@ -10,10 +10,11 @@ if [[ $# -ne 1 ]]; then
 fi
 
 # Verstack also has small service windows. Only the real one has a title.
+# The owner is "verstack" for `mise run dev` and "Verstack" for the application of `mise run app`.
 id="$(swift - <<'SWIFT'
 import CoreGraphics
 let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]]
-for window in windows where window[kCGWindowOwnerName as String] as? String == "verstack" {
+for window in windows where (window[kCGWindowOwnerName as String] as? String)?.lowercased() == "verstack" {
     if let title = window[kCGWindowName as String] as? String, !title.isEmpty {
         print(window[kCGWindowNumber as String] as! Int)
         break
