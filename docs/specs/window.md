@@ -26,7 +26,7 @@ The owner starts Verstack on this repository, finds files in the Project tool wi
 
 - **While the root folder is read**, the tree shows the root row. If the listing takes more than 300 ms, a row "Loading…" appears under it (proposal). The window never waits for the disk.
 - **A file without a project.** JetBrains 2026.3 opens such a file on its Home screen [FW]. Verstack does not watch the folder of the file, because that folder can be the home folder. It checks the file when the window becomes active (section 5).
-- **Open…** is in the File menu. In the JetBrains keymap ⌘O is Go to Class, and Open… has no key [KM]; see decision 2. Open… shows the macOS folder chooser. If the window is empty, the folder opens in it. Else a new window opens. JetBrains asks "New Window" or "This Window" by default [OP]. If a window already shows that folder, that window comes to the front (proposal). Files in Open… are Later.
+- **Open…** is in the File menu. In the JetBrains keymap ⌘O is Go to Class, and Open… has no key [KM]; see decision 2. Open… shows the macOS folder chooser. If the window is empty, the folder opens in it. Else a new window opens, as a new process of Verstack (proposal). JetBrains asks "New Window" or "This Window" by default [OP]. A window that already shows that folder comes to the front: Later. Files in Open… are Later.
 - **Title**: "‹project› – ‹file of the active tab›" (proposal). While a document of the window has unsaved changes, the close button of the window shows the macOS "edited" dot (proposal).
 - Two windows do not share documents: each is on its own, like two processes ("Edges"). A switch between them saves one and checks the other.
 - Each start of `verstack` is a separate process. One process for all windows is Later. The `--split` flag of step 5 goes away when Split Right works.
@@ -97,7 +97,7 @@ Proposal, from the lessons of [I128117], [I128125], [I126879] and [I256423]:
 #### 2.6 Large folders
 
 - A folder with 50,000 entries lists on a background thread. Its row shows "Loading…" after 300 ms. The tree draws only the visible rows, so scroll and keys stay smooth.
-- Typing in the editor stays smooth while a listing runs or the tree changes. An update of the tree takes less than 8 ms on the UI thread with this folder expanded (proposal; check 6).
+- Typing in the editor stays smooth while a listing runs or the tree changes. An update of the tree takes less than 8 ms on the UI thread with this folder expanded, also in a dev build (proposal; check 6).
 - A build that writes many files reports more than 1,000 paths, and the watcher gives `Change::Everything`. Verstack then lists again only the listed folders.
 
 #### 2.7 Create, rename, delete
@@ -125,7 +125,7 @@ A new file closes the loop "create, edit, save" in the IDE. Rename and delete ne
 |---|---|---|---|
 | Open | from the tree | The file opens in the active split. If that split has a tab of the file, the tab becomes active. Else a new tab opens right of the active tab [EB]. "Open new tabs at the end" is an option in JetBrains [ET]; Later. | S1 |
 | Activate | click | | S1 |
-| Select Next Tab, Select Previous Tab | ⌃→, ⌃←; ⌘⇧], ⌘⇧[ | The next or previous tab of the active split, in screen order. After the last tab comes the first (proposal) [KM]. | S1 |
+| Select Next Tab, Select Previous Tab | ⌃→, ⌃←; ⌘⇧], ⌘⇧[ | The next or previous tab of the active split, in screen order. By default macOS takes ⌃→ and ⌃← to change Spaces, so there only the other two keys work. After the last tab comes the first (proposal) [KM]. | S1 |
 | Close Tab | ⌘W, the close button, middle click | Closes the active tab of the active split [KM] [EB]. With focus in the Project tool window, ⌘W also closes the active tab (proposal). Without tabs, ⌘W does nothing (decision 3). | S1 |
 | Close Other Tabs, Close All Tabs | tab menu | [EB] | S1 |
 | Close Window | ⌘⇧W | The macOS key. The JetBrains keymap has no key for it [KM] (proposal). | S1 |
@@ -322,7 +322,7 @@ A click on it activates the tab of the first file.
 >
 > [Cancel] [Close and Lose Changes]
 
-The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot read the file on disk: ‹reason›.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes".
+The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot read the file on disk: ‹reason›.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes". The native question of GPUI gives Space to that button; we accept this in stage 1.
 
 **Q3. Close a window or quit with documents that Verstack cannot save** (a native question):
 

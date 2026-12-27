@@ -36,7 +36,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 ## Decisions
 
-**D1. The editor is ours.** The editor of GPUI Kit 1.1.0 keeps text, undo and selections in the state of one widget. An IDE needs one document in many views, and one undo for a refactoring in many files. GPUI Kit gives the dock, trees, lists, menus and dialogs.
+**D1. The editor is ours.** The editor of GPUI Kit 1.1.0 keeps text, undo and selections in the state of one widget. An IDE needs one document in many views, and one undo for a refactoring in many files. GPUI Kit gives lists, tab bars, menus, dialogs and the look. The splits, the behaviour of tabs and the project tree are ours too: the dock of the kit closes a tab without a step to ask about unsaved text, and its tree loses the selection when the files change on disk.
 
 **D2. The document does not know the interface.** `text` has no GPUI types. Thus tests need no window, and background work uses snapshots.
 

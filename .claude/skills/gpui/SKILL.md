@@ -17,12 +17,15 @@ Checked on 2026-12-27 against GPUI Kit 1.1.0.
 
 | Part | Source |
 |---|---|
-| Dock, tabs, tree, lists, menus, dialogs, command palette, themes, icons | GPUI Kit |
+| Tab bar, resizable panels, lists, menus, dialogs, notifications, command palette, themes, icons | GPUI Kit |
+| Splits, the behaviour of tabs, the project tree | ours, in `app`, over parts of the kit |
 | The code editor | ours, a GPUI element over our document |
 | Documents, undo, selections, anchors | ours, without GPUI |
 | Terminal | not in GPUI Kit |
 
 We do not use the `Editor` of GPUI Kit for code. Its text, undo and selections are fields of one widget state, so two views cannot show one document. Its LSP providers are only an interface: the host starts and runs the servers.
+
+We do not use the dock of the kit: `TabGroupEvent::ClosePanel` removes a tab at once, so there is no place to ask about unsaved text, and it activates the neighbour. We do not use its tree: `TreeState::set_items` clears the selection, and one click toggles a folder.
 
 Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside `app`.
 
@@ -40,6 +43,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - Actions go up from the focused element. If nothing has focus, `on_action` of your view does not run. Focus a handle of the view.
 - `cx.active_window()` is `None` while the application is not active. Do not use it in the handler of an action.
 - `cx.set_menus` reads the keymap. Bind the keys first, so that the menu shows them.
+- `Window::prompt` on macOS: Return presses the first button, ⎋ presses `Cancel`, and Space presses the last button that is not `Cancel`. Only one prompt can be open in a window.
 - `gpui_kit::open_window` puts your view in the `Root` of the kit. It paints the background, the font and the text colour.
 - A frame of a view can come before the view gets the notification of another entity. If a view keeps positions of a text, it must compare the version and catch up at the start of each frame, action and mouse event.
 - To give our own elements the colours of the theme, use `cx.observe_global::<Theme>`. The change of the window appearance alone is not enough.
