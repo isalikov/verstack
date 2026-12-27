@@ -1,0 +1,17 @@
+[package]
+name = "verstack-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "verstack"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+
+[lints]
+workspace = true

@@ -29,5 +29,6 @@ Read skill `gpui` before you change code that draws.
 | `mise run check` | everything before a push: format, clippy, tests |
 | `mise run lint`, `mise run test`, `mise run fmt` | one part of it |
 | `scripts/heavy cargo clippy -p <crate> --all-targets` | a check of one crate while you work |
+| `mise run dev [arguments]` | build Verstack in the queue, then start it outside the queue with the arguments |
 
 Do not add a command to this file before it works.

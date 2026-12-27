@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/isalikov/verstack"
+publish = false
+
+[workspace.dependencies]
+gpui-kit = "=1.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+# A build after a small change in our code must be short: line tables for our crates,
+# no debug information for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+# An unoptimized GPUI is too slow to use. These crates do the work of each frame:
+# the GPUI core and kit, the macOS platform, layout, fonts and SVG icons.
+[profile.dev.package]
+"*" = { debug = false }
+gpui = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui_platform_apple = { opt-level = 3 }
+gpui_platform_macos = { opt-level = 3 }
+taffy = { opt-level = 3 }
+zed-font-kit = { opt-level = 3 }
+resvg = { opt-level = 3 }
+usvg = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }

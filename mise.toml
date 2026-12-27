@@ -27,3 +27,9 @@ run = "scripts/heavy cargo test --workspace --locked"
 [tasks.check]
 description = "Everything before a push: lint, then test"
 run = [{ task = "lint" }, { task = "test" }]
+
+# The program starts outside the queue: an open window must not hold the lock.
+# mise adds the arguments of the task to the last command.
+[tasks.dev]
+description = "Build Verstack and start it"
+run = ["scripts/heavy cargo build --bin verstack", "target/debug/verstack"]
