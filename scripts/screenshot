@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Saves a picture of the running Verstack window, and of nothing else on the screen.
+#
+#   scripts/screenshot /tmp/verstack.png
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: scripts/screenshot <file.png>" >&2
+  exit 64
+fi
+
+# Verstack also has small service windows. Only the real one has a title.
+id="$(swift - <<'SWIFT'
+import CoreGraphics
+let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]]
+for window in windows where window[kCGWindowOwnerName as String] as? String == "verstack" {
+    if let title = window[kCGWindowName as String] as? String, !title.isEmpty {
+        print(window[kCGWindowNumber as String] as! Int)
+        break
+    }
+}
+SWIFT
+)"
+
+if [[ -z "$id" ]]; then
+  echo "Verstack has no window. Start it first, and let the terminal record the screen in System Settings." >&2
+  exit 1
+fi
+screencapture -x -o -l "$id" "$1"

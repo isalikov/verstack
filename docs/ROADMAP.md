@@ -2,7 +2,11 @@
 
 ## Now
 
-**Stage 1, step 1.** The repository has docs, skills and agents. There is no code. `mise run check` fails until step 1 is done.
+**Stage 1, step 2.** Step 1 is done: `mise run dev` opens an empty window, and `mise run check` passes. The first build takes 3 minutes, a build after a small change 1 second.
+
+Next: the contracts of `text`, `project` and `syntax`, then the code of `text` and `project`.
+
+Not finished: the program has no logger, so an error at the start of the window prints nothing. Step 6 adds it.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 
@@ -10,8 +14,8 @@ Update this section at the end of each session: the current step, what is not fi
 
 | Step | Result | State |
 |---|---|---|
-| 1 | Cargo workspace, a window with GPUI Kit, `mise run check` passes | next |
-| 2 | `text`: document, edits, undo, anchors, selections, snapshots | |
+| 1 | Cargo workspace, a window with GPUI Kit, `mise run check` passes | done |
+| 2 | `text`: document, edits, undo, anchors, selections, snapshots | next |
 | 3 | `project`: open a folder, read, save, see changes on disk | |
 | 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | |
 | 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | |

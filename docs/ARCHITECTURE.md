@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. No code exists yet. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, only `app` exists: it opens an empty window. When a part is built, change this file to match the code.
 
 ## Layers
 

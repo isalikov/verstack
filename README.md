@@ -2,7 +2,7 @@
 
 An open-source IDE for Rust, Go, TypeScript, React and Vue. It follows the habits of JetBrains IDEs. It is written in Rust, and [GPUI](https://github.com/zed-industries/gpui) draws its interface.
 
-**State: the project has just started. There is nothing to run yet.**
+**State: the project has just started. `mise run dev` opens an empty window.**
 
 - [Product](docs/PRODUCT.md): what we make and for whom
 - [Architecture](docs/ARCHITECTURE.md): layers and decisions
