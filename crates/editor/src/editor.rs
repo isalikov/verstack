@@ -387,8 +387,14 @@ impl Editor {
         selected: Range<usize>,
         cx: &mut Context<Self>,
     ) {
-        if self.buffer.read(cx).is_read_only() {
+        let buffer = self.buffer.read(cx);
+        if buffer.is_read_only() {
             return;
+        }
+        // A composition in a document without unsaved changes is a step of its own. Then a cancel leaves no change
+        // that the document would count as unsaved.
+        if self.marked(cx).is_none() && !buffer.is_modified() {
+            self.grouping.end();
         }
         let target = range
             .or(self.marked(cx))

@@ -706,6 +706,14 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "deleted",
         ),
         (
+            "a cancelled composition after a save leaves unsaved changes",
+            b"one\n",
+            &[Type("a"), Save, Settle, Compose("に"), Compose(""), Settle],
+            "aone\n",
+            Some(b"aone\n"),
+            "",
+        ),
+        (
             "a save leaves the composition open",
             b"one\n",
             &[Compose("に"), Save, Settle],
