@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `app` opens an empty window. `text` and `project` are contracts: types and functions without code. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `app` opens an empty window. `text`, `project` and `syntax` are contracts: types and functions without code. When a part is built, change this file to match the code.
 
 ## Layers
 

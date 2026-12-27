@@ -15,8 +15,12 @@ notify = "9.0.1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The same version as in GPUI Kit. See D10 in docs/ARCHITECTURE.md.
 ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_utf16", "simd"] }
+similar = "2.7.0"
 tempfile = "3.27.0"
+tree-sitter = "0.27.3"
+tree-sitter-rust = "0.24.2"
 unicode-segmentation = "1.14.0"
+verstack-text = { path = "crates/text" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -38,6 +38,9 @@ impl Document {
     /// Insertions at one offset keep the order of the list.
     ///
     /// Transactions with the same `step`, one after another, undo together.
+    /// If a step changes nothing in the end, for example a cancelled composition of an input method, it leaves
+    /// no step of undo.
+    ///
     /// `before` is what the view had selected; undo gives it back.
     pub fn apply(
         &mut self,
@@ -49,11 +52,17 @@ impl Document {
     }
 
     /// Stores what the view selected after the last transaction. Redo gives it back.
+    /// Call it directly after [`Document::apply`].
     pub fn set_selections_after(&mut self, after: &Selections) {
         todo!()
     }
 
-    /// Reverts the last step.
+    /// What [`Document::undo`] would revert.
+    pub fn next_undo(&self) -> Option<NextUndo<'_>> {
+        todo!()
+    }
+
+    /// Reverts the last step. The document keeps at least 100 steps.
     pub fn undo(&mut self) -> Option<Reverted> {
         todo!()
     }
@@ -90,6 +99,15 @@ impl StepId {
     pub fn new() -> Self {
         todo!()
     }
+}
+
+/// A step that undo can revert.
+#[derive(Clone, Copy, Debug)]
+pub struct NextUndo<'a> {
+    pub step: StepId,
+    /// What the view had selected directly after the step, in the current version.
+    /// If the carets are not there now, the editor moves them there first and does not undo yet.
+    pub selections: Option<&'a Selections>,
 }
 
 /// The result of undo or redo.
@@ -191,7 +209,7 @@ impl Snapshot {
         todo!()
     }
 
-    /// The nearest correct offset: not after the end, and not inside a character.
+    /// The nearest correct offset at or before `offset`: not after the end, and not inside a character.
     pub fn clip(&self, offset: usize) -> usize {
         todo!()
     }
@@ -207,6 +225,7 @@ impl Snapshot {
     }
 
     /// The next place for a caret: after one grapheme cluster, for example a whole emoji.
+    /// A line break is always a cluster of its own, also after a `\r`.
     pub fn next_caret(&self, offset: usize) -> usize {
         todo!()
     }
@@ -215,6 +234,7 @@ impl Snapshot {
         todo!()
     }
 
+    /// Where Next Word goes. The rules are in `docs/specs/editor.md`, "Words".
     pub fn next_word(&self, offset: usize) -> usize {
         todo!()
     }
@@ -223,12 +243,14 @@ impl Snapshot {
         todo!()
     }
 
-    /// The word at the offset, or before it. This is what a double click selects.
-    pub fn word_at(&self, offset: usize) -> Range<usize> {
+    /// The run of characters of one kind that has the character after `offset`: a word, other visible characters,
+    /// or whitespace. At the end of a line, the run before it. Never goes over a line break.
+    pub fn run_at(&self, offset: usize) -> Range<usize> {
         todo!()
     }
 
-    /// Edits that make `text` from this snapshot and leave equal parts alone, so that carets stay in place.
+    /// Edits that make `text` from this snapshot and leave equal lines alone, so that carets stay in place.
+    /// Can take long for a large text: call it from a background thread.
     pub fn edits_to(&self, text: &str) -> Vec<Edit> {
         todo!()
     }
@@ -240,8 +262,6 @@ pub struct Selection {
     /// Where the selection started. Equal to `caret` if nothing is selected.
     pub tail: usize,
     pub caret: usize,
-    /// The column on the screen that the caret goes back to when it moves up and down.
-    pub goal: Option<u32>,
 }
 
 /// All carets of one view. There is always at least one. They are sorted and do not overlap.
@@ -249,7 +269,7 @@ pub struct Selection {
 pub struct Selections {}
 
 impl Selections {
-    /// Sorts the list and joins selections that overlap. `primary` is an index in `list`.
+    /// Sorts the list and joins selections that overlap and carets that meet. `primary` is an index in `list`.
     pub fn new(list: Vec<Selection>, primary: usize) -> Self {
         todo!()
     }
@@ -263,7 +283,9 @@ impl Selections {
         todo!()
     }
 
-    /// Moves the carets through a change that another view made.
+    /// Moves the carets through a change that another view made. Text that appears at a caret or at the edge of
+    /// a selection stays outside it, and a caret stays before it. If the selected text is replaced, only a caret
+    /// at the start of the new text stays.
     pub fn move_through(&mut self, patch: &Patch) {
         todo!()
     }
