@@ -31,9 +31,10 @@ pub struct OpenFile {
     /// Links resolved, each name in the form that the disk keeps. Two opens of one real path give one file.
     real: PathBuf,
     buffer: Entity<Buffer>,
-    /// The state of the file that Verstack saw last; `None` after the file was deleted. It and `format` always
-    /// change together (rule 9).
-    known: Option<DiskState>,
+    /// The state of the file that Verstack saw last. It stays after a deletion, so a file that comes back with it
+    /// is case 2 again (case 6). Saves skip a deleted file, so they never create it again with this state. It and
+    /// `format` always change together (rule 9).
+    known: DiskState,
     format: Format,
     disk: Disk,
     read_only: bool,
@@ -219,7 +220,7 @@ impl Documents {
                         cx.notify();
                     }),
                     buffer,
-                    known: Some(file.disk),
+                    known: file.disk,
                     format: file.format,
                     disk: Disk::Seen,
                     read_only: !may_write,
@@ -281,6 +282,10 @@ impl Documents {
         })
     }
 
+    pub fn files(&self) -> &[Entity<OpenFile>] {
+        &self.files
+    }
+
     pub fn save_all(&mut self, cx: &mut Context<Self>) -> Task<Vec<Unsaved>> {
         let files = self.files.clone();
         self.save(&files, cx)
@@ -315,32 +320,27 @@ impl Documents {
         }
     }
 
-    /// Call it when the last view of the file closes. Saves the file, then closes it if it has no unsaved changes.
-    /// Else the file stays open, and the caller gets the reason for question Q2. Gives `Ok(false)` if an open gave
-    /// the file again during the close: then it stays open with its text, and there is nothing to ask.
-    pub fn close(
-        &mut self,
-        file: &Entity<OpenFile>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<bool, Unsaved>> {
+    /// Call it when the last view of the file closes: starts the close and saves the file. An open of the file after
+    /// this call stops the close. When the save ends, call [`Self::finish_close`]; a caller that saves again uses
+    /// [`Self::save`], so that an open in between still counts.
+    pub fn close(&mut self, file: &Entity<OpenFile>, cx: &mut Context<Self>) -> Task<Vec<Unsaved>> {
         file.update(cx, |file, _| file.closing = true);
-        let save = self.save(slice::from_ref(file), cx);
-        let file = file.clone();
-        cx.spawn(async move |this, cx| {
-            save.await;
-            // Ask the file now: the answer of the save can be old.
-            this.update(cx, |this, cx| {
-                let closing = file.read(cx).closing;
-                match file.read(cx).unsaved(cx) {
-                    Some(reason) if closing => Err(Unsaved {
-                        file: file.clone(),
-                        reason,
-                    }),
-                    _ => Ok(this.discard(&file, cx)),
-                }
-            })
-            .unwrap_or(Ok(true))
-        })
+        self.save(slice::from_ref(file), cx)
+    }
+
+    /// Closes the file if it has no unsaved changes now. Call it in the update that removes the view, with no await
+    /// between: a letter typed after the check would go into a closed file. Gives `Ok(false)` if an open gave the
+    /// file again during the close: then it stays open with its text, and there is nothing to ask. Else the file stays
+    /// open, and the caller gets the reason for question Q2.
+    pub fn finish_close(&mut self, file: &Entity<OpenFile>, cx: &App) -> Result<bool, Reason> {
+        if !file.read(cx).closing {
+            return Ok(false);
+        }
+        if let Some(reason) = file.read(cx).unsaved(cx) {
+            return Err(reason);
+        }
+        self.files.retain(|open| open != file);
+        Ok(true)
     }
 
     /// Closes the file without a save: the answer "Close and Lose Changes" of Q2 and Q3 after a close. Gives
@@ -355,8 +355,13 @@ impl Documents {
 }
 
 impl OpenFile {
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The file name, for tabs, banners and questions.
+    pub fn name(&self) -> String {
+        let path = &self.path;
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn buffer(&self) -> &Entity<Buffer> {
@@ -397,7 +402,7 @@ impl OpenFile {
     }
 
     /// Why the file still has unsaved changes, if it has them.
-    fn unsaved(&self, cx: &App) -> Option<Reason> {
+    pub fn unsaved(&self, cx: &App) -> Option<Reason> {
         if !self.buffer.read(cx).is_modified() {
             return None;
         }
@@ -476,14 +481,14 @@ impl OpenFile {
             return Some(Job::Save {
                 snapshot,
                 format,
-                expected: self.known.clone(),
+                expected: Some(self.known.clone()),
             });
         }
         // Whether a composition is in the text or not decides between a reload and a conflict, so a check waits
         // for its end. The buffer then notifies, and the check goes on.
         if buffer.marked().is_none() && mem::take(&mut self.wanted.check) {
             return Some(Job::Check {
-                known: self.known.clone(),
+                known: Some(self.known.clone()),
                 permission: mem::take(&mut self.wanted.permission),
                 snapshot,
                 // Rule 1: a document with unsaved changes never reloads by itself.
@@ -507,10 +512,7 @@ impl OpenFile {
                 }
                 match found {
                     Found::Same => self.disk = Disk::Seen,
-                    Found::Deleted => {
-                        self.known = None;
-                        self.disk = Disk::Deleted;
-                    }
+                    Found::Deleted => self.disk = Disk::Deleted,
                     Found::Unreadable(reason) => self.disk = Disk::Unreadable(reason),
                     Found::Other { disk, format, text } => {
                         let applied = match text {
@@ -528,7 +530,7 @@ impl OpenFile {
                         };
                         let buffer = self.buffer.read(cx);
                         if applied {
-                            self.known = Some(disk);
+                            self.known = disk;
                             self.format = format;
                             self.disk = Disk::Seen;
                         } else if buffer.marked().is_some() {
@@ -545,7 +547,7 @@ impl OpenFile {
             }
             Done::Saved { result, snapshot } => match result {
                 Ok(disk) => {
-                    self.known = Some(disk);
+                    self.known = disk;
                     self.disk = Disk::Seen;
                     self.save_error = None;
                     // Text typed during the write stays unsaved.

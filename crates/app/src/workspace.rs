@@ -1,29 +1,42 @@
-//! The window: the Project tool window and the editor area. Section 1 of `docs/specs/window.md`.
+//! The window: the Project tool window, the tab row and the editor area. Sections 1 and 3 of
+//! `docs/specs/window.md`.
 
-use std::{fs, os::unix::fs::MetadataExt as _, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::fs::MetadataExt as _,
+    path::{Component, Path, PathBuf},
+};
 
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{StreamExt as _, channel::mpsc, future::Shared};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{Theme, h_flex, v_flex};
+use gpui_kit::component::tab::{Tab as TabItem, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{IconName, Sizable as _, Theme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{AskUndoReload, Editor, EditorStyle};
+use verstack_editor::EditorStyle;
 use verstack_project::Change;
 use verstack_syntax::Highlight;
 
-use crate::documents::{Disk, Documents, OpenFile, Unsaved, reason};
+use crate::close::{self, Ending, Questions};
+use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
+use crate::tab::{self, Tab};
 use crate::tool_window::{self, ToolWindow};
 
 gpui_kit::actions!(
     verstack,
     [
         Quit,
+        CloseTab,
         CloseWindow,
+        SelectNextTab,
+        SelectPreviousTab,
         SaveAll,
-        LoadDiskVersion,
-        SaveMyVersion,
-        SaveAgain,
         ActivateProjectToolWindow,
         JumpToLastToolWindow,
         HideActiveToolWindow,
@@ -63,9 +76,21 @@ impl Start {
 /// The identity of the project folder on disk, to see a new folder at its path.
 type FolderId = (u64, u64);
 
+/// The id of message N1 of one file.
+struct CannotSave;
+
+/// The id of message N2.
+struct NotSaved;
+
+/// Where messages N1 and N2 show. At the top they hide the buttons of the banners.
+const MESSAGES: Anchor = Anchor::BottomRight;
+
 pub struct Workspace {
     focus_handle: FocusHandle,
-    documents: Entity<Documents>,
+    pub documents: Entity<Documents>,
+    pub questions: Questions,
+    /// The close of the window while it runs.
+    pub closing: Option<Shared<Task<bool>>>,
     /// The window shows only this text: an empty start, or a path that cannot open.
     notice: Option<SharedString>,
     /// `None` until the start path is known, and in an empty window.
@@ -73,22 +98,19 @@ pub struct Workspace {
     tool_window_shown: bool,
     /// The real path of the project folder, and its identity when the watch started.
     root: Option<(PathBuf, Option<FolderId>)>,
-    /// The file in the editor area, in one view, or in two with `--split`.
-    file: Option<Entity<OpenFile>>,
-    editors: Vec<Entity<Editor>>,
+    /// The tabs in the order of the tab row.
+    tabs: Vec<Entity<Tab>>,
+    /// The tabs in the order of activation. The last one is active.
+    history: Vec<Entity<Tab>>,
+    tab_scroll: ScrollHandle,
+    /// The subscriptions to each tab.
+    tab_subscriptions: HashMap<EntityId, [Subscription; 2]>,
+    /// The files that show message N1 now.
+    cannot_save: HashSet<EntityId>,
     split: bool,
-    /// Why the last open or save did not happen.
-    message: Option<SharedString>,
-    /// The file that the open flow shows next, and whether its view gets focus.
-    wanted: Option<(PathBuf, bool)>,
-    opening: bool,
-    /// Question Q1 is open. GPUI shows one question at a time.
-    asking: bool,
     /// Holds the watcher of the project folder.
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
-    /// The subscriptions to the file and its views.
-    _file_subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
@@ -107,8 +129,8 @@ impl Workspace {
             // editors new colours.
             cx.observe_global::<Theme>(|this, cx| {
                 let style = editor_style(cx);
-                for editor in &this.editors {
-                    editor.update(cx, |editor, cx| editor.set_style(style.clone(), cx));
+                for tab in &this.tabs {
+                    tab.update(cx, |tab, cx| tab.set_style(&style, cx));
                 }
             }),
             // Section 5.2: save when the window stops being active, check when it becomes active.
@@ -127,30 +149,32 @@ impl Workspace {
             }),
         ];
 
-        // The close button of the window goes the way of ⌘W.
+        // The close button of the window goes the way of ⌘⇧W.
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| this.close_window(window, cx))
-                .is_err()
+            this.update(cx, |this, cx| {
+                close::close_window(this, Ending::Window, window, cx);
+            })
+            .is_err()
         });
 
         let mut this = Self {
             focus_handle,
             documents: cx.new(|_| Documents::default()),
+            questions: Questions::default(),
+            closing: None,
             notice: None,
             tool_window: None,
             tool_window_shown: true,
             root: None,
-            file: None,
-            editors: Vec::new(),
+            tabs: Vec::new(),
+            history: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
+            tab_subscriptions: HashMap::new(),
+            cannot_save: HashSet::new(),
             split,
-            message: None,
-            wanted: None,
-            opening: false,
-            asking: false,
             _watch: Task::ready(()),
             _subscriptions: subscriptions,
-            _file_subscriptions: Vec::new(),
         };
         match start {
             Start::Empty => this.notice = Some("No project is open".into()),
@@ -309,8 +333,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Shows a file in the editor area. Until tabs exist, the file that it shows closes first. If
-    /// that file keeps unsaved text, it stays, and the state line says why.
+    /// Reads the file in the background, then shows it in its tab, or in a new tab right of the
+    /// active one. An open of a file whose tab closes stops the close (section 5.4, case 9).
     pub fn open(
         &mut self,
         path: PathBuf,
@@ -318,115 +342,313 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.wanted = Some((path, focus));
-        if self.opening {
-            return;
-        }
-        self.opening = true;
-        // One open at a time, and to its end: a flow that stops after a close could leave a view
-        // of a closed file.
+        let read = self
+            .documents
+            .update(cx, |documents, cx| documents.open(path.clone(), cx));
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(Some((path, focus))) = this.update(cx, |this, _| this.wanted.take()) {
-                let Ok(read) = this.update(cx, |this, cx| {
-                    this.documents
-                        .update(cx, |documents, cx| documents.open(path.clone(), cx))
-                }) else {
-                    return;
-                };
-                let file = match read.await {
-                    Ok(file) => file,
-                    Err(error) => {
-                        let text = format!("Cannot open “{}”: {error}.", path.display());
-                        this.update(cx, |this, cx| {
-                            // A file from the command line is all that the window shows.
-                            if this.root.is_none() && this.file.is_none() {
-                                this.notice = Some(text.into());
-                            } else {
-                                this.message = Some(text.into());
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                        continue;
-                    }
-                };
-                let old = this.update(cx, |this, _| this.file.clone()).ok().flatten();
-                if let Some(old) = old.filter(|old| *old != file) {
-                    let Ok(close) = this.update(cx, |this, cx| {
-                        this.documents
-                            .update(cx, |documents, cx| documents.close(&old, cx))
-                    }) else {
-                        return;
-                    };
-                    if let Err(unsaved) = close.await {
-                        this.update(cx, |this, cx| {
-                            this.message = Some(not_saved(&[unsaved], cx).into());
-                            // The new file has no changes, so it closes without a question.
-                            this.documents
-                                .update(cx, |documents, cx| documents.close(&file, cx))
-                                .detach();
-                            cx.notify();
-                        })
-                        .ok();
-                        continue;
+            let read = read.await;
+            this.update_in(cx, |this, window, cx| match read {
+                Ok(file) => {
+                    let found = this
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.read(cx).file() == Some(&file))
+                        .cloned();
+                    let tab = found.unwrap_or_else(|| {
+                        let (views, style) = (if this.split { 2 } else { 1 }, editor_style(cx));
+                        let questions = this.questions.clone();
+                        let tab =
+                            cx.new(|cx| Tab::new(path, file, views, style, questions, window, cx));
+                        this.add_tab(tab.clone(), window, cx);
+                        tab
+                    });
+                    tab.update(cx, |tab, _| tab.closing = false);
+                    this.activate(&tab, focus, window, cx);
+                }
+                Err(error) => {
+                    let found = this
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.read(cx).path() == path)
+                        .cloned();
+                    let reason: SharedString = error.to_string().into();
+                    if let Some(tab) = found {
+                        tab.update(cx, |tab, cx| tab.set_failed(reason, cx));
+                        this.activate(&tab, focus, window, cx);
+                    } else if this.root.is_none() && this.tabs.is_empty() {
+                        // A file from the command line is all that the window shows.
+                        let text = format!("Cannot open “{}”: {reason}.", path.display());
+                        this.notice = Some(text.into());
+                        cx.notify();
+                    } else {
+                        let tab = cx.new(|_| Tab::failed(path, reason));
+                        this.add_tab(tab.clone(), window, cx);
+                        this.activate(&tab, focus, window, cx);
                     }
                 }
-                this.update_in(cx, |this, window, cx| this.show(file, focus, window, cx))
-                    .ok();
-            }
-            this.update(cx, |this, _| this.opening = false).ok();
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn show(
+    /// Puts a new tab right of the active one. A file that opens now takes the place of its message
+    /// B4.
+    fn add_tab(&mut self, tab: Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = tab.read(cx).path();
+        let failed = self
+            .tabs
+            .iter()
+            .position(|old| old.read(cx).file().is_none() && old.read(cx).path() == path);
+        if let Some(ix) = failed {
+            let old = std::mem::replace(&mut self.tabs[ix], tab.clone());
+            self.history.retain(|tab| *tab != old);
+            self.tab_subscriptions.remove(&old.entity_id());
+        } else {
+            let ix = self
+                .active()
+                .and_then(|active| self.tabs.iter().position(|tab| tab == active))
+                .map_or(self.tabs.len(), |ix| ix + 1);
+            self.tabs.insert(ix, tab.clone());
+        }
+        let subscriptions = [
+            cx.observe_in(&tab, window, |this, _, window, cx| {
+                this.file_changed(window, cx)
+            }),
+            cx.subscribe_in(&tab, window, |this, tab, _: &tab::Close, window, cx| {
+                close::close_tabs(this, vec![tab.clone()], window, cx)
+            }),
+        ];
+        self.tab_subscriptions
+            .insert(tab.entity_id(), subscriptions);
+    }
+
+    fn active(&self) -> Option<&Entity<Tab>> {
+        self.history.last()
+    }
+
+    pub fn has_tab(&self, tab: &Entity<Tab>) -> bool {
+        self.tabs.contains(tab)
+    }
+
+    /// Makes the tab active. A tab from an old frame that is no longer in the window stays closed.
+    fn activate(
         &mut self,
-        file: Entity<OpenFile>,
+        tab: &Entity<Tab>,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.message = None;
-        if self.file.as_ref() != Some(&file) {
-            let buffer = file.read(cx).buffer().clone();
-            let style = editor_style(cx);
-            let editors: Vec<_> = (0..if self.split { 2 } else { 1 })
-                .map(|_| cx.new(|cx| Editor::new(buffer.clone(), style.clone(), window, cx)))
-                .collect();
-            let mut subscriptions: Vec<_> = editors
-                .iter()
-                .map(|editor| {
-                    cx.subscribe_in(
-                        editor,
-                        window,
-                        |this, editor, ask: &AskUndoReload, window, cx| {
-                            this.ask_undo_reload(editor.clone(), ask.0, window, cx)
-                        },
-                    )
-                })
-                .collect();
-            subscriptions.push(cx.observe(&file, |_, _, cx| cx.notify()));
-            self._file_subscriptions = subscriptions;
-            self.editors = editors;
-            self.file = Some(file);
-            self.update_title(window, cx);
+        if !self.has_tab(tab) {
+            return;
         }
-        if focus {
-            self.focus_editor(window, cx);
+        self.history.retain(|old| old != tab);
+        self.history.push(tab.clone());
+        if let Some(ix) = self.tabs.iter().position(|old| old == tab) {
+            self.tab_scroll.scroll_to_item(ix);
+        }
+        if focus && !tab.update(cx, |tab, cx| tab.focus(window, cx)) {
+            self.focus_handle.focus(window, cx);
+        }
+        self.update_title(window, cx);
+        cx.notify();
+    }
+
+    /// Activates the tab of the file, for the answers to questions and messages.
+    pub fn activate_file(
+        &mut self,
+        file: &Entity<OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| tab.read(cx).file() == Some(file))
+            .cloned();
+        if let Some(tab) = tab {
+            self.activate(&tab, true, window, cx);
+        }
+    }
+
+    /// Removes the tab after its close. The tab that was active before becomes active. If the
+    /// closed tab had focus, that tab gets it.
+    pub fn remove_tab(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = tab.read(cx).has_focus(window, cx);
+        self.tabs.retain(|old| old != tab);
+        self.history.retain(|old| old != tab);
+        self.tab_subscriptions.remove(&tab.entity_id());
+        if let Some(file) = tab.read(cx).file() {
+            let id = file.entity_id();
+            if self.cannot_save.remove(&id) {
+                window.remove_notification1::<CannotSave>(("n1", id), cx);
+            }
+        }
+        if let Some(active) = self.active().cloned() {
+            self.activate(&active, focused, window, cx);
+        } else if focused {
+            self.focus_handle.focus(window, cx);
+        }
+        self.file_changed(window, cx);
+    }
+
+    /// Drag to reorder. The kit gives the index from the start of the drag, and a tab can close
+    /// during the drag.
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to.min(self.tabs.len()), tab);
+        cx.notify();
+    }
+
+    /// ⌘W: closes the active tab, also when the focus is in a tool window.
+    fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active().cloned() {
+            close::close_tabs(self, vec![tab], window, cx);
+        }
+    }
+
+    /// ⌃→ and ⌃←: the next tab in the row, around the end.
+    fn select_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self
+            .active()
+            .and_then(|active| self.tabs.iter().position(|tab| tab == active))
+        else {
+            return;
+        };
+        let len = self.tabs.len() as isize;
+        let tab = self.tabs[(ix as isize + step).rem_euclid(len) as usize].clone();
+        self.activate(&tab, true, window, cx);
+    }
+
+    /// A file or a tab changed: the marks, the dot of the close button, message N1.
+    fn file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.read(cx).file().cloned())
+            .collect();
+        let edited = files.iter().any(|file| file.read(cx).state(cx).modified);
+        window.set_window_edited(edited);
+        for file in files {
+            let id = file.entity_id();
+            let Some(error) = file.read(cx).state(cx).save_error else {
+                if self.cannot_save.remove(&id) {
+                    window.remove_notification1::<CannotSave>(("n1", id), cx);
+                }
+                continue;
+            };
+            // N1 shows once, until a save of the file works or the person presses ⌘S.
+            if !self.cannot_save.insert(id) {
+                continue;
+            }
+            let name = file.read(cx).name();
+            let this = cx.entity().downgrade();
+            let note = Notification::error(format!("{error}. Your changes are still in Verstack."))
+                .title(format!("Cannot save “{name}”"))
+                .id1::<CannotSave>(("n1", id))
+                .placement(MESSAGES)
+                .autohide(false)
+                .action(move |_, _, _| {
+                    let (this, file) = (this.clone(), file.clone());
+                    Button::new("try-again")
+                        .label("Try Again")
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.try_again(&file, window, cx))
+                                .ok();
+                        })
+                });
+            window.push_notification(note, cx);
         }
         cx.notify();
     }
 
-    /// "‹project› – ‹file›" (section 1).
-    fn update_title(&self, window: &mut Window, cx: &App) {
-        let name = |path: &std::path::Path| {
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned()
+    /// Try Again of message N1.
+    fn try_again(&mut self, file: &Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) {
+        // A save of a closed file would write the text that the person chose to lose.
+        if !self.documents.read(cx).files().contains(file) {
+            return;
+        }
+        let id = file.entity_id();
+        self.cannot_save.remove(&id);
+        window.remove_notification1::<CannotSave>(("n1", id), cx);
+        let save = self.documents.update(cx, |documents, cx| {
+            documents.save(std::slice::from_ref(file), cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            save.await;
+            this.update_in(cx, |this, window, cx| this.file_changed(window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// ⌘S: saves all documents. Message N2 names the files that a change on disk blocks, and N1
+    /// shows again for the files that cannot be saved.
+    fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for id in self.cannot_save.drain() {
+            window.remove_notification1::<CannotSave>(("n1", id), cx);
+        }
+        window.remove_notification::<NotSaved>(cx);
+        let save = self
+            .documents
+            .update(cx, |documents, cx| documents.save_all(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let unsaved = save.await;
+            this.update_in(cx, |this, window, cx| {
+                this.file_changed(window, cx);
+                this.not_saved(unsaved, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Message N2.
+    fn not_saved(&self, unsaved: Vec<Unsaved>, window: &mut Window, cx: &mut Context<Self>) {
+        let skipped: Vec<_> = unsaved
+            .into_iter()
+            .filter_map(|unsaved| {
+                let name = unsaved.file.read(cx).name();
+                let why = match unsaved.reason {
+                    Reason::Conflict => format!("“{name}” changed on disk"),
+                    Reason::Deleted => format!("“{name}” was deleted on disk"),
+                    Reason::ReadOnly => format!("“{name}” is read-only"),
+                    Reason::Unreadable(_) => {
+                        format!("“{name}” changed on disk, and Verstack cannot read it")
+                    }
+                    // N1 tells about these, and a typed letter goes with the next save.
+                    Reason::CannotSave(_) | Reason::ChangedDuringSave => return None,
+                };
+                Some((unsaved.file, why))
+            })
+            .collect();
+        let Some((first, _)) = skipped.first() else {
+            return;
         };
+        let files = match skipped.len() {
+            1 => "1 file".to_owned(),
+            files => format!("{files} files"),
+        };
+        let reasons: Vec<_> = skipped.iter().map(|(_, why)| why.as_str()).collect();
+        let text = format!("Verstack did not save {files}: {}.", reasons.join(", "));
+        let (this, first) = (cx.entity().downgrade(), first.clone());
+        let note = Notification::warning(text)
+            .id::<NotSaved>()
+            .placement(MESSAGES)
+            .on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| this.activate_file(&first, window, cx))
+                    .ok();
+            });
+        window.push_notification(note, cx);
+    }
+
+    /// "‹project› – ‹file of the active tab›" (section 1).
+    fn update_title(&self, window: &mut Window, cx: &App) {
         let project = self.root.as_ref().map(|(root, _)| name(root));
-        let file = self.file.as_ref().map(|file| name(file.read(cx).path()));
+        let file = self.active().map(|tab| tab.read(cx).name());
         let title = match (project, file) {
             (Some(project), Some(file)) => format!("{project} – {file}"),
             (Some(name), None) | (None, Some(name)) => name,
@@ -435,11 +657,14 @@ impl Workspace {
         window.set_window_title(&title);
     }
 
-    /// The view of the file, or the window if no file is open.
+    /// The view of the active tab, or the window if no tab has a view.
     fn focus_editor(&self, window: &mut Window, cx: &mut App) {
-        match self.editors.first() {
-            Some(editor) => editor.read(cx).focus_handle(cx).focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
+        let focused = self
+            .active()
+            .cloned()
+            .is_some_and(|tab| tab.update(cx, |tab, cx| tab.focus(window, cx)));
+        if !focused {
+            self.focus_handle.focus(window, cx);
         }
     }
 
@@ -479,105 +704,138 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Question Q1 of section 6. Only "Undo Reload" undoes the reload. A second ⌘Z while the
-    /// question is open does nothing.
-    fn ask_undo_reload(
-        &mut self,
-        editor: Entity<Editor>,
-        step: verstack_text::StepId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(file) = &self.file else {
-            return;
+    /// The tab row of section 3. The close button, a middle click and the menu of a tab go the
+    /// way of ⌘W.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = self.root.as_ref().map(|(root, _)| root.as_path());
+        let paths: Vec<&Path> = self.tabs.iter().map(|tab| tab.read(cx).path()).collect();
+        let folders = folders(&paths, root);
+        let active = self
+            .active()
+            .and_then(|active| self.tabs.iter().position(|tab| tab == active));
+        let this = cx.entity().downgrade();
+        let close = move |this: &WeakEntity<Self>, tabs: Vec<Entity<Tab>>| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    close::close_tabs(this, tabs.clone(), window, cx)
+                })
+                .ok();
+            }
         };
-        if self.asking {
-            return;
-        }
-        let path = file.read(cx).path();
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
-        let detail = format!(
-            "“{name}” changed on disk, and Verstack loaded the new text. Undo puts back the text from \
-             before the reload. The next save writes that text to the disk."
-        );
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Undo Reload from Disk?",
-            Some(&detail),
-            &["Undo Reload", "Cancel"],
-            cx,
-        );
-        self.asking = true;
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            this.update(cx, |this, cx| {
-                this.asking = false;
-                if answer == Ok(0) {
-                    editor.update(cx, |editor, cx| editor.undo_reload(step, cx));
+        let items = self
+            .tabs
+            .iter()
+            .zip(folders.clone())
+            .enumerate()
+            .map(|(ix, (tab, folder))| {
+                let path = tab.read(cx).path();
+                let tooltip: SharedString = root
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+                    .into();
+                let close_button = close(&this, vec![tab.clone()]);
+                let close_middle = close(&this, vec![tab.clone()]);
+                TabItem::new()
+                    .child(tab.read(cx).label(folder, cx))
+                    .suffix(
+                        Button::new(("close-tab", ix))
+                            .icon(IconName::Close)
+                            .xsmall()
+                            .ghost()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                close_button(window, cx);
+                            }),
+                    )
+                    .on_aux_click(move |event, window, cx| {
+                        if event.is_middle_click() {
+                            close_middle(window, cx);
+                        }
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            });
+        let tabs = self.tabs.clone();
+        let menu_tabs = self.tabs.clone();
+        // The menu tells equal names apart as the tabs do.
+        let names: Vec<_> = self
+            .tabs
+            .iter()
+            .zip(folders)
+            .map(|(tab, folder)| match folder {
+                Some(folder) => format!("{} {folder}", tab.read(cx).name()),
+                None => tab.read(cx).name(),
+            })
+            .collect();
+        let overflowing = self.tab_scroll.max_offset().x > px(0.);
+        TabBar::new("tabs")
+            .track_scroll(&self.tab_scroll)
+            .children(items)
+            .when_some(active, |bar, ix| bar.selected_index(ix))
+            .on_click({
+                let (this, tabs) = (this.clone(), tabs.clone());
+                move |&ix, window, cx| {
+                    let tab = tabs[ix].clone();
+                    this.update(cx, |this, cx| this.activate(&tab, true, window, cx))
+                        .ok();
                 }
             })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn save_all(&mut self, cx: &mut Context<Self>) {
-        let save = self
-            .documents
-            .update(cx, |documents, cx| documents.save_all(cx));
-        cx.spawn(async move |this, cx| {
-            let unsaved = save.await;
-            this.update(cx, |this, cx| {
-                this.message = (!unsaved.is_empty()).then(|| not_saved(&unsaved, cx).into());
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Saves the file first. A file that still has unsaved changes keeps the window open, until
-    /// question Q3 exists.
-    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.clone() else {
-            window.remove_window();
-            return;
-        };
-        let close = self
-            .documents
-            .update(cx, |documents, cx| documents.close(&file, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let closed = close.await;
-            this.update_in(cx, |this, window, cx| match closed {
-                Ok(true) => window.remove_window(),
-                // An open gave the file to this window again during the close.
-                Ok(false) => {}
-                Err(unsaved) => {
-                    this.message = Some(not_saved(&[unsaved], cx).into());
-                    cx.notify();
+            .context_menu({
+                let this = this.clone();
+                move |ix, menu, _, _| {
+                    let others: Vec<_> = tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(other, _)| other != ix)
+                        .map(|(_, tab)| tab.clone())
+                        .collect();
+                    let item = |label: &'static str, tabs: Vec<Entity<Tab>>| {
+                        let close = close(&this, tabs);
+                        PopupMenuItem::new(label).on_click(move |_, window, cx| close(window, cx))
+                    };
+                    menu.item(item("Close", vec![tabs[ix].clone()]))
+                        .item(item("Close Other Tabs", others))
+                        .item(item("Close All Tabs", tabs.clone()))
                 }
             })
-            .ok();
-        })
-        .detach();
+            .on_reorder({
+                let this = this.clone();
+                move |from, to, _, cx| {
+                    this.update(cx, |this, cx| this.reorder(from, to, cx)).ok();
+                }
+            })
+            // The tabs that do not fit are in this menu (section 3).
+            .when(overflowing, |bar| {
+                bar.suffix(
+                    Button::new("all-tabs")
+                        .icon(IconName::ChevronDown)
+                        .xsmall()
+                        .ghost()
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (ix, name) in names.iter().enumerate() {
+                                let (this, tab) = (this.clone(), menu_tabs[ix].clone());
+                                menu = menu.item(
+                                    PopupMenuItem::new(name.clone())
+                                        .checked(Some(ix) == active)
+                                        .on_click(move |_, window, cx| {
+                                            this.update(cx, |this, cx| {
+                                                this.activate(&tab, true, window, cx)
+                                            })
+                                            .ok();
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
     }
 
-    fn answer(
-        &mut self,
-        cx: &mut Context<Self>,
-        answer: fn(&mut OpenFile, &mut Context<OpenFile>),
-    ) {
-        if let Some(file) = &self.file {
-            file.update(cx, answer);
-        }
-    }
-
-    fn render_editor_area(&self, cx: &App) -> AnyElement {
-        let theme = Theme::global(cx);
-        if self.editors.is_empty() {
+    fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(active) = self.active() else {
+            let theme = Theme::global(cx);
             return div()
                 .size_full()
                 .flex()
@@ -588,17 +846,11 @@ impl Workspace {
                     area.child("No file is open. Select a file in the Project tool window (⌘1).")
                 })
                 .into_any_element();
-        }
-        h_flex()
+        };
+        v_flex()
             .size_full()
-            .children(self.editors.iter().enumerate().map(|(i, editor)| {
-                div()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .when(i > 0, |div| div.border_l_1().border_color(theme.border))
-                    .child(editor.clone())
-            }))
+            .child(self.render_tabs(cx))
+            .child(div().flex_1().min_h_0().child(active.clone()))
             .into_any_element()
     }
 }
@@ -664,64 +916,73 @@ fn editor_style(cx: &App) -> EditorStyle {
     }
 }
 
-/// Message N2, for now as text.
-fn not_saved(unsaved: &[Unsaved], cx: &App) -> String {
-    let files: Vec<String> = unsaved
-        .iter()
-        .map(|unsaved| format!("{} ({:?})", name(unsaved.file.read(cx)), unsaved.reason))
-        .collect();
-    format!("Not saved: {}", files.join(", "))
+/// The file name, or the path if it has none.
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
-fn name(file: &OpenFile) -> String {
-    file.path()
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-}
-
-/// The state of the file in one line, until the window part draws tab marks and banners.
-fn state_line(file: &OpenFile, cx: &App) -> String {
-    let state = file.state(cx);
-    let mut parts = vec![name(file)];
-    if state.modified {
-        parts.push("unsaved changes".into());
-    }
-    match state.disk {
-        Disk::Seen => {}
-        Disk::Conflict => {
-            parts.push("changed on disk: ⌃⌥L Load Disk Version, ⌃⌥M Save My Version".into())
-        }
-        Disk::Deleted => parts.push("deleted on disk: ⌃⌥A Save Again".into()),
-        Disk::Unreadable(reason) => parts.push(format!("changed on disk, cannot read: {reason}")),
-    }
-    if state.read_only {
-        parts.push("read-only".into());
-    }
-    if let Some(error) = state.save_error {
-        parts.push(format!("cannot save: {error}"));
-    }
-    parts.join(" · ")
+/// For each tab with a name that another tab also has: the shortest end of its folder path that
+/// no such tab has. A file in the root folder shows the name of the root folder (section 3).
+fn folders(paths: &[&Path], root: Option<&Path>) -> Vec<Option<String>> {
+    let folder = |path: &Path| -> Vec<String> {
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let (base, rest) = match root.and_then(|root| Some((root, parent.strip_prefix(root).ok()?)))
+        {
+            Some((root, rest)) => (root.file_name(), rest),
+            None => (None, parent),
+        };
+        let rest = rest.components().filter_map(|part| match part {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        });
+        base.into_iter()
+            .chain(rest)
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect()
+    };
+    let folders: Vec<_> = paths.iter().map(|path| folder(path)).collect();
+    let end =
+        |folder: &[String], parts: usize| folder[folder.len().saturating_sub(parts)..].join("/");
+    (0..paths.len())
+        .map(|i| {
+            let others: Vec<_> = (0..paths.len())
+                .filter(|&j| j != i && paths[j].file_name() == paths[i].file_name())
+                .collect();
+            if others.is_empty() {
+                return None;
+            }
+            let mine = &folders[i];
+            let parts = (1..=mine.len())
+                .find(|&parts| {
+                    others
+                        .iter()
+                        .all(|&j| end(&folders[j], parts) != end(mine, parts))
+                })
+                .unwrap_or(mine.len());
+            Some(end(mine, parts))
+        })
+        .collect()
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
         let root = v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_action(
-                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
-            .on_action(cx.listener(|this, _: &LoadDiskVersion, _, cx| {
-                this.answer(cx, OpenFile::load_disk_version)
-            }))
-            .on_action(cx.listener(|this, _: &SaveMyVersion, _, cx| {
-                this.answer(cx, OpenFile::save_my_version)
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                close::close_window(this, Ending::Window, window, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &SaveAgain, _, cx| this.answer(cx, OpenFile::save_again)),
+                cx.listener(|this, _: &SelectNextTab, window, cx| this.select_tab(1, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &SelectPreviousTab, window, cx| {
+                this.select_tab(-1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
                     this.activate_project(window, cx)
@@ -745,11 +1006,6 @@ impl Render for Workspace {
         let Some(tool_window) = &self.tool_window else {
             return root;
         };
-        let line = self.file.as_ref().map(|file| state_line(file.read(cx), cx));
-        let line = match (line, &self.message) {
-            (Some(line), Some(message)) => Some(format!("{line} · {message}")),
-            (line, message) => line.or_else(|| message.as_ref().map(ToString::to_string)),
-        };
         root.child(
             h_resizable("workspace")
                 .child(
@@ -761,17 +1017,8 @@ impl Render for Workspace {
                 )
                 .child(resizable_panel().child(self.render_editor_area(cx))),
         )
-        .when_some(line, |root, line| {
-            root.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(line),
-            )
-        })
     }
 }
+
+#[cfg(test)]
+mod tests;

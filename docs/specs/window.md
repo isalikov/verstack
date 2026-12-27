@@ -249,7 +249,7 @@ A check compares the file with the disk state that Verstack saw last, on a backg
 | 8 | The write fails: no space, no permission for the folder, a disk error | The file on disk stays as it was, and no temporary file stays (D9). The document keeps its unsaved changes. The next trigger tries again. | Message N1, once per file until a save of it works or the person presses ⌘S. The error mark on the tab. |
 | 9 | The last view of a document with unsaved changes closes | Save it. If it still has unsaved changes after that, for any reason (cases 4, 6, 7, 8, 13), ask question Q2. The tab closes only after the save or the answer. | Q2, or nothing. |
 | 10 | The window closes | Wait for running saves. Save all documents of the window. If a document still has unsaved changes after that, for any reason, ask Q3. | Q3, or nothing. |
-| 11 | Verstack quits with ⌘Q | The same as case 10, for all windows. | Q3 for quit, or nothing. |
+| 11 | Verstack quits with ⌘Q | The same as case 10, for one window after another. A Cancel stops the quit. The windows that closed before it stay closed. | Q3 for quit, or nothing. |
 | 12 | macOS ends Verstack without asking it: Quit in the Dock menu, log out, shut down | Verstack can only try to save in 200 ms (GPUI). Documents in cases 4, 6, 7, 8 and 13 lose their changes. Copies of unsaved text for recovery are Later. | Nothing. |
 | 13 | The file exists but Verstack cannot read it now: not UTF-8 text, too large, no permission to read | Keep the text and the tab. Saves skip it. A later check that can read the file continues with case 3 or 4. | A warning mark on the tab, banner B5. |
 
@@ -300,6 +300,8 @@ Each question names the file, what happened and what each button does. "‹name�
 
 It has no buttons: Verstack does not write over content that it cannot show.
 
+N1 and N2 show at the bottom right, because at the top they cover the buttons of the banners.
+
 **N1. Cannot save** (an error notification that stays until the person closes it):
 
 > **Cannot save “‹name›”**
@@ -349,6 +351,7 @@ For ⌘Q the words are "Quit Verstack and lose changes in 2 files?" and "Quit an
 10. No path closes a document with unsaved changes without a question. The rule asks about the document ("does it still have unsaved changes?"), not about the list of cases, so a new case cannot forget it.
 11. An answer of the person fits only the state that its banner shows. If the state has changed before the answer runs, Verstack drops the answer and shows the new state. Thus a second click on Save My Version cannot write over a newer change.
 12. A save waits for its own work only. A file that another program writes all the time does not hold a save or a close.
+13. The check "no unsaved changes" and the act that closes are one step. If other work can run between them, a letter typed there goes into a document that closes.
 
 ### 6. Undo after a reload
 

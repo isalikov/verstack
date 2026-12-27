@@ -8,11 +8,11 @@ Step 6 follows [specs/window.md](specs/window.md). The lead made the decisions a
 
 1. Open files, saving and changes on disk (`crates/app/src/documents.rs`): done.
 2. The window with the Project tool window (`workspace.rs`, `tool_window.rs`, `tree.rs`, `keymap.rs`): done. Checks 1 (without Open…), 2, 3, 4 and 6 passed with the driver.
-3. Tabs, banners, messages and the questions Q2 and Q3: next.
-4. Splits. `Editor::split` is ready. `--split` goes away then.
+3. Tabs, banners, messages and questions (`tab.rs`, `close.rs`): done. Checks 7, 9 and 11 to 14 passed with the driver. A reviewer read the close paths, and the defects that it found have tests.
+4. Splits: next. `Editor::split` is ready. `--split` goes away then.
 5. Select in Project View, New File, Reload All from Disk, Open….
 
-Until part 3, the editor area shows one file, a line of text shows its state, and keys stand in for the banners. ⌘W, ⌘Q and the close button save first and keep the window if unsaved text is left. The red close button is not tried yet: the driver cannot click it. Question Q1 is there; nobody has pressed its buttons yet, because the driver cannot.
+The driver cannot press the buttons of a native question, click the title bar or change the active window. So a person must try these in the real program: the questions Q1, Q2 and Q3 (checks 10 and 15), the red close button and its dot, and the save when another program becomes active (check 9). Tests on the platform of GPUI answer the questions and close the window.
 
 Input methods are section 6 of [specs/editor.md](specs/editor.md). Tests call the text input functions in the order of macOS, but only a person can use a real input method: checks 12 to 16 and 21 to 23. One doubt needs them: after a save or a command during a composition, macOS may type the text a second time. GPUI has no function to stop a composition. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
@@ -23,7 +23,6 @@ In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tr
 Not finished, for step 6:
 
 - `mise run app` builds `target/Verstack.app` with the icon. It takes no arguments from Finder, so it needs Open… to be useful.
-- A file with unsaved changes that goes away and comes back with the same content shows a conflict. It must not (specs/window.md, case 6).
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 

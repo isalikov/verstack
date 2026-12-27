@@ -181,9 +181,12 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
             }
             Close => {
                 let close = documents.update(cx, |documents, cx| documents.close(&file, cx));
+                let (documents, file, mut app) = (documents.clone(), file.clone(), cx.to_async());
                 let reasons = async move {
-                    let unsaved = close.await.err();
-                    unsaved.map(|unsaved| unsaved.reason).into_iter().collect()
+                    close.await;
+                    let finish = documents
+                        .update(&mut app, |documents, cx| documents.finish_close(&file, cx));
+                    finish.err().into_iter().collect()
                 };
                 tasks.push(wait(reasons.boxed_local(), cx));
             }
@@ -392,6 +395,42 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "aone\n",
             Some(b"aone\n"),
             "",
+        ),
+        (
+            "a file that comes back with the content seen last is a conflict",
+            b"one\n",
+            &[
+                Type("a"),
+                Remove,
+                Report,
+                Settle,
+                Write(b"one\n"),
+                Report,
+                Settle,
+                Save,
+                Settle,
+            ],
+            "aone\n",
+            Some(b"aone\n"),
+            "",
+        ),
+        (
+            "a save writes over a file that comes back with other content",
+            b"one\n",
+            &[
+                Type("a"),
+                Remove,
+                Report,
+                Settle,
+                Write(b"two\n"),
+                Report,
+                Settle,
+                Save,
+                Settle,
+            ],
+            "aone\n",
+            Some(b"two\n"),
+            "modified, conflict; not saved: Conflict",
         ),
         (
             "a save writes over a file that Verstack cannot read",

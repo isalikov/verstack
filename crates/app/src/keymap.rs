@@ -6,22 +6,23 @@ use verstack_editor::actions as editor;
 
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
-    ActivateProjectToolWindow, CloseWindow, FocusEditor, HideActiveToolWindow,
-    JumpToLastToolWindow, LoadDiskVersion, Quit, SaveAgain, SaveAll, SaveMyVersion,
+    ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor, HideActiveToolWindow,
+    JumpToLastToolWindow, Quit, SaveAll, SelectNextTab, SelectPreviousTab,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
+        KeyBinding::new("ctrl-right", SelectNextTab, None),
+        KeyBinding::new("cmd-shift-]", SelectNextTab, None),
+        KeyBinding::new("ctrl-left", SelectPreviousTab, None),
+        KeyBinding::new("cmd-shift-[", SelectPreviousTab, None),
         KeyBinding::new("cmd-s", SaveAll, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
         KeyBinding::new("f12", JumpToLastToolWindow, None),
-        // For now the banners of the window part are keys.
-        KeyBinding::new("ctrl-alt-l", LoadDiskVersion, None),
-        KeyBinding::new("ctrl-alt-m", SaveMyVersion, None),
-        KeyBinding::new("ctrl-alt-a", SaveAgain, None),
     ]);
     bind_tree_keys(cx);
     bind_editor_keys(cx);
@@ -29,6 +30,8 @@ pub fn init(cx: &mut App) {
         Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
         Menu::new("File").items([
             MenuItem::action("Save All", SaveAll),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("View")

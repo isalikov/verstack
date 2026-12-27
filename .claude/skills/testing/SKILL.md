@@ -35,5 +35,6 @@ scripts/heavy cargo test -p <crate> [name]
 - The lead runs `mise run check` once before a push. Agents do not run it.
 - Do not run a suite again if nothing that it covers has changed.
 - Do not build a copy of the repository into the same `target`. Cargo then takes old code of the copy for new, and a program or a check can use it.
+- Cargo 1.101 keeps built crates in `target/debug/build`. There is no `target/debug/deps`, and this does not mean that GPUI must compile again.
 - Benchmarks are not a part of `check`. Run them only to answer a question about speed.
 - Build the application with `scripts/heavy cargo build`, then start the binary from `target/debug`. `cargo run` under `scripts/heavy` holds the queue until the window closes.
