@@ -2,9 +2,11 @@
 
 ## Now
 
-**Stage 1, step 5, last part: input methods.** Steps 1 to 4 are done. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
+**Stage 1, step 6: the window.** Steps 1 to 4 are done, and step 5 except input methods. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <file>` or `mise run dev --split <file>`.
 
-What is left is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. It waits for the owner's answer about UTF-16 in `editor` (D3). The owner has also not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
+Step 6 follows [specs/window.md](specs/window.md), in this order: open files with saving and changes on disk, then the window with the Project tool window, tabs and splits. The lead made the decisions at the end of that file; the owner has not confirmed them.
+
+What is left of step 5 is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. It waits for the owner's answer about UTF-16 in `editor` (D3). The owner has also not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
 The checks 1 to 9, 11, 17, 19 and 20 of "Done when" passed with the driver and the test platform of GPUI, except the parts that need saving. Not tried yet: a real keyboard, a trackpad, and the real clipboard (check 10, and ⌘C with ⌘V directly after it).
 
