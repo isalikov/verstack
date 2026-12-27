@@ -6,7 +6,7 @@
 
 Step 6 follows [specs/window.md](specs/window.md), in this order: open files with saving and changes on disk, then the window with the Project tool window, tabs and splits. The lead made the decisions at the end of that file; the owner has not confirmed them. Open files, saving and changes on disk are in `crates/app/src/documents.rs`. The window of `main.rs` is temporary: one file, a line of text for its state, and keys in place of the banners. Not finished there: ⌘Q and the close button of the window do not save, and case 13 is missing.
 
-What is left of step 5 is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. It waits for the owner's answer about UTF-16 in `editor` (D3). The owner has also not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
+What is left of step 5 is section 6 of [specs/editor.md](specs/editor.md): composition, the accent menu, dead keys. The owner allowed UTF-16 at this border (D3), so it comes after the open points of saving. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 
 The checks 1 to 9, 11, 17, 19 and 20 of "Done when" passed with the driver and the test platform of GPUI, except the parts that need saving. Not tried yet: a real keyboard, a trackpad, and the real clipboard (check 10, and ⌘C with ⌘V directly after it).
 

@@ -40,7 +40,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D2. The document does not know the interface.** `text` has no GPUI types. Thus tests need no window, and background work uses snapshots.
 
-**D3. Positions are UTF-8 byte offsets.** The `lsp` crate converts them to the encoding that a server uses. No other crate knows UTF-16.
+**D3. Positions are UTF-8 byte offsets.** Two borders need UTF-16, and each converts at once: `lsp` for a server that counts this way, and the input method part of `editor`, because macOS gives the positions of typed text in UTF-16. `text` owns the conversion. No other code knows UTF-16.
 
 **D4. Answers have a version.** Highlighting, diagnostics and completion return the version of the document they are for. The receiver moves an old result through the edits, or drops it. Edits that were made in the background also have a version: the document refuses them if it has changed since.
 

@@ -91,7 +91,7 @@ Each command runs at every caret as one transaction.
 |---|---|---|---|---|
 | Type | | Insert at each caret. | Replace each selection. | S1 |
 | Enter | ⏎ | Break the line. The new line gets the indent of the current line, plus one unit if the text before the caret ends with `{`, `(` or `[`. Between `{` and `}` with only whitespace between, `}` goes to its own line at the old indent and the caret to an indented empty line. Whitespace after the caret is removed, but not if only whitespace is before the caret: then the line keeps its indent, and ⏎ at column 0 makes an empty line above it (proposal). | Delete the selection, then the same. | S1 |
-| Tab | ⇥ | Insert spaces to the next indent stop [IC]. The unit is 4 spaces, or one tab where the indent of the line has tabs (proposal; later from code style and `.editorconfig`). | If the selection has a non-whitespace character, indent each touched line by one unit; a last line where the selection ends at column 0 is not touched [IC]. Otherwise as without a selection. | S1 |
+| Tab | ⇥ | Insert spaces to the next indent stop [IC]. The unit is 4 spaces, or one tab where the indent of the line has tabs (proposal; later from code style and `.editorconfig`). | If the selection has a non-whitespace character [IC] or a line break (proposal), indent each touched line by one unit; a last line where the selection ends at column 0 is not touched [IC], and an empty line stays empty (proposal). Otherwise the spaces replace the selection. ⇥ never removes a line break. | S1 |
 | Unindent Line or Selection | ⇧⇥ | Remove up to one unit from the caret line [IC] [KM]. | The same for each touched line. | S1 |
 | Backspace | ⌫ | Delete the cluster before the caret (exception below). At a line start, join with the line above. If only spaces are before the caret, delete back to the previous indent stop (proposal). | Delete the selection. | S1 |
 | Delete | ⌦ | Delete the cluster after the caret. At a line end, join the next line. | Delete the selection. | S1 |
@@ -112,7 +112,7 @@ All S1, except where marked.
 
 - **With a selection.** ⌘C and ⌘X copy the selected text. With many carets the pieces are joined with LF, and the borders of the pieces go to the clipboard as extra data.
 - **Without a selection.** ⌘C and ⌘X take the whole line with its line break and mark it as a whole line [SC] [TU]. After ⌘C the line becomes selected [AS]; ⌘X removes it. If no caret has a selection, each caret copies its line. If some have one, only selections are copied (proposal).
-- **Paste.** ⌘V replaces each selection. A whole-line piece with no selection goes above the caret line, not at the caret [SC]. The caret stays with its text (proposal).
+- **Paste.** ⌘V replaces each selection. If no caret has a selection, a whole-line piece goes above the caret line, not at the caret [SC], and the caret stays with its text (proposal). ⌘C and then ⌘V never changes the text, also on a last line without a line break.
 - **Many carets.** If the pieces are as many as the carets, caret N gets piece N. Text from another app counts one piece per line. One piece goes to each caret [IC]. In other cases each caret gets the whole text (proposal). JetBrains gives line N to caret N and drops the lines without a caret [IC]; that loses text without a word, so we change it.
 - **Line ends.** Paste turns CRLF and CR into LF [IC].
 - **Extra data.** GPUI 0.3.0 stores extra data with clipboard text. On macOS it drops the data if another app changed the text, by a hash check [GP]. Then the paste is plain.
@@ -310,7 +310,7 @@ Undo in B can undo a step of A, because the history is common [IC]. B gets the s
 | Highlights for one screen; the Extend Selection chain | under 1 ms each |
 | One frame while scrolling, 100 visible lines | under 8 ms (120 Hz) |
 
-**UTF-16.** The macOS input method uses UTF-16 offsets over the whole document, and GPUI 0.3.0 passes them through [GP]. So `text` converts in O(log n), and the input method part of `editor` uses it. D3 names only `lsp`: the owner decides if it changes.
+**UTF-16.** The macOS input method uses UTF-16 offsets over the whole document, and GPUI 0.3.0 passes them through [GP]. So `text` converts in O(log n), and only the input method part of `editor` uses it (D3).
 
 **Line ends.** `project` turns CRLF into LF on read if each line of the file ends with CRLF, and writes CRLF again on save. In a file with mixed line ends, each CR stays in the text, and the editor shows it as a control character. Thus a save without an edit never changes the file. The step to and from a line break is always one caret step, also after a CR.
 
