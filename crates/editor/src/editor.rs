@@ -3,10 +3,10 @@
 use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, ScrollEvent, Styled as _, Subscription, Task, UTF16Selection, Window, div, px,
-    size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, Styled as _, Subscription, Task,
+    UTF16Selection, Window, div, px, size,
 };
 use verstack_syntax::plain_selection_steps;
 use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId, Version};
@@ -122,6 +122,22 @@ impl Editor {
             blink: Task::ready(()),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// A second view of the same buffer, for Split Right: the same style, carets, selections and scroll. A
+    /// composition stays with this view. The new view has its own history of Extend Selection and its own undo
+    /// grouping.
+    pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
+        // The carets and the scroll must belong to the text of now, which the new view starts from.
+        self.sync(cx);
+        let (buffer, style) = (self.buffer.clone(), self.style.clone());
+        let (selections, scroll) = (self.selections.clone(), self.scroll);
+        cx.new(|cx| {
+            let mut view = Editor::new(buffer, style, window, cx);
+            view.selections = selections;
+            view.scroll = scroll;
+            view
+        })
     }
 
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
