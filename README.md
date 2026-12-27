@@ -1,0 +1,11 @@
+# Verstack
+
+An open-source IDE for Rust, Go, TypeScript, React and Vue. It follows the habits of JetBrains IDEs. It is written in Rust, and [GPUI](https://github.com/zed-industries/gpui) draws its interface.
+
+**State: the project has just started. There is nothing to run yet.**
+
+- [Product](docs/PRODUCT.md): what we make and for whom
+- [Architecture](docs/ARCHITECTURE.md): layers and decisions
+- [Roadmap](docs/ROADMAP.md): stages and the current step
+
+Verstack is not affiliated with JetBrains.

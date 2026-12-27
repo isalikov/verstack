@@ -1,0 +1,48 @@
+# Roadmap
+
+## Now
+
+**Stage 1, step 1.** The repository has docs, skills and agents. There is no code. `mise run check` fails until step 1 is done.
+
+Update this section at the end of each session: the current step, what is not finished, what the next session must know.
+
+## Stage 1. An editor for one project
+
+| Step | Result | State |
+|---|---|---|
+| 1 | Cargo workspace, a window with GPUI Kit, `mise run check` passes | next |
+| 2 | `text`: document, edits, undo, anchors, selections, snapshots | |
+| 3 | `project`: open a folder, read, save, see changes on disk | |
+| 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | |
+| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | |
+| 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | |
+
+After step 1, steps 2 to 4 do not depend on each other. Step 5 needs 2 and 4. Step 6 needs 3 and 5.
+
+Done when:
+
+- the owner opens this repository in Verstack, changes a file and saves it;
+- two views of one file show each edit at the same time, and undo works from both;
+- Russian text, emoji and an input method with composition work;
+- a file of 200,000 lines opens and scrolls without a pause that a person can see;
+- an edit outside Verstack never disappears without a question.
+
+## Stage 2. Rust
+
+rust-analyzer: errors, completion, Go to Declaration, Show Context Actions, Find Usages, Rename with a preview, Reformat Code.
+
+Done when the owner writes Rust in Verstack for a full day and does not open another editor.
+
+## Stage 3. An IDE
+
+The index, Search Everywhere, Find in Files, Recent Files, File Structure, Git, terminal, run and debug.
+
+Done when we develop Verstack in Verstack.
+
+## Stage 4. More languages
+
+1. TypeScript and React.
+2. Go.
+3. Vue, when its tools support TypeScript 7.
+
+Then: links between an API in Go or Rust and its TypeScript client.

@@ -1,0 +1,67 @@
+# Architecture
+
+This is the plan. No code exists yet. When a part is built, change this file to match the code.
+
+## Layers
+
+```
+app         windows, tool windows, tabs, actions, keymap          GPUI, GPUI Kit
+editor      draws a document, handles keys and mouse              GPUI
+-----------------------------------------------------------------------------
+refactor    changes in many files, preview, one undo              no interface
+lsp         a client of language servers                          below this
+language    what the IDE asks about code; lsp is one answer       line
+index       files and symbols of the project, on disk
+syntax      parsing, highlighting, folding, structure
+project     folders, files, saving, changes on disk
+text        document, versions, edits, undo, anchors, selections
+```
+
+A layer uses only the layers below it. `text` depends on nothing of ours. Only `editor` and `app` know GPUI.
+
+Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` builds the program `verstack`. Create a crate when a stage needs it, not before.
+
+## Names
+
+| Name | Meaning |
+|---|---|
+| document | the text of one file in memory, with its versions and undo |
+| view | one place that shows a document; it has its own scroll and selections |
+| snapshot | a document at one version; it does not change, and another thread can read it |
+| edit | a replacement of one range |
+| transaction | edits that apply and undo together, also in many documents |
+| anchor | a position that stays with its text when the text changes |
+| language service | the part that answers questions about code |
+| language server | an external program that speaks LSP |
+
+## Decisions
+
+**D1. The editor is ours.** The editor of GPUI Kit 1.1.0 keeps text, undo and selections in the state of one widget. An IDE needs one document in many views, and one undo for a refactoring in many files. GPUI Kit gives the dock, trees, lists, menus and dialogs.
+
+**D2. The document does not know the interface.** `text` has no GPUI types. Thus tests need no window, and background work uses snapshots.
+
+**D3. Positions are UTF-8 byte offsets.** The `lsp` crate converts them to the encoding that a server uses. No other crate knows UTF-16.
+
+**D4. Answers have a version.** Highlighting, diagnostics and completion return the version of the document they are for. The receiver moves an old result through the edits, or drops it.
+
+**D5. A language is behind our own interface.** `language` defines the questions. LSP is the first answer, not the only one. Later, our own analysis can replace a part of it, and the interface of the IDE does not change.
+
+**D6. Language servers are separate processes.** A server can fail or use much memory, and the IDE continues. rust-analyzer is also available as a library, but its interface changes each week.
+
+**D7. All changes of code use one path.** Rename, quick fixes and formatting make a transaction. `refactor` can show it before it applies.
+
+**D8. The index is ours.** tree-sitter gives symbols for each language, and oxc can add more for JavaScript and TypeScript. redb keeps them on disk. oxc does not check types: that stays with the TypeScript server.
+
+**D9. Files are safe.** Verstack saves to a temporary file and then renames it. It finds a change on disk and does not write over it without a question.
+
+## Open decisions
+
+Decide each one in the stage that needs it, with a small measurement. Then write the result above.
+
+| Question | Candidates | Stage |
+|---|---|---|
+| The rope | ropey 1, ropey 2 (beta), crop | 1 |
+| Anchors: how to store many of them | interval tree, sorted list with offsets | 1 |
+| The LSP client | async-lsp, our own small client | 2 |
+| Git | gix, the `git` program | 3 |
+| Terminal | alacritty_terminal | 3 |
