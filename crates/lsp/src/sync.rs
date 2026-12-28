@@ -110,6 +110,17 @@ pub(crate) fn offset(snapshot: &Snapshot, position: Position, encoding: Encoding
     offset.min(range.end)
 }
 
+/// As [`offset`], but `None` for a place that is not in the text: after the end of its line or of the text, or
+/// inside a character. A text that the server answers about must have each of its places.
+pub(crate) fn exact_offset(
+    snapshot: &Snapshot,
+    position: Position,
+    encoding: Encoding,
+) -> Option<usize> {
+    let at = offset(snapshot, position, encoding);
+    (self::position(snapshot, at, encoding) == position).then_some(at)
+}
+
 pub(crate) fn hunks(texts: &[Text]) -> usize {
     (texts.iter())
         .map(|text| match text {

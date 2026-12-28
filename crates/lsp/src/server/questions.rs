@@ -21,11 +21,12 @@ use verstack_text::{Snapshot, Version};
 
 use super::{Inner, Locked, diagnostics::points};
 use crate::{
-    client::{Asking, Connection},
+    client::{Asking, Connection, Versions},
     sync::{self, Encoding, Text},
 };
 
 /// The texts that the server had when it got a question. The positions of its answer are in them.
+#[derive(Clone)]
 pub(super) struct Texts {
     pub(super) encoding: Encoding,
     /// The asked document.
@@ -39,6 +40,8 @@ pub(super) struct Texts {
     /// Each open document, the asked one too. `None`: a full text waits until the server loads, so the server has an
     /// older text that is not kept.
     open: HashMap<PathBuf, Option<Snapshot>>,
+    /// To read the versions in the answer.
+    pub(super) versions: Versions,
 }
 
 impl Texts {
@@ -73,7 +76,13 @@ impl Texts {
             generation: 1,
             loaded: true,
             open: HashMap::from([("/p/a.rs".into(), Some(asked.clone()))]),
+            versions: Versions::default(),
         }
+    }
+
+    /// The text of an open document that the server had: `Some(None)` if it is not kept.
+    pub(super) fn open(&self, path: &Path) -> Option<Option<&Snapshot>> {
+        self.open.get(path).map(Option::as_ref)
     }
 
     /// A range of the server in the asked document.
@@ -107,7 +116,7 @@ pub(super) fn ask<P, T, U>(
     snapshot: &Snapshot,
     offset: usize,
     method: &'static str,
-    params: impl Fn(TextDocumentPositionParams) -> P + Send + 'static,
+    params: impl Fn(TextDocumentPositionParams, &Texts) -> P + Send + 'static,
     convert: impl Fn(T, &Texts) -> Conversion<U> + Send + Sync + 'static,
 ) -> Ask<U>
 where
@@ -197,7 +206,7 @@ struct Sent<U> {
 impl<F, C> Request<F, C> {
     fn send<P, T, U>(&self, inner: &Inner) -> Result<Sent<U>, Unavailable>
     where
-        F: Fn(TextDocumentPositionParams) -> P,
+        F: Fn(TextDocumentPositionParams, &Texts) -> P,
         C: Fn(T, &Texts) -> Conversion<U> + Send + Sync + 'static,
         P: Serialize + Send + 'static,
         T: DeserializeOwned + 'static,
@@ -215,9 +224,9 @@ impl<F, C> Request<F, C> {
             position: sync::position(&texts.asked, self.offset, texts.encoding),
         };
         let convert = self.convert.clone();
-        let asking = connection.ask_with(self.method, (self.params)(position), move |answer| {
-            convert(answer, &texts)
-        });
+        let params = (self.params)(position, &texts);
+        let asking =
+            connection.ask_with(self.method, params, move |answer| convert(answer, &texts));
         Ok(Sent {
             asking,
             started: Instant::now(),
@@ -265,6 +274,7 @@ fn state<'a>(
         generation: live.generation,
         loaded: locked.pullable(),
         open,
+        versions: live.connection.versions(),
     };
     Ok((&live.connection, texts))
 }

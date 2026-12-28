@@ -7778,6 +7778,7 @@ name = "verstack-language"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "verstack-project",
  "verstack-text",
 ]
 
@@ -7794,6 +7795,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "verstack-language",
+ "verstack-project",
  "verstack-text",
 ]
 

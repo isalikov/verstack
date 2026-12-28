@@ -25,7 +25,7 @@ use gen_lsp_types::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, value::RawValue};
 use verstack_language::Unavailable;
-use verstack_text::Snapshot;
+use verstack_text::{Snapshot, Version};
 
 use crate::{
     framing,
@@ -57,6 +57,48 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     handler: Arc<dyn Handler>,
+    versions: Versions,
+}
+
+type Pairs = HashMap<Arc<str>, VecDeque<(i32, Version)>>;
+
+/// The pairs of the number that LSP gives a text of an open document and our [`Version`] of that text, so that a
+/// version in a message of the server finds its text. The writer adds a pair when it sends the text.
+#[derive(Clone, Default)]
+pub(crate) struct Versions(Arc<Mutex<Pairs>>);
+
+impl Versions {
+    /// Pairs for each document. An answer for an older text is old in any case.
+    const KEEP: usize = 1_000;
+
+    /// Our version of the text that has `number` in the document `uri`.
+    pub(crate) fn of(&self, uri: &str, number: i32) -> Option<Version> {
+        let pairs = self.lock();
+        let pairs = pairs.get(uri)?;
+        (pairs.iter()).find_map(|&(n, version)| (n == number).then_some(version))
+    }
+
+    pub(crate) fn add(&self, uri: &Arc<str>, number: i32, version: Version) {
+        let mut pairs = self.lock();
+        let pairs = pairs.entry(uri.clone()).or_default();
+        if number == 1 {
+            pairs.clear();
+        }
+        if pairs.len() == Self::KEEP {
+            pairs.pop_front();
+        }
+        pairs.push_back((number, version));
+    }
+
+    fn forget(&self, uri: &str) {
+        self.lock().remove(uri);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Pairs> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 struct Queue {
@@ -237,6 +279,7 @@ impl Connection {
             }),
             wake: Condvar::new(),
             handler,
+            versions: Versions::default(),
         });
         let for_reader = shared.clone();
         thread::Builder::new()
@@ -249,6 +292,10 @@ impl Connection {
             .spawn(move || write_loop(&for_writer, writer))
             .expect("a thread for the writer");
         Self { shared }
+    }
+
+    pub(crate) fn versions(&self) -> Versions {
+        self.shared.versions.clone()
     }
 
     /// The language of the documents, and how the server counts a column. Call it before the first document.
@@ -561,6 +608,7 @@ fn write_loop(shared: &Shared, mut writer: impl Write) {
                 Some(body())
             }
             Entry::Open { uri, snapshot } => {
+                shared.versions.add(&uri, 1, snapshot.version());
                 let text = snapshot.text(0..snapshot.len()).into_owned();
                 documents.insert(
                     uri.clone(),
@@ -589,6 +637,11 @@ fn write_loop(shared: &Shared, mut writer: impl Write) {
                 let content_changes =
                     sync::changes(&texts, encoding, &mut document.cr, sync::MAX_HUNKS);
                 document.version += 1;
+                if let Some(last) = texts.last() {
+                    shared
+                        .versions
+                        .add(&uri, document.version, last.after().version());
+                }
                 let text_document = VersionedTextDocumentIdentifier {
                     version: document.version,
                     text_document_identifier: TextDocumentIdentifier { uri: (*uri).into() },
@@ -600,6 +653,7 @@ fn write_loop(shared: &Shared, mut writer: impl Write) {
                 body(None, "textDocument/didChange", Some(params))()
             }),
             Entry::Close { uri } => documents.remove(&uri).map(|_| {
+                shared.versions.forget(&uri);
                 let params = DidCloseTextDocumentParams {
                     text_document: TextDocumentIdentifier { uri: (*uri).into() },
                 };

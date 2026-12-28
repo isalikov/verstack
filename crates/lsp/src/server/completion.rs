@@ -5,8 +5,8 @@ use std::{ops::Range, sync::Arc};
 
 use gen_lsp_types::{
     ActiveParameter, CompletionItemKind as Kind, CompletionItemTag, CompletionItemTextEdit,
-    CompletionResponse, InsertTextFormat, InsertTextMode, ParameterInformationLabel, Position,
-    SignatureHelp, TextEdit,
+    CompletionResponse, InsertTextFormat, InsertTextMode, ParameterInformationLabel, SignatureHelp,
+    TextEdit,
 };
 use verstack_language::{CompletionItem, CompletionKind, Signature, Token, Unavailable};
 use verstack_text::{Snapshot, Version};
@@ -170,10 +170,7 @@ fn more_edits(
 /// A range of the server in the asked document, if each end is a place in it: not after the end of a line or of
 /// the text, and not inside a character.
 fn range(texts: &Texts, range: gen_lsp_types::Range) -> Option<Range<usize>> {
-    let place = |position: Position| {
-        let offset = sync::offset(&texts.asked, position, texts.encoding);
-        (sync::position(&texts.asked, offset, texts.encoding) == position).then_some(offset)
-    };
+    let place = |position| sync::exact_offset(&texts.asked, position, texts.encoding);
     let (start, end) = (place(range.start)?, place(range.end)?);
     (start <= end).then_some(start..end)
 }

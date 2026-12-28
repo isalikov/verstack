@@ -25,28 +25,33 @@ use futures::{
     future::{self, BoxFuture},
 };
 use gen_lsp_types::{
-    ClientCapabilities, ClientCompletionItemInsertTextModeOptions, ClientCompletionItemOptions,
+    ChangeAnnotationsSupportOptions, ClientCapabilities, ClientCodeActionKindOptions,
+    ClientCodeActionLiteralOptions, ClientCodeActionResolveOptions,
+    ClientCompletionItemInsertTextModeOptions, ClientCompletionItemOptions,
     ClientCompletionItemResolveOptions, ClientDiagnosticsTagOptions, ClientInfo,
     ClientSignatureInformationOptions, ClientSignatureParameterInformationOptions,
-    CompletionClientCapabilities, CompletionContext, CompletionItemTag, CompletionItemTagOptions,
-    CompletionParams, CompletionTriggerKind, ConfigurationParams, DefinitionClientCapabilities,
-    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
-    DiagnosticsCapabilities, DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
-    DocumentHighlightClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
-    HoverParams, ImplementationClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, InsertTextMode, LogMessageParams, MarkupContent, MarkupKind, MessageType,
-    PositionEncodingKind, PublishDiagnosticsClientCapabilities, ReferenceClientCapabilities,
-    ReferenceContext, ReferenceParams, ShowMessageParams, SignatureHelpClientCapabilities,
-    SignatureHelpParams, TextDocumentClientCapabilities, TextDocumentIdentifier,
-    TextDocumentSyncClientCapabilities, TypeDefinitionClientCapabilities, WindowClientCapabilities,
-    WorkspaceClientCapabilities, WorkspaceFolder, WorkspaceFoldersInitializeParams,
+    CodeActionClientCapabilities, CodeActionKind, CompletionClientCapabilities, CompletionContext,
+    CompletionItemTag, CompletionItemTagOptions, CompletionParams, CompletionTriggerKind,
+    ConfigurationParams, DefinitionClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
+    DiagnosticWorkspaceClientCapabilities, DiagnosticsCapabilities,
+    DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
+    DocumentHighlightClientCapabilities, FailureHandlingKind, GeneralClientCapabilities,
+    HoverClientCapabilities, HoverParams, ImplementationClientCapabilities, InitializeParams,
+    InitializeResult, InitializedParams, InsertTextMode, LogMessageParams, MarkupContent,
+    MarkupKind, MessageType, PositionEncodingKind, PublishDiagnosticsClientCapabilities,
+    ReferenceClientCapabilities, ReferenceContext, ReferenceParams, RenameClientCapabilities,
+    ResourceOperationKind, ShowMessageParams, SignatureHelpClientCapabilities, SignatureHelpParams,
+    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentSyncClientCapabilities,
+    TypeDefinitionClientCapabilities, WindowClientCapabilities, WorkspaceClientCapabilities,
+    WorkspaceEditClientCapabilities, WorkspaceFolder, WorkspaceFoldersInitializeParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Access, Ask, Can, CompletionItem, Diagnostics, Documentation, Edited, End, FileDiagnostics,
-    Formatted, Health, LanguageService, Level, Message, Missing, Origin, Place, Progress, Question,
-    Signature, State, Status, Targets, Token, Trigger, Unavailable,
+    Access, Ask, Can, Change, CompletionItem, ContextAction, Diagnostics, Documentation, Edited,
+    End, FileDiagnostics, Formatted, Health, LanguageService, Level, Message, Missing, Origin,
+    Place, Progress, Question, RenameTarget, Signature, State, Status, Targets, Token, Trigger,
+    Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -60,6 +65,7 @@ use crate::{
 
 mod completion;
 pub(crate) mod diagnostics;
+mod edit;
 mod format;
 mod questions;
 
@@ -81,7 +87,7 @@ const INSTALL_LOCK: &str = "rustup.lock";
 /// The longest text of one event in the log. A message of the server can have 256 MB.
 const EVENT_LIMIT: usize = 64 << 10;
 /// The questions of Verstack, with the capability of the server that each one needs.
-const QUESTIONS: [(Question, &str); 9] = [
+const QUESTIONS: [(Question, &str); 11] = [
     (Question::Diagnostics, "diagnosticProvider"),
     (Question::Documentation, "hoverProvider"),
     (Question::Declaration, "definitionProvider"),
@@ -91,6 +97,8 @@ const QUESTIONS: [(Question, &str); 9] = [
     (Question::HighlightUsages, "documentHighlightProvider"),
     (Question::Completion, "completionProvider"),
     (Question::ParameterInfo, "signatureHelpProvider"),
+    (Question::ContextActions, "codeActionProvider"),
+    (Question::Rename, "renameProvider"),
 ];
 /// A request that no server knows. LSP requires an error for a request that starts with `$/`, so a server that
 /// reads its input answers at once. Only the answer matters: it shows that the server responds.
@@ -674,6 +682,10 @@ pub(crate) fn answer(
         | "client/unregisterCapability"
         | "window/showMessageRequest" => Ok(Value::Null),
         _ if method.ends_with("/refresh") => Ok(Value::Null),
+        "workspace/applyEdit" => Ok(json!({
+            "applied": false,
+            "failureReason": "Verstack applies only edits that the person asked for",
+        })),
         // MethodNotFound
         _ => Err((-32601, format!("Verstack does not support {method}"))),
     }
@@ -1313,6 +1325,33 @@ fn initialize_params(config: &Config) -> InitializeParams {
                     }),
                     ..Default::default()
                 }),
+                // Without the literals rust-analyzer gives no actions.
+                code_action: Some(CodeActionClientCapabilities {
+                    code_action_literal_support: Some(ClientCodeActionLiteralOptions {
+                        code_action_kind: ClientCodeActionKindOptions {
+                            value_set: vec![
+                                CodeActionKind::Empty,
+                                CodeActionKind::QuickFix,
+                                CodeActionKind::Refactor,
+                                CodeActionKind::RefactorExtract,
+                                CodeActionKind::RefactorInline,
+                                CodeActionKind::RefactorMove,
+                                CodeActionKind::RefactorRewrite,
+                            ],
+                        },
+                    }),
+                    data_support: Some(true),
+                    resolve_support: Some(ClientCodeActionResolveOptions {
+                        properties: vec!["edit".into()],
+                    }),
+                    honors_change_annotations: Some(true),
+                    ..Default::default()
+                }),
+                rename: Some(RenameClientCapabilities {
+                    prepare_support: Some(true),
+                    honors_change_annotations: Some(true),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             window: Some(WindowClientCapabilities {
@@ -1328,11 +1367,27 @@ fn initialize_params(config: &Config) -> InitializeParams {
                 diagnostics: Some(DiagnosticWorkspaceClientCapabilities {
                     refresh_support: Some(true),
                 }),
+                // No `fileOperations.willRename`: with it rust-analyzer leaves the edits of a module rename out of
+                // the answer to Rename.
+                workspace_edit: Some(WorkspaceEditClientCapabilities {
+                    document_changes: Some(true),
+                    resource_operations: Some(vec![
+                        ResourceOperationKind::Create,
+                        ResourceOperationKind::Rename,
+                    ]),
+                    failure_handling: Some(FailureHandlingKind::Undo),
+                    change_annotation_support: Some(ChangeAnnotationsSupportOptions {
+                        groups_on_label: Some(false),
+                    }),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             experimental: Some(json!({
                 "serverStatusNotification": true,
-                "commands": { "commands": [completion::PARAMETER_HINTS] },
+                "snippetTextEdit": true,
+                "codeActionGroup": true,
+                "commands": { "commands": [completion::PARAMETER_HINTS, edit::RENAME] },
             })),
             ..Default::default()
         },
@@ -1567,7 +1622,7 @@ impl LanguageService for Server {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Option<Documentation>> {
-        let params = |position| HoverParams {
+        let params = |position, _: &_| HoverParams {
             text_document_position_params: position,
             work_done_progress_params: Default::default(),
         };
@@ -1601,7 +1656,7 @@ impl LanguageService for Server {
             _ => return future::ready(Err(Unavailable::NotSupported)).boxed(),
         };
         // The three requests take only the position.
-        let params = |position| position;
+        let params = |position, _: &_| position;
         questions::ask(
             &self.inner,
             path,
@@ -1620,7 +1675,7 @@ impl LanguageService for Server {
         offset: usize,
         declaration: bool,
     ) -> Ask<Option<Vec<Place>>> {
-        let params = move |position| ReferenceParams {
+        let params = move |position, _: &_| ReferenceParams {
             context: ReferenceContext {
                 include_declaration: declaration,
             },
@@ -1646,7 +1701,7 @@ impl LanguageService for Server {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Vec<(Range<usize>, Access)>> {
-        let params = |position| position;
+        let params = |position, _: &_| position;
         let highlight = "textDocument/documentHighlight";
         questions::ask(
             &self.inner,
@@ -1684,7 +1739,7 @@ impl LanguageService for Server {
                 trigger_character: None,
             },
         };
-        let params = move |position| CompletionParams {
+        let params = move |position, _: &_| CompletionParams {
             context: Some(context.clone()),
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
@@ -1727,7 +1782,7 @@ impl LanguageService for Server {
             snapshot,
             0,
             method,
-            move |_| item.clone(),
+            move |_, _: &_| item.clone(),
             convert,
         )
     }
@@ -1738,7 +1793,7 @@ impl LanguageService for Server {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Option<Signature>> {
-        let params = |position| SignatureHelpParams {
+        let params = |position, _: &_| SignatureHelpParams {
             context: None,
             work_done_progress_params: Default::default(),
             text_document_position_params: position,
@@ -1766,6 +1821,43 @@ impl LanguageService for Server {
             return future::ready(Err(Unavailable::NotSupported)).boxed();
         }
         format::format(&self.inner, path, snapshot, lines)
+    }
+
+    fn context_actions(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        range: Range<usize>,
+    ) -> Ask<Vec<ContextAction>> {
+        edit::actions(&self.inner, path, snapshot, range)
+    }
+
+    fn resolve_action(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        action: &ContextAction,
+    ) -> Ask<Change> {
+        edit::resolve_action(&self.inner, path, snapshot, action)
+    }
+
+    fn rename_target(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Result<RenameTarget, String>> {
+        edit::rename_target(&self.inner, path, snapshot, offset)
+    }
+
+    fn rename(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        new_name: &str,
+    ) -> Ask<Change> {
+        edit::rename(&self.inner, path, snapshot, offset, new_name)
     }
 
     fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot) {

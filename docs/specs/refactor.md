@@ -1,6 +1,6 @@
 # Refactoring: Reformat Code, Context Actions, Rename, one undo in all files
 
-State: in work. The lead accepted it on 2026-12-28, with one change in 5.2. Done: `lsp` runs rustfmt by 2.1 to 2.3, and `language` has the type of a change (section 5). Context actions, Rename, `refactor` and the interface do not exist yet.
+State: in work. The lead accepted it on 2026-12-28, with one change in 5.2. Done: `lsp` runs rustfmt by 2.1 to 2.3. `language` has the type of a change (section 5). `lsp` gives context actions with their resolve and Rename as such changes, by sections 3.3, 4.5 and 6; it applies nothing. `refactor` and the interface do not exist yet.
 
 Stage 2, step 6 of the [roadmap](../ROADMAP.md). The person formats a file, applies a quick fix or an assist, and renames a name in all files. Each change is one transaction (D7) and one undo step, also when it changes 100 files. This is the first step that changes files that the person does not see. So the main subject is the safety of the person's text.
 
@@ -90,10 +90,11 @@ Verstack runs rustfmt like this (proposal):
 | rustfmt is missing | The hint "rustfmt is not installed. Run: rustup component add rustfmt" |
 | rustfmt fails in another way, or after 10 s | The hint "rustfmt failed." The log keeps its exit code and the first line of its errors, never the code. A `rustfmt.toml` that is not TOML fails so [measured]. |
 | `rustfmt.toml` with an unknown option | rustfmt warns and formats. The log keeps the warning [measured]. |
+| rustfmt cannot remove whitespace at the end of a line | rustfmt exits with 1, its errors start with `error[internal]: left behind trailing whitespace`, and it gives the whole formatted text [measured]. Verstack takes the text if the exit code is 1, the text is not empty, and each error line starts with `error[internal]`. The log keeps the first error line. A syntax error gives no text, also together with such an error [measured]. |
 | rustfmt gives an empty text for a text that is not empty | Verstack refuses the result [RA12458]. |
 | `#![rustfmt::skip]` | rustfmt gives the text back unchanged [measured]: "No changes". |
 | A library, generated or read-only file | The hint "This file is read-only." |
-| A large file | rustfmt took 50–60 ms for 240 KB. The diff takes at most 1 s plus the time to apply. Measured in a debug build: 12,000 formatted lines with one changed function took 84 ms in all. A file of 13,000 lines with each line unformatted took 1.1 s, of which rustfmt took 0.12 s: the diff stopped at 1 s and gave one edit for the whole file. Then a selection in it gives the hint of 2.2. |
+| A large file | rustfmt took 50–60 ms for 240 KB. The diff takes at most 1 s plus the time to apply. Measured in a debug build: 12,000 formatted lines with one changed function took 84 ms in all. A file of 13,000 lines with each line unformatted took 1.1 s, of which rustfmt took 0.12 s: the diff stopped at 1 s and gave one edit for the whole file. Then a selection in it gives the hint of 2.2. In a release build the diff took 858 ms and gave 3,250 edits for 13,000 lines with 3 of 4 lines changed, 380 ms when only the indent changed, and 24–48 ms for 3,000 lines. It runs in the background. |
 | `ignore` in `rustfmt.toml` | rustfmt ignores it on stdin, so ⌥⌘L formats such a file [measured] [RA10826]. Later: Verstack checks the list itself. |
 | CRLF files | The document keeps its line separator. Line breaks in the result become those of the document. |
 
@@ -118,7 +119,7 @@ Measured at ten places of a sample file:
 - **Versions.** Each edit names the version of the document. A resolve after an edit of the file gives "stale code action" [measured].
 - **Snippets.** With `snippetTextEdit` one document edit can have snippet marks: `$0var_name`, `#[derive($0)]`, and placeholders such as `${1:todo!()}` [measured] [RAext].
 - **Commands.** "Extract into variable" comes with the client command `rust-analyzer.rename`: the client starts a rename of the new name. rust-analyzer gives no action that is only a command. A comment in its source says that edits which the server starts "break causality" [RAca].
-- While the server loads, the list is empty [measured].
+- While the server loads, the list can be empty or short. Once it had 3 actions [measured]. `lsp` marks such a list as not complete.
 
 ### 3.2 Behaviour
 
@@ -134,6 +135,13 @@ Measured at ten places of a sample file:
 7. **Command.** After the edit, `rust-analyzer.rename` starts Rename (section 4) at the caret, so the person can name the new variable at once. Verstack declares only this client command for step 6.
 8. **The light bulb: no** (proposal). Each measured place had at least one action, so a bulb would show on almost every line and say nothing. Errors already have their marks. A red bulb for quick fixes only is Later.
 9. Banner B6 of a file outside all crates (diagnostics.md) adds "Press ⌥⏎ to add it to a module." (proposal).
+
+### 3.3 What `lsp` gives
+
+- The list keeps the order of the server. Each action has its title, a kind (quick fix, refactoring, "generate" for an empty kind, or other) and its group. It has its change, or a token for the resolve.
+- `lsp` leaves out an action that Verstack cannot do: a disabled action, an action that is only a command, an action with a command other than `rust-analyzer.rename`, and an action whose change `lsp` refuses (section 6). The log counts them. In the measured lists no action was left out.
+- A resolve with a snapshot of another version than the list, or after a restart of the server, is Outdated at once. "stale code action" of the server is also Outdated.
+- **Files on disk.** None of the measured actions changed a file that is not open. For an action there is no proof as in Rename (4.5): its edits can have any text. `lsp` only refuses a place that is not in the text that it read. `refactor` then checks that the file did not change after that read (5.1, check 2). A change on disk that the server did not get yet is not found if all places fit.
 
 ## 4. Rename
 
@@ -182,6 +190,14 @@ Measured, unless the code of a source is given:
 - Comments, strings and doc links keep the old name. A text search for them is Later.
 - A rename onto the name of another item is not checked. The duplicate shows as an error after the rename, and one ⌘Z takes it back.
 - A rename of a file in the Project tool window (with `willRenameFiles`) is Later, as window.md, section 2.7, says.
+
+### 4.5 What `lsp` gives
+
+- `rename_target` gives the range and the text of the name, or the reason of the server. The text keeps `r#`: `r#match`. For a lifetime the range has no quote: `a` of `'a`, but the edits replace `'a` [measured].
+- `rename` asks `prepareRename` again, then `rename`. A name that the server refuses gives its reason, for example "Invalid name `1abc`: not an identifier".
+- **Files on disk.** The server can have an older text of a file that is not open, for example before the watcher tells it about a change. So each edit in such a file must replace the old name, or insert next to it. `r#` and the quote of a lifetime do not count. The inserts are those of the field shorthand: `S { x }` gets `px: ` before `x`, and `make(x)` gets `: y2` after `x` [measured]. Else `lsp` refuses the whole change. The reason names the file and tells the person to open it, because an open document has a version.
+- A rename of `self` also changes each call `v.get(` into `S::get(&v` [measured]. With a call in a file that is not open, the rule refuses it.
+- A change of a file on disk after the answer: the change keeps the disk state of each file that `lsp` read, so `project::status` gives Changed (5.1, check 2) [measured]. A change that the server did not get gave a place outside the text, and `lsp` refused the change [measured].
 
 ## 5. One transaction and one undo in all files
 
@@ -287,10 +303,13 @@ Partial undo, and undo across later edits that do not touch the change, are Late
 
 **How Verstack reads an edit:**
 
-- `documentChanges` apply in their order. A text entry names the path as it is at that point.
+- `documentChanges` apply in their order. A text entry after a rename of its file or folder is refused: rust-analyzer sends the text entries first [measured].
+- A create, then the text edits of the new file, become one create with the whole text. "Extract module to file" sends them so [measured].
 - A version maps to a version of Verstack through the pairs of language-server.md, "Versions". A version that `lsp` no longer knows makes the change old.
 - A null version means the text on disk (5.1, check 2).
-- Positions convert from UTF-16 if the server uses it (D3). Line breaks in the new text become those of the document.
+- Positions convert from UTF-16 if the server uses it (D3). Each place must be in the text: not after the end of a line, and not inside a character. Else the whole change is refused. Line breaks in the new text become those of the document: `\r\n` becomes `\n` in a text without `\r`.
+- In a file on disk rust-analyzer counts the BOM in the first line: 3 bytes in UTF-8, 1 unit in UTF-16. `project::read` removes the BOM, so `lsp` subtracts it [measured]. A lone `\r` breaks no line for rust-analyzer, as for Verstack. A file with only `\r\n` comes from `project::read` with `\n`, and its columns stay the same [measured].
+- Snippet marks of an edit become plain text with stops, by completion.md, section 5.2.
 - A change annotation matters only if an edit refers to it. rust-analyzer puts "Edit outside of the workspace" into every answer, also when no edit uses it [measured].
 
 **What Verstack refuses:**
@@ -298,6 +317,7 @@ Partial undo, and undo across later edits that do not touch the change, are Late
 - a delete of a file or folder;
 - a create or rename onto an existing path, also with `overwrite` or `ignoreIfExists` (proposal);
 - two text entries for one file, or edits that overlap. A `changes` map without versions is accepted: each of its files counts as a null version;
+- a command other than `rust-analyzer.rename`, and an annotation that the edit does not have;
 - a `workspace/applyEdit` request: the answer is "not applied" with the reason "Verstack applies only edits that the person asked for".
 
 ## 7. Numbers
@@ -318,7 +338,7 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a scratch w
 | format, 1,000 unformatted lines (79 KB) | 4.6 s | 9,000 edits. rustfmt alone: 28 ms |
 | format, 12,000 formatted lines with one changed function | 53–55 ms | 8 edits |
 | format of the large file, then an edit at once | 40.6 s | edits for the old text, no error |
-| codeAction while loading | 8 ms | empty list |
+| codeAction while loading | 1–8 ms | empty list; once 3 actions |
 | first codeAction calls (they search imports) | 89–196 ms | 2–4 actions |
 | codeAction after that | 0–8 ms | 1–6 actions |
 | resolve | 0–4 ms | an edit with the version |
@@ -332,6 +352,7 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a scratch w
 | rename of `String::new` | 0 ms | error "Cannot rename a non-local definition" |
 | rename of module `f0` to `g0`, `f1`; of `m` to `main` | 0–59 ms | file rename without options; `f1` and `main` already existed |
 | rename of a local into shadowing | 0–1 ms | the conflict annotation on 3 edits |
+| `rename` of `lsp`: `target` in 6 files, 5 of them on disk with a BOM, `\r\n`, a lone `\r`, Cyrillic and an emoji | 99 ms with `prepareRename` | the conversion with the reads of 5 files: under 1 ms |
 | rename of `target` to `conflict`, an existing function | 159 ms | 10,002 edits, no warning |
 
 The safe write of 101 files of 1.8 KB took 292–301 ms with `F_FULLFSYNC`. Each write had a temporary file, a sync, a rename and a sync of the folder. With a plain `fsync` it took 19 ms, and without a sync 15 ms.

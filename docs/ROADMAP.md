@@ -16,7 +16,7 @@ What the next session must know:
 - Group 2 of the languages follows [specs/languages-2.md](specs/languages-2.md). Done: the files, colours, brackets, indents and limits in `syntax`, and the keys in `editor` (section 5).
 - Step 4 follows [specs/navigation.md](specs/navigation.md). It is done, in three parts. Part 1: ⌘B, ⇧⌘B, ⌥⌘B, ⌘ with a click, the chooser at the caret, Show Usages ⌥⌘F7, Back ⌘[ and Forward ⌘], and the lock of library and generated files. Part 2: Find Usages ⌥F7, the Find tool window ⌘3 with Stop and Rerun, and Next and Previous Occurrence ⌥⌘↓ and ⌥⌘↑. Part 3: the usages of the name at the caret, with marks on the scrollbar, Highlight Usages in File ⇧⌘F7 and Find Usages in File ⌘F7. Banner B8, mouse buttons 4 and 5, and a restart of the server while results show are not tried in the application. Find Action (row C) uses the same chooser (`chooser.rs` in `app`).
 - Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the minimap.
-- Step 6 has its specification, [specs/refactor.md](specs/refactor.md). `lsp` formats Rust code with rustfmt, and `language` has the type of a change in many files. In work: the answers for Show Context Actions and Rename. Not done: the crate `refactor` and the interface. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
+- Step 6 has its specification, [specs/refactor.md](specs/refactor.md). `lsp` formats Rust code with rustfmt, and answers Show Context Actions and Rename with a change of many files. In work: the crate `refactor`, which applies a change, and the save of many files in `project`. Not done: the interface. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
@@ -65,7 +65,7 @@ Steps:
 | 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done |
 | 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | done |
 | 5 | Completion, Parameter Info: [completion.md](specs/completion.md) | the part in `language` and `lsp` is done; the interface comes after the minimap |
-| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files: [refactor.md](specs/refactor.md) | the part in `language` and `lsp` is in work |
+| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files: [refactor.md](specs/refactor.md) | the part in `language` and `lsp` is done; `refactor` is in work |
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 

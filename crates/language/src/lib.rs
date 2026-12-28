@@ -17,6 +17,7 @@ use futures::{
     FutureExt,
     future::{self, BoxFuture},
 };
+use verstack_project::TextFile;
 use verstack_text::{Edit, Patch, Point, Snapshot, Version};
 
 /// One transaction of a document: an edit, undo, redo or reload.
@@ -117,6 +118,48 @@ pub trait LanguageService: Send + Sync {
         _snapshot: &Snapshot,
         _lines: Option<&[Range<usize>]>,
     ) -> Ask<Formatted> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
+    /// Show Context Actions: the actions for `range` of `snapshot`, in the order of the service. While the server
+    /// loads, the list can lack actions, and `complete` is false. An action that Verstack cannot do is left out.
+    /// Section 3 of `docs/specs/refactor.md`.
+    fn context_actions(
+        &self,
+        _path: &Path,
+        _snapshot: &Snapshot,
+        _range: Range<usize>,
+    ) -> Ask<Vec<ContextAction>> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
+    /// The change of an action without one. `snapshot` must be at the version of the answer that gave the action;
+    /// another version, or a server that started again since then, gives [`Unavailable::Outdated`].
+    fn resolve_action(
+        &self,
+        _path: &Path,
+        _snapshot: &Snapshot,
+        _action: &ContextAction,
+    ) -> Ask<Change> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
+    /// The name that Rename changes at `offset`, or the reason of the service why there is none. While the server
+    /// loads, the reason comes with `complete: false`. Section 4 of `docs/specs/refactor.md`.
+    fn rename_target(
+        &self,
+        _path: &Path,
+        _snapshot: &Snapshot,
+        _offset: usize,
+    ) -> Ask<Result<RenameTarget, String>> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
+    /// The change that renames the name at `offset` to `new_name`. A name that the service refuses gives
+    /// [`Unavailable::Failed`] with its reason, for example "Invalid name `1abc`: not an identifier".
+    fn rename(
+        &self,
+        _path: &Path,
+        _snapshot: &Snapshot,
+        _offset: usize,
+        _new_name: &str,
+    ) -> Ask<Change> {
         future::ready(Err(Unavailable::NotSupported)).boxed()
     }
 
@@ -484,6 +527,37 @@ pub enum Formatted {
     NotInstalled(Missing),
 }
 
+/// A row of Show Context Actions.
+#[derive(Clone, Debug)]
+pub struct ContextAction {
+    pub title: String,
+    pub kind: ActionKind,
+    /// The actions of one choice share a group, for example "Extract into...".
+    pub group: Option<String>,
+    /// The change, if the service gave it with the list. Else [`LanguageService::resolve_action`] gives it.
+    pub change: Option<Change>,
+    /// For [`LanguageService::resolve_action`]. `None` with a change.
+    pub token: Option<Token>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    QuickFix,
+    Refactor,
+    /// An action without a kind: rust-analyzer gives its "generate" assists so.
+    Generate,
+    Other,
+}
+
+/// The name at a place, as Rename sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameTarget {
+    /// In the asked snapshot.
+    pub range: Range<usize>,
+    /// The text of the range, for example `r#match`, or `a` for the lifetime `'a`.
+    pub name: String,
+}
+
 /// A change of files that the person asked for: a context action or a rename. `refactor` checks it and applies it as
 /// one transaction (D7). Each edit names the exact text that its byte ranges are in.
 #[derive(Clone, Debug)]
@@ -524,15 +598,20 @@ pub struct FileEdit {
 impl FileEdit {
     /// Refuses edits that are not sorted, overlap, or are not on character boundaries of the base.
     pub fn new(path: PathBuf, base: Base, edits: Vec<TextEdit>) -> Result<Self, String> {
-        let snapshot = base.snapshot();
+        let (len, inside): (usize, &dyn Fn(usize) -> bool) = match &base {
+            Base::Open(snapshot) => (snapshot.len(), &|offset| {
+                offset <= snapshot.len() && snapshot.clip(offset) == offset
+            }),
+            Base::Disk(file) => (file.text.len(), &|offset| {
+                file.text.is_char_boundary(offset)
+            }),
+        };
         let mut end = 0;
         for edit in &edits {
             let Range { start, end: stop } = edit.range;
-            let inside = |offset| offset <= snapshot.len() && snapshot.clip(offset) == offset;
             if start < end || stop < start || !inside(start) || !inside(stop) {
                 return Err(format!(
-                    "the edit {start}..{stop} does not fit a text of {} bytes after the edit that ends at {end}",
-                    snapshot.len()
+                    "the edit {start}..{stop} does not fit a text of {len} bytes after the edit that ends at {end}"
                 ));
             }
             end = stop;
@@ -559,24 +638,16 @@ impl FileEdit {
 pub enum Base {
     /// The snapshot of an open document that the service had. Apply only at its version.
     Open(Snapshot),
-    /// The text of a file that is not open, as the service read it from the disk. Apply only if the file still has
-    /// this text.
-    Disk(Snapshot),
-}
-
-impl Base {
-    pub fn snapshot(&self) -> &Snapshot {
-        match self {
-            Base::Open(snapshot) | Base::Disk(snapshot) => snapshot,
-        }
-    }
+    /// A file that is not open, as the service read it with `project::read`. Write it only with its
+    /// [`DiskState`](verstack_project::DiskState), so that a change on disk after the read refuses the write.
+    Disk(Arc<TextFile>),
 }
 
 impl fmt::Debug for Base {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Base::Open(snapshot) => write!(f, "Open({:?})", snapshot.version()),
-            Base::Disk(snapshot) => write!(f, "Disk({} bytes)", snapshot.len()),
+            Base::Disk(file) => write!(f, "Disk({} bytes)", file.text.len()),
         }
     }
 }

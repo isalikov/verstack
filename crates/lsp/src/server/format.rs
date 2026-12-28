@@ -114,7 +114,16 @@ impl Job {
         let stderr = String::from_utf8_lossy(&ran.output.stderr);
         let status = ran.output.status;
         let edition = edition.as_deref().unwrap_or("not set");
-        if !status.success() {
+        // rustfmt exits with 1 also when it cannot remove some whitespace at the end of a line, and then it gives the
+        // whole text. A syntax error gives no text.
+        let mut errors = (stderr.lines())
+            .filter(|line| line.starts_with("error"))
+            .peekable();
+        let internal = status.code() == Some(1)
+            && !ran.output.stdout.is_empty()
+            && errors.peek().is_some()
+            && errors.all(|line| line.starts_with("error[internal]"));
+        if !status.success() && !internal {
             if let Some((line, message)) = syntax_error(&stderr) {
                 self.log.event(format_args!(
                     "rustfmt: {ms} ms, edition {edition}, {status}, a syntax error at line {}",
@@ -329,8 +338,9 @@ mod tests {
         );
     }
 
-    // Guards against an empty file after an empty output of rustfmt, against `\r` in a document without it, and
-    // against a syntax error that reaches the person as "rustfmt failed".
+    // Guards against an empty file after an empty output of rustfmt, against `\r` in a document without it, against
+    // a syntax error that reaches the person as "rustfmt failed", and against a refusal of the whole text that
+    // rustfmt gives with an internal error.
     #[test]
     fn the_output_of_rustfmt_becomes_an_answer_or_a_refusal() {
         use std::{os::unix::fs::PermissionsExt, sync::Mutex};
@@ -340,6 +350,7 @@ mod tests {
         let script = "#!/bin/sh\ncat > /dev/null\ncase \"$MODE\" in\n\
             crlf) printf 'fn main() {}\\r\\n' ;;\n\
             error) printf 'error: expected expression, found `;`\\n --> <stdin>:2:13\\n2 |     let x = ;\\n' >&2; exit 1 ;;\n\
+            internal) printf 'fn main() {}\\n'; printf 'error[internal]: left behind trailing whitespace\\n --> <stdin>:1:4:6\\n' >&2; exit 1 ;;\n\
             esac\n";
         fs::write(&fake, script).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
@@ -373,6 +384,11 @@ mod tests {
             message: "expected expression, found `;`".into(),
         };
         assert_eq!(run("error"), Ok(error));
+        assert_eq!(
+            run("internal"),
+            run("crlf"),
+            "an internal error with the whole text"
+        );
     }
 
     // Guards against the edition 2015 for a member of a workspace: rustfmt then reads `async fn` as a syntax error.

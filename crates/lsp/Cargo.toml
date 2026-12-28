@@ -14,6 +14,7 @@ rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 verstack-language.workspace = true
+verstack-project.workspace = true
 verstack-text.workspace = true
 
 [dev-dependencies]
