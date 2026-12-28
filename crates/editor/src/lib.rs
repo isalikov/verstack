@@ -1,7 +1,7 @@
 //! The code editor: a GPUI view of a document of `verstack-text`. The behaviour is in `docs/specs/editor.md`.
 //!
 //! - A [`Buffer`] is one for each open file. It owns the document and its syntax, and all changes of the text go
-//!   through it. It gives each change to all views.
+//!   through it. It gives each change to all views, and emits an `Edited` event for each transaction.
 //! - An [`Editor`] is one view of a buffer. It owns the carets, the scroll and the focus.
 //! - Each function that a person can call is an action in [`actions`]. `app` binds the keys.
 

@@ -2,7 +2,8 @@
 
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
-use gpui_kit::{AppContext as _, Context, EntityId, Task};
+use gpui_kit::{AppContext as _, Context, EntityId, EventEmitter, Task};
+use verstack_language::Edited;
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
@@ -31,6 +32,10 @@ pub struct Buffer {
     /// a time.
     marked: Option<(EntityId, Range<usize>)>,
 }
+
+/// Each transaction emits one [`Edited`]: an edit, an undo, a redo or a reload. A transaction that changes nothing
+/// emits nothing.
+impl EventEmitter<Edited> for Buffer {}
 
 /// What [`Buffer::change`] does.
 pub(crate) enum Change<'a> {
@@ -92,6 +97,7 @@ impl Buffer {
         // After undo down to the start, unsaved text can be in a document without undo history.
         let history = self.document.next_undo().is_some() || self.document.is_modified();
         let step = StepId::new();
+        let before = self.document.snapshot();
         let Some(patch) = self.document.apply_at(version, edits, step, None) else {
             return false;
         };
@@ -101,7 +107,7 @@ impl Buffer {
             self.document.forget_history();
         }
         self.document.mark_saved(&self.document.snapshot());
-        self.changed(&[patch], cx);
+        self.changed(before, &[patch], true, cx);
         cx.notify();
         true
     }
@@ -182,6 +188,7 @@ impl Buffer {
     /// from [`Document::patches_since`]. Returns the patches, and after undo and redo the selections that the step
     /// stored.
     pub(crate) fn change(&mut self, change: Change, cx: &mut Context<Self>) -> Option<Reverted> {
+        let previous = self.document.snapshot();
         let reverted = match change {
             Change::Edit {
                 edits,
@@ -199,17 +206,35 @@ impl Buffer {
             Change::Undo => self.document.undo()?,
             Change::Redo => self.document.redo()?,
         };
-        self.changed(&reverted.patches, cx);
+        self.changed(previous, &reverted.patches, false, cx);
         Some(reverted)
     }
 
-    fn changed(&mut self, patches: &[Arc<Patch>], cx: &mut Context<Self>) {
+    /// `before` is the text before all `patches`.
+    fn changed(
+        &mut self,
+        before: Snapshot,
+        patches: &[Arc<Patch>],
+        reload: bool,
+        cx: &mut Context<Self>,
+    ) {
         let patches: Vec<_> = patches
             .iter()
             .filter(|patch| !patch.hunks.is_empty())
             .collect();
         if patches.is_empty() {
             return;
+        }
+        // `Document` makes one patch for each transaction, also for undo and redo. For more, the texts between them
+        // would be necessary.
+        debug_assert_eq!(patches.len(), 1, "one transaction gives one patch");
+        if let [patch] = patches.as_slice() {
+            cx.emit(Edited {
+                before,
+                patch: Arc::clone(patch),
+                after: self.document.snapshot(),
+                reload,
+            });
         }
         // The marked text moves with the text, like a selection: text inserted at its edges stays outside.
         if let Some((composer, marked)) = self.marked.take() {

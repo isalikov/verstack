@@ -11,6 +11,7 @@ gpui-kit.workspace = true
 unicode-properties.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+verstack-language.workspace = true
 verstack-syntax.workspace = true
 verstack-text.workspace = true
 

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     AppContext as _, Entity, EntityInputHandler as _, Focusable as _, Hsla, Modifiers, MouseButton,
@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 use proptest::{prelude::*, sample::Index};
 use unicode_segmentation::UnicodeSegmentation;
+use verstack_language::Edited;
 use verstack_syntax::{Highlight, Language, Parser};
 use verstack_text::{Document, Edit, Patch, Selection, Selections, Snapshot, StepId};
 
@@ -855,4 +856,63 @@ fn the_marked_text_has_bounds_also_outside_the_view() {
     let frame = editor.read_with(cx, |editor, _| editor.frame.clone().expect("a frame"));
     let bounds = bounds.expect("bounds of the marked text");
     assert!(bounds.top() > frame.text_bounds.bottom(), "{bounds:?}");
+}
+
+/// Mistakes: undo, redo or a reload emits no event, a transaction that changes nothing emits one, or the snapshot
+/// before is taken after the change. A language server then has another text than the document.
+#[test]
+fn each_transaction_emits_its_text_before_and_after() {
+    let mut app = TestAppContext::single();
+    let buffer = app.new(|cx| Buffer::new(Document::new("ab\n"), None, cx));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = app.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&buffer, move |_, edited: &Edited, _| {
+            events.borrow_mut().push(edited.clone());
+        })
+    });
+    let selections = caret(0);
+    buffer.update(&mut app, |buffer, cx| {
+        let edit = |range, text: &str| Change::Edit {
+            edits: vec![Edit {
+                range,
+                text: text.to_owned(),
+            }],
+            step: StepId::new(),
+            before: &selections,
+            after: &selections,
+        };
+        buffer.change(edit(1..1, "x"), cx);
+        buffer.change(edit(0..0, ""), cx);
+        buffer.change(Change::Undo, cx);
+        buffer.change(Change::Redo, cx);
+        let edits = vec![Edit {
+            range: 0..1,
+            text: "c".to_owned(),
+        }];
+        buffer.reload(buffer.snapshot().version(), edits, cx);
+    });
+    let events = events.borrow();
+    let texts: Vec<_> = events
+        .iter()
+        .map(|edited| {
+            assert_eq!(edited.patch.before, edited.before.version());
+            assert_eq!(edited.patch.after, edited.after.version());
+            (
+                all_text(&edited.before),
+                all_text(&edited.after),
+                edited.reload,
+            )
+        })
+        .collect();
+    let expected = [
+        ("ab\n", "axb\n", false),
+        ("axb\n", "ab\n", false),
+        ("ab\n", "axb\n", false),
+        ("axb\n", "cxb\n", true),
+    ];
+    assert_eq!(
+        texts,
+        expected.map(|(a, b, r)| (a.to_owned(), b.to_owned(), r))
+    );
 }

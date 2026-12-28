@@ -29,6 +29,7 @@ unicode-properties = { version = "0.1.3", default-features = false, features = [
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 verstack-editor = { path = "crates/editor" }
+verstack-language = { path = "crates/language" }
 verstack-project = { path = "crates/project" }
 verstack-syntax = { path = "crates/syntax" }
 verstack-text = { path = "crates/text" }

@@ -7656,7 +7656,16 @@ dependencies = [
  "unicode-properties",
  "unicode-segmentation",
  "unicode-width",
+ "verstack-language",
  "verstack-syntax",
+ "verstack-text",
+]
+
+[[package]]
+name = "verstack-language"
+version = "0.1.0"
+dependencies = [
+ "futures",
  "verstack-text",
 ]
 
