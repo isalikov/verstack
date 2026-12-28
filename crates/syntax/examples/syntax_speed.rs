@@ -3,6 +3,8 @@
 //! ```sh
 //! scripts/heavy cargo run --release -p verstack-syntax --example syntax_speed
 //! ```
+//!
+//! With the argument `unclosed` it measures only the runs of unclosed brackets.
 
 use std::{
     hint::black_box,
@@ -15,6 +17,25 @@ use verstack_text::{Document, Edit, Snapshot, StepId};
 const LINES: usize = 200_000;
 
 fn main() {
+    if std::env::args().all(|argument| argument != "unclosed") {
+        rust_files();
+        long_line();
+    }
+    let lines = |line: &str| line.repeat(100_000);
+    unclosed(
+        Language::Rust,
+        "(",
+        format!("fn main() {{\n{}", lines("    (\n")),
+    );
+    unclosed(Language::JavaScript, "`${", lines("    `${\n"));
+    unclosed(
+        Language::Go,
+        "[]",
+        format!("package a\n\nfunc f() {{\n{}", lines("    []\n")),
+    );
+}
+
+fn rust_files() {
     let text = rust_file(LINES);
     let mut document = Document::new(&text);
     println!(
@@ -68,18 +89,16 @@ fn main() {
         let patch = type_at(&mut document, at, "\"");
         black_box(parser.parse(&document.snapshot(), &[patch]));
     });
-
-    long_line();
-    unclosed();
 }
 
 /// 100,000 unclosed brackets, as after a paste of broken text: tree-sitter puts them in one error node. The rule is in
 /// `docs/specs/languages-2.md`, section 6.
-fn unclosed() {
-    let text = format!("fn main() {{\n{}", "    (\n".repeat(100_000));
+fn unclosed(language: Language, line: &str, text: String) {
     let mut document = Document::new(&text);
-    println!("\n100,000 unclosed brackets\n\n| Operation | Median | Slowest |\n|---|---|---|");
-    let mut parser = Parser::new(Language::Rust);
+    println!(
+        "\n{language:?}, 100,000 lines of {line:?}\n\n| Operation | Median | Slowest |\n|---|---|---|"
+    );
+    let mut parser = Parser::new(language);
     let mut syntax = parser.parse(&document.snapshot(), &[]);
     let at = text.len();
     time("parse after one typed character, end", 20, || {
@@ -88,7 +107,7 @@ fn unclosed() {
     });
     let snapshot = document.snapshot();
     let lines = snapshot.line_count();
-    let range = snapshot.line_range(lines - 60).start..snapshot.len();
+    let range = snapshot.line_range(lines.saturating_sub(60)).start..snapshot.len();
     let at = snapshot.len();
     time("highlights for 60 lines, end", 20, || {
         black_box(syntax.highlights(range.clone()));

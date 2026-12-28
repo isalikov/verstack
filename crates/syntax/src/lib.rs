@@ -37,6 +37,15 @@ pub enum Language {
     Toml,
     Yaml,
     Markdown,
+    /// Also JSX: the grammar accepts it in each file.
+    JavaScript,
+    TypeScript,
+    /// TypeScript with JSX. It has its own grammar, because in it `<T>value` is a tag and not a type assertion.
+    Tsx,
+    Css,
+    Scss,
+    Go,
+    Protobuf,
 }
 
 /// Makes the syntax of one document. It keeps the last tree, so the next one needs only the changed parts.
@@ -259,8 +268,8 @@ impl Syntax {
     /// The whitespace for a new line at `offset`. `first` is the first character of the new line after its
     /// whitespace: the closer of the opener gives the whitespace of the line of the opener. The rules are in
     /// `docs/specs/editing.md`, section 5.
-    /// In other languages the rules are in `docs/specs/languages.md`, section 5. A Markdown line keeps the indent of
-    /// the line above.
+    /// In other languages the rules are in section 5 of `docs/specs/languages.md` and `docs/specs/languages-2.md`. A
+    /// Markdown line keeps the indent of the line above.
     pub fn indent(&self, offset: usize, first: Option<char>) -> String {
         let offset = self.clip(offset);
         let Parsed {
@@ -272,11 +281,9 @@ impl Syntax {
         let unit = self.indent_unit();
         match language {
             Language::Rust => tokens::indent(tree, snapshot, offset, first),
-            Language::Json | Language::JsonWithComments | Language::Toml => {
-                tokens::bracket_indent(*language, tree, snapshot, offset, first, unit)
-            }
             Language::Yaml => layout::yaml_indent(tree, snapshot, offset, first, unit),
             Language::Markdown => tokens::line_whitespace(snapshot, offset),
+            _ => tokens::bracket_indent(*language, tree, snapshot, offset, first, unit),
         }
     }
 
@@ -285,6 +292,13 @@ impl Syntax {
         self.0
             .unit
             .get_or_init(|| self.0.language.indent_unit(&self.0.snapshot))
+    }
+
+    /// Whether `offset` is in the children of a JSX element: in its text, or at the start of an element or `{…}`
+    /// between its tags. There `//` and quotes are text.
+    pub fn in_jsx_children(&self, offset: usize) -> bool {
+        matches!(self.0.language, Language::JavaScript | Language::Tsx)
+            && tokens::in_jsx_children(&self.0.tree, self.clip(offset))
     }
 
     /// The innermost list item of YAML or Markdown whose marker is on the line of `offset` and starts before it.

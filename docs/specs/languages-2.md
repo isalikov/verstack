@@ -1,6 +1,6 @@
 # Colours and editing for JavaScript, TypeScript, CSS, SCSS, Go and protobuf
 
-State: planned. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Done: the repair of the slow query of section 6, which group 1 had too. Nothing else of this file exists yet. Analysis with language servers is stage 4.
+State: in progress. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Done: the repair of the slow query of section 6, which group 1 had too, and the part of `syntax` in the contract: the files of section 4, the grammars, the queries of section 3, the tables of section 5 and the limits of section 6. Planned: the keys of section 5 in `editor`. Analysis with language servers is stage 4.
 
 ## Purpose
 
@@ -59,6 +59,8 @@ All numbers come from a scratch program on an Apple M2 Pro with 16 GB with tree-
 
 The fork comes as a git dependency on the full hash of a commit, because its owner can move a tag. Before the first use, an engineer compares the grammar of the fork with the upstream grammar. Go has no scanner, so `parser.c` holds only tables.
 
+We use commit `cdcf601f23c1101bd614b7cd2077ca4801a4ff65`, the tag v0.25.2. Its history contains the commit of upstream 0.25.0. We compared the two on 2026-12-28. The Rust binding, its `build.rs` and the C headers are the same. `Cargo.toml` differs only in the version and the repository. The other differences outside the grammar are metadata of other bindings, CI and a configuration of git hooks for the repository of the fork, which a cargo build does not run. We did not check that `parser.c` is the output of `grammar.js`; the CI of the fork checks it.
+
 **go.mod, go.sum and go.work.** The crates tree-sitter-gomod 1.0.1 and tree-sitter-go-sum 1.0.0 need tree-sitter 0.20, a second copy of the library. The grammars on GitHub also fail on current files [M]. The go.mod and go.work of Kubernetes 1.34 give errors at `godebug`. Its go.sum gives an error in line 3. Proposal: plain text in group 2 (section 4).
 
 **Defects of the scanners.** The YAML grammar of group 1 wrote past the buffer of its saved state (languages.md, section 1). In group 2 no scanner keeps a state: the scanners of JavaScript, TypeScript, CSS and both SCSS grammars save 0 bytes, and Go and protobuf have no scanner [M]. So that class of defect cannot occur. The only fixed buffer, 4 bytes in the scanner of tree-sitter-scss-modern, gets at most 4 bytes.
@@ -112,7 +114,7 @@ The values are those of One Dark Pro 3.20.7 with the grammars of VS Code for the
 | Operators: `=`, `+`, `===`, `&&`, `??`, `!` | operators | `#56b6c2` |
 | Brackets, `,`, `;`, `.`, `?.`, `...`, `:`, and `<`, `>`, `</`, `/>` of JSX | punctuation | `#abb2bf` |
 | Comments, also a first line `#!` | comments | `#7f848e` italic |
-| `/** */` comments | doc comments | as comments |
+| `/** */` comments | comments: the grammar has one node for all comments | as comments |
 | JSX text | none: editor text | `#abb2bf` |
 
 - Code inside `${ }` and inside JSX `{ }` has its own colours. The rule "inner wins" of `syntax` does this today: only comments and lifetimes are one piece.
@@ -139,6 +141,8 @@ The values are those of One Dark Pro 3.20.7 with the grammars of VS Code for the
 | Strings, escapes | strings, escapes | `#98c379`, `#56b6c2` |
 | Comments, also SCSS `//` | comments | `#7f848e` italic |
 | Brackets, `,`, `;`, `:`, combinators `>`, `+`, `~` | punctuation | `#abb2bf` |
+
+- The SCSS grammar has one token for a function with its module, `math.div`, so the module name has the colour of the function.
 
 **Go**
 
@@ -240,6 +244,8 @@ The rules of editing.md and of languages.md, section 5, apply. This table adds t
 
 **⏎ after `case` and `default`.** In JavaScript, TypeScript and Go, a line that ends with the `:` of `case x:` or `default:` gives one unit deeper. Go puts `case` at the level of `switch`, as gofmt does.
 
+**⏎ in code** (proposal of the engineer, 2026-12-28). The opener rules of editing.md, section 5, without the continuation steps 5 and 6, as in JSON and TOML (languages.md, section 5). A line of JavaScript or TypeScript often ends without `;`, and a line of Go always does, so step 6 would add a unit after most lines. Outside brackets a line keeps the indent of the line above. The rules for tags, block comments and `case` above come with the keys in `editor`.
+
 **The indent unit.** The rule of languages.md, section 5, item 4, with two changes (proposal):
 
 1. Go always uses a tab: gofmt indents with tabs. GoLand uses a tab for Go by default [GCS], and VS Code too [VSP].
@@ -290,7 +296,9 @@ Measured in Verstack code in a release build, 100,000 times `    (` on lines of 
 
 - 100,000 times `[1,` gives 300,000 children, and the costs are about three times larger: highlights 3.5 ms, ⏎ 13 ms.
 - The parse after one key takes 15 to 60 ms in these texts, because tree-sitter makes the error node of N children again. This does not stop the UI thread: the editor shows the older colours until the parse ends.
-- 100,000 times `` `${ `` and, in Go, `[]` are not checked again. They need the grammars of group 2.
+- 100,000 lines of `` `${ `` in JavaScript: highlights 2.3 ms, ⏎ 9.0 ms, Extend Selection 7.2 ms, the parse after one key 42 ms. 100,000 lines of `[]` in Go: 2.3 ms, 14 ms, 7.3 ms and 46 ms.
+- The same runs on one line: the highlights of the whole line of 300 KB take 38 to 51 ms, because it has 100,000 pieces. A screen of a normal long line costs much less (languages.md, section 6).
+- 100,000 lines of `x[]` in Go: the parse after one key takes 300 ms on the thread of the parser. The other costs are under 15 ms.
 
 ## 7. Text with errors
 

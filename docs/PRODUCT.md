@@ -57,7 +57,7 @@ The IDE is written in Rust. Language servers and debuggers are external programs
 | TypeScript, React | TypeScript 7, which has a language server | not chosen |
 | Vue | Vue language tools, which need Node | not chosen |
 
-Verstack also colours, and analyses where a good server exists: JavaScript, JSON, TOML, YAML, Markdown, CSS, SCSS, Stylus, styled-components and Emotion, protobuf. Today it colours only Rust. The order is in the [roadmap](ROADMAP.md).
+Verstack also colours, and analyses where a good server exists: JavaScript, JSON, TOML, YAML, Markdown, CSS, SCSS, Stylus, styled-components and Emotion, protobuf. Today it colours Rust, JSON, TOML, YAML, Markdown, JavaScript, TypeScript, React, CSS, SCSS, Go and protobuf. The order is in the [roadmap](ROADMAP.md).
 
 TypeScript 7.0 does not support the Vue tools: it has no stable programming interface for them. Version 7.1 brings it back, and it was a beta in October 2026. This is one reason why Vue is last.
 

@@ -1,5 +1,6 @@
 //! What each language has: the files that have it, its grammar, its query, its tokens and its size limit. The rules
-//! are in `docs/specs/languages.md`.
+//! are in `docs/specs/languages.md` and, for JavaScript, TypeScript, CSS, SCSS, Go and protobuf, in
+//! `docs/specs/languages-2.md`.
 
 use std::{path::Path, sync::LazyLock};
 
@@ -17,14 +18,48 @@ pub(crate) static MARKDOWN: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(&Language::Markdown.grammar(), include_str!("markdown.scm")));
 static MARKDOWN_INLINE: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(&markdown_inline(), include_str!("markdown_inline.scm")));
+// The query of each grammar is its own part, then the part that the grammars share. Of two patterns that capture the
+// same node the earlier one wins, so the general patterns come last.
+pub(crate) static JAVASCRIPT: LazyLock<Rules> = LazyLock::new(|| {
+    let parts = [JSX_QUERY, include_str!("javascript.scm"), ECMA_QUERY];
+    Rules::new(&Language::JavaScript.grammar(), &parts.concat())
+});
+pub(crate) static TYPESCRIPT: LazyLock<Rules> = LazyLock::new(|| {
+    Rules::new(
+        &Language::TypeScript.grammar(),
+        &[TYPESCRIPT_QUERY, ECMA_QUERY].concat(),
+    )
+});
+pub(crate) static TSX: LazyLock<Rules> = LazyLock::new(|| {
+    let parts = [JSX_QUERY, TYPESCRIPT_QUERY, ECMA_QUERY];
+    Rules::new(&Language::Tsx.grammar(), &parts.concat())
+});
+pub(crate) static CSS: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&Language::Css.grammar(), CSS_QUERY));
+pub(crate) static SCSS: LazyLock<Rules> = LazyLock::new(|| {
+    Rules::new(
+        &Language::Scss.grammar(),
+        &[include_str!("scss.scm"), CSS_QUERY].concat(),
+    )
+});
+pub(crate) static GO: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&Language::Go.grammar(), include_str!("go.scm")));
+pub(crate) static PROTOBUF: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&Language::Protobuf.grammar(), include_str!("protobuf.scm")));
+
+const ECMA_QUERY: &str = include_str!("ecma.scm");
+const JSX_QUERY: &str = include_str!("jsx.scm");
+const TYPESCRIPT_QUERY: &str = include_str!("typescript.scm");
+const CSS_QUERY: &str = include_str!("css.scm");
 
 /// As Finder counts it, so that a file that Finder shows as 20 MB is 20 MB for the limit too.
 const MB: usize = 1_000_000;
 
 impl Language {
     /// The language of a file by its name, its folder and, for a few names, the first character of `text` that is
-    /// not whitespace. A whole name wins over an extension. `None`: Verstack does not know this language, and the
-    /// file is plain text.
+    /// not whitespace. A whole name wins over an extension. A file without an extension can have the program of a
+    /// script on its first line, after `#!`. `None`: Verstack does not know this language, and the file is plain
+    /// text.
     pub fn of_path(path: &Path, text: &Snapshot) -> Option<Self> {
         use Language::*;
         let name = path.file_name()?.to_str()?;
@@ -57,13 +92,23 @@ impl Language {
             }
             _ => None,
         };
-        by_name.or_else(|| match path.extension()?.to_str()? {
+        let Some(extension) = path.extension() else {
+            return by_name.or_else(|| script(text));
+        };
+        by_name.or_else(|| match extension.to_str()? {
             "rs" => Some(Rust),
             "toml" => Some(Toml),
             "json" | "jsonl" | "ndjson" | "webmanifest" | "har" | "geojson" => Some(Json),
             "jsonc" => Some(JsonWithComments),
             "yaml" | "yml" => Some(Yaml),
             "md" | "markdown" | "mdown" | "mkd" => Some(Markdown),
+            "js" | "mjs" | "cjs" | "jsx" => Some(JavaScript),
+            "ts" | "mts" | "cts" => Some(TypeScript),
+            "tsx" => Some(Tsx),
+            "css" => Some(Css),
+            "scss" => Some(Scss),
+            "go" => Some(Go),
+            "proto" => Some(Protobuf),
             _ => None,
         })
     }
@@ -75,16 +120,25 @@ impl Language {
             Language::JsonWithComments => &tokens::JSON_WITH_COMMENTS,
             Language::Toml | Language::Yaml => &tokens::TOML_AND_YAML,
             Language::Markdown => &tokens::MARKDOWN,
+            Language::JavaScript | Language::Tsx => &tokens::JSX,
+            Language::TypeScript | Language::Go => &tokens::JAVASCRIPT_AND_GO,
+            Language::Css => &tokens::CSS,
+            Language::Scss | Language::Protobuf => &tokens::SCSS_AND_PROTOBUF,
         }
     }
 
-    /// One unit of indent. Rust has 4 spaces. Another language takes the unit of the file, else 2 spaces, and 4 in
-    /// TOML. The rules are in `docs/specs/languages.md`, section 5.
+    /// One unit of indent. Rust has 4 spaces, and Go a tab, as gofmt does. Another language takes the unit of the
+    /// file, else 2 spaces, and 4 in TOML. In JavaScript, TypeScript, CSS, SCSS and protobuf the unit of the file can
+    /// be a tab. The rules are in section 5 of `docs/specs/languages.md` and `docs/specs/languages-2.md`.
     pub fn indent_unit(self, text: &Snapshot) -> &'static str {
         match self {
             Language::Rust => "    ",
-            Language::Toml => tokens::unit_of(text).unwrap_or("    "),
-            _ => tokens::unit_of(text).unwrap_or("  "),
+            Language::Go => "\t",
+            Language::Toml => tokens::unit_of(text, false).unwrap_or("    "),
+            Language::Json | Language::JsonWithComments | Language::Yaml | Language::Markdown => {
+                tokens::unit_of(text, false).unwrap_or("  ")
+            }
+            _ => tokens::unit_of(text, true).unwrap_or("  "),
         }
     }
 
@@ -97,6 +151,11 @@ impl Language {
             Language::Toml => 10 * MB,
             Language::Yaml => 3 * MB / 2,
             Language::Markdown => MB,
+            // Minified code has three times more nodes per byte.
+            Language::JavaScript => 7 * MB / 2,
+            Language::TypeScript | Language::Tsx | Language::Css | Language::Scss => 12 * MB,
+            Language::Go => 7 * MB,
+            Language::Protobuf => 20 * MB,
         }
     }
 
@@ -109,6 +168,13 @@ impl Language {
             Language::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             // Only the blocks. The text of paragraphs has an inner grammar.
             Language::Markdown => tree_sitter_md::LANGUAGE.into(),
+            Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+            Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Language::Css => tree_sitter_css::LANGUAGE.into(),
+            Language::Scss => tree_sitter_scss_modern::LANGUAGE.into(),
+            Language::Go => tree_sitter_go::LANGUAGE.into(),
+            Language::Protobuf => tree_sitter_proto::LANGUAGE.into(),
         }
     }
 
@@ -128,6 +194,25 @@ impl Language {
             )),
             _ => None,
         }
+    }
+}
+
+/// The language of a script by the program on its first line: `#!/usr/bin/env node`.
+fn script(text: &Snapshot) -> Option<Language> {
+    // A minified file can have megabytes on its first line.
+    let end = text.line_range(0).end.min(256);
+    let line = text.text(0..text.clip(end));
+    let words: Vec<&str> = line
+        .strip_prefix("#!")?
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .collect();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    if has(&["deno", "bun", "ts-node"]) {
+        Some(Language::TypeScript)
+    } else if has(&["node"]) {
+        Some(Language::JavaScript)
+    } else {
+        None
     }
 }
 
@@ -154,6 +239,13 @@ mod tests {
             Language::Toml,
             Language::Yaml,
             Language::Markdown,
+            Language::JavaScript,
+            Language::TypeScript,
+            Language::Tsx,
+            Language::Css,
+            Language::Scss,
+            Language::Go,
+            Language::Protobuf,
         ] {
             Parser::new(language);
             highlight::rules(language);
@@ -177,6 +269,16 @@ mod tests {
             ("app.map", "", None),
             (".prettierrc", "\n  {", Some(JsonWithComments)),
             (".prettierrc", "semi: false", Some(Yaml)),
+            ("index.d.ts", "", Some(TypeScript)),
+            ("go.mod", "", None),
+            ("bin/serve", "#!/usr/bin/env node\n", Some(JavaScript)),
+            (
+                "bin/serve",
+                "#!/usr/bin/env -S ts-node --esm\n",
+                Some(TypeScript),
+            ),
+            ("bin/serve", "#!/bin/sh\nnode x.js\n", None),
+            ("serve.sh", "#!/usr/bin/env node\n", None),
         ];
         for (path, text, language) in cases {
             let snapshot = Document::new(text).snapshot();

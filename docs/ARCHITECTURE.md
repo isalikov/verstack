@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `text`, `project`, `syntax` (for Rust, JSON, TOML, YAML and Markdown), `editor` and `app` exist and do the work of stage 1. `language` and `lsp` exist: they start rust-analyzer, keep its text equal to ours, tell its state, give its problems, and answer the documentation of a name, its declaration and its usages. The other questions about code do not exist yet. The others do not exist yet. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `text`, `project`, `syntax` (for Rust, JSON, TOML, YAML, Markdown, JavaScript, TypeScript, JSX, CSS, SCSS, Go and protobuf), `editor` and `app` exist and do the work of stage 1. `language` and `lsp` exist: they start rust-analyzer, keep its text equal to ours, tell its state, give its problems, and answer the documentation of a name, its declaration and its usages. The other questions about code do not exist yet. The others do not exist yet. When a part is built, change this file to match the code.
 
 ## Layers
 

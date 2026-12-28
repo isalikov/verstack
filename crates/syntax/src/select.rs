@@ -176,8 +176,15 @@ fn word(snapshot: &Snapshot, selection: &Range<usize>) -> Option<Range<usize>> {
 /// For a string or a character: its content. For a group in brackets: its content and the group.
 fn content(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
     match node.kind() {
-        // A raw string has its content as a node. These are the strings of Rust, JSON, TOML and YAML.
-        "string_literal" | "string" | "double_quote_scalar" | "single_quote_scalar" => {
+        // A raw string has its content as a node. These are the strings of Rust, JSON, TOML and YAML, and of the
+        // languages of group 2.
+        "string_literal"
+        | "string"
+        | "double_quote_scalar"
+        | "single_quote_scalar"
+        | "template_string"
+        | "string_value"
+        | "interpreted_string_literal" => {
             let mut cursor = node.walk();
             cursor.goto_first_child();
             let open = cursor.node();
@@ -188,7 +195,7 @@ fn content(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
                 found.push(open.end_byte()..close.start_byte());
             }
         }
-        "char_literal" => {
+        "char_literal" | "rune_literal" => {
             let range = node.byte_range();
             let prefix = usize::from(snapshot.chunk_at(range.start).starts_with('b'));
             if range.len() >= prefix + 2 {

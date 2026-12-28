@@ -619,3 +619,101 @@ fn a_screen_in_a_run_of_unclosed_brackets_needs_no_query_through_it() {
         assert_eq!(kind_at(&spans, at), Some(Highlight::Punctuation));
     }
 }
+
+fn parse_as(language: Language, text: &str) -> Syntax {
+    Parser::new(language).parse(&Document::new(text).snapshot(), &[])
+}
+
+// Guards against the tokens of group 2 that go wrong easily: code in a template, whose node is in the string node; a
+// tag with a capital letter; the slashes of a regular expression, which are also operators; a built-in type, which is
+// a keyword of the grammar; `<` of type arguments; a pseudo-class, whose name is also a class name; a variable in a
+// class name, which keeps one colour; `*` of a pointer and of a product.
+#[test]
+fn highlights_of_group_2_mark_the_tricky_tokens() {
+    use Highlight::*;
+    use Language::*;
+    let jsx = "<Menu.Item a={1}><div/></Menu.Item>;";
+    let cases = [
+        (JavaScript, "x = `a ${b + 1}`;", "a $", Some(String)),
+        (JavaScript, "x = `a ${b + 1}`;", "${", Some(Keyword)),
+        (JavaScript, "x = `a ${b + 1}`;", " + 1", None),
+        (JavaScript, jsx, "Item a", Some(Type)),
+        (JavaScript, jsx, "div", Some(Variable)),
+        (JavaScript, jsx, "a=", Some(Attribute)),
+        (JavaScript, jsx, "{1", Some(Keyword)),
+        (Tsx, jsx, "Item a", Some(Type)),
+        (JavaScript, "r = /a+/g;", "/a", Some(Variable)),
+        (JavaScript, "r = /a+/g;", "g;", Some(Keyword)),
+        (TypeScript, "let s: string = f<T>(x);", "string", Some(Type)),
+        (
+            TypeScript,
+            "let s: string = f<T>(x);",
+            "<T",
+            Some(Punctuation),
+        ),
+        (Css, "div.a:hover {}", "div", Some(Variable)),
+        (Css, "div.a:hover {}", ".a", Some(Attribute)),
+        (Css, "div.a:hover {}", "hover", Some(Variant)),
+        (Scss, ".t-#{$k} {}", "$k", Some(Variable)),
+        (Go, "var p *T = a * b", "*T", Some(Keyword)),
+        (Go, "var p *T = a * b", "* b", Some(Operator)),
+        (Go, "var s string", "string", Some(Keyword)),
+        (Protobuf, "message A { B b = 1; }", "B b", Some(Type)),
+        (Protobuf, "message A { B b = 1; }", "b =", Some(Field)),
+    ];
+    for (language, text, piece, kind) in cases {
+        let spans = parse_as(language, text).highlights(0..text.len());
+        let offset = text.find(piece).expect("the case has the piece");
+        assert_eq!(kind_at(&spans, offset), kind, "{language:?} {text} {piece}");
+    }
+}
+
+// Each row is a case of group 2, with `‸` at the offset. Guards against code in a template taken for text, the keyword
+// `string` of TypeScript and protobuf taken for a string, comments of other kinds, and the steps of a continuation
+// after a line without `;`. A JSX line gets the JSX comment only between the tags of an element.
+#[test]
+fn group_2_gives_contexts_jsx_children_and_indent() {
+    use Language::*;
+    let at = |language, text: &str| {
+        let offset = text.find('‸').expect("the case marks the offset");
+        (parse_as(language, &text.replace('‸', "")), offset)
+    };
+    let contexts = [
+        (JavaScript, "x = `a‸ ${b}`;", Context::String),
+        (JavaScript, "x = `a ${‸b}`;", Context::Code),
+        (TypeScript, "let s: str‸ing;", Context::Code),
+        (Protobuf, "message A { str‸ing s = 1; }", Context::Code),
+        (Go, "r := 'a‸'", Context::Char),
+        (Css, "a { /* b‸ */ }", Context::BlockComment),
+        (Scss, "a { // b‸\n}", Context::LineComment("//")),
+    ];
+    for (language, text, expected) in contexts {
+        let (syntax, offset) = at(language, text);
+        assert_eq!(syntax.context(offset), expected, "{text}");
+    }
+
+    let jsx = "x = (\n  <div\n    a={1}>\n    <b>c</b>\n    text\n    {d}\n  </div>\n);\n";
+    let syntax = parse_as(JavaScript, jsx);
+    let children: Vec<bool> = (0..9)
+        .map(|line| {
+            let start = jsx
+                .split_inclusive('\n')
+                .take(line)
+                .map(str::len)
+                .sum::<usize>();
+            let code = jsx.len() - jsx[start..].trim_start_matches(' ').len();
+            syntax.in_jsx_children(code)
+        })
+        .collect();
+    assert_eq!(
+        children,
+        [false, false, false, true, true, true, false, false, false]
+    );
+
+    let (syntax, offset) = at(JavaScript, "function f() {\n  g()‸\n}");
+    assert_eq!(syntax.indent(offset, None), "  ");
+    let (syntax, _) = at(Go, "‸package a");
+    assert_eq!(syntax.indent_unit(), "\t");
+    let (syntax, _) = at(Css, "‸a {\n\tb: c;\n}\nd {\n\te: f;\n}\n");
+    assert_eq!(syntax.indent_unit(), "\t");
+}

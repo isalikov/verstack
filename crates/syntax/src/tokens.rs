@@ -18,6 +18,11 @@ use crate::{Language, highlight::is_wide};
 pub struct Tokens {
     /// `None`: ⌘/ does nothing.
     pub line_comment: Option<&'static str>,
+    /// The start and the end of a block comment. Only the languages of group 2 have them now.
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// The start and the end of a comment between the tags of a JSX element, where `//` is text.
+    /// [`Syntax::in_jsx_children`](crate::Syntax::in_jsx_children) tells where.
+    pub jsx_comment: Option<(&'static str, &'static str)>,
     /// A longer run of `/` than in these markers makes a normal comment.
     pub doc_comments: &'static [&'static str],
     /// Each opener with its closer.
@@ -37,6 +42,8 @@ const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}')];
 
 pub(crate) static RUST: Tokens = Tokens {
     line_comment: Some("//"),
+    block_comment: None,
+    jsx_comment: None,
     doc_comments: &["///", "//!"],
     brackets: BRACKETS,
     quotes: &['"', '\''],
@@ -50,6 +57,8 @@ pub(crate) static JSON: Tokens = PLAIN;
 /// Brackets and `"`, as in JSON.
 const PLAIN: Tokens = Tokens {
     line_comment: None,
+    block_comment: None,
+    jsx_comment: None,
     doc_comments: &[],
     brackets: BRACKETS,
     quotes: &['"'],
@@ -74,6 +83,33 @@ pub(crate) static MARKDOWN: Tokens = Tokens {
     quotes: &[],
     surround: &['"', '\'', '`', '*', '_'],
     ..PLAIN
+};
+
+/// The languages of group 2: `//` and `/* */`, and `'` pairs by the rule of `"`.
+const C_LIKE: Tokens = Tokens {
+    line_comment: Some("//"),
+    block_comment: Some(("/*", "*/")),
+    quotes: &['"', '\''],
+    ..PLAIN
+};
+
+pub(crate) static JAVASCRIPT_AND_GO: Tokens = Tokens {
+    quotes: &['"', '\'', '`'],
+    ..C_LIKE
+};
+
+pub(crate) static JSX: Tokens = Tokens {
+    jsx_comment: Some(("{/*", "*/}")),
+    ..JAVASCRIPT_AND_GO
+};
+
+pub(crate) static SCSS_AND_PROTOBUF: Tokens = C_LIKE;
+
+/// CSS has no line comment. There ⌘/ is to put the block markers around a line: planned in
+/// `docs/specs/languages-2.md`, section 5.
+pub(crate) static CSS: Tokens = Tokens {
+    line_comment: None,
+    ..C_LIKE
 };
 
 /// The kind of text at an offset.
@@ -109,6 +145,7 @@ pub(crate) fn context(
     snapshot: &Snapshot,
     offset: usize,
 ) -> Context {
+    use Language::*;
     let Some(before) = offset.checked_sub(1) else {
         return Context::Code;
     };
@@ -123,17 +160,29 @@ pub(crate) fn context(
                 && offset <= snapshot.line_range(snapshot.point(n.start_byte()).line).end
         };
         let found = match (language, n.kind()) {
-            (Language::Rust, "string_literal" | "raw_string_literal")
-            | (Language::Json | Language::JsonWithComments | Language::Toml, "string")
-            | (Language::Yaml, "double_quote_scalar" | "single_quote_scalar" | "block_scalar")
-                if inside =>
+            // TypeScript and protobuf also have a keyword `string`, which is not named.
+            (Rust, "string_literal" | "raw_string_literal")
+            | (Json | JsonWithComments | Toml | Protobuf, "string")
+            | (Yaml, "double_quote_scalar" | "single_quote_scalar" | "block_scalar")
+            | (JavaScript | TypeScript | Tsx, "string" | "template_string")
+            | (Css | Scss, "string_value")
+            | (Go, "interpreted_string_literal" | "raw_string_literal")
+                if inside && n.is_named() =>
             {
                 Some(Context::String)
             }
-            (Language::Rust, "char_literal") if inside => Some(Context::Char),
-            (Language::Rust, "block_comment") if inside => Some(Context::BlockComment),
-            (Language::Rust, "line_comment") if in_line() => Some(Context::LineComment(marker(n))),
-            (Language::Json | Language::JsonWithComments, "comment") => {
+            (JavaScript | TypeScript | Tsx, "template_substitution") if inside => {
+                Some(Context::Code)
+            }
+            (Rust, "char_literal") | (Go, "rune_literal") if inside => Some(Context::Char),
+            (Rust, "block_comment") if inside => Some(Context::BlockComment),
+            (Rust, "line_comment") if in_line() => Some(Context::LineComment(marker(n))),
+            (Css | Scss, "js_comment") if in_line() => Some(Context::LineComment("//")),
+            (
+                Json | JsonWithComments | JavaScript | TypeScript | Tsx | Css | Scss | Go
+                | Protobuf,
+                "comment",
+            ) => {
                 let start = n.start_byte();
                 match snapshot.text(start..snapshot.clip(start + 2)) == "//" {
                     true if in_line() => Some(Context::LineComment("//")),
@@ -141,9 +190,7 @@ pub(crate) fn context(
                     _ => None,
                 }
             }
-            (Language::Toml | Language::Yaml, "comment") if in_line() => {
-                Some(Context::LineComment("#"))
-            }
+            (Toml | Yaml, "comment") if in_line() => Some(Context::LineComment("#")),
             _ => None,
         };
         if let Some(context) = found {
@@ -152,6 +199,36 @@ pub(crate) fn context(
         node = n.parent();
     }
     Context::Code
+}
+
+/// Whether `offset` is in the children of a JSX element: in its text, or at the start of an element or `{…}` between
+/// its tags.
+pub(crate) fn in_jsx_children(tree: &Tree, offset: usize) -> bool {
+    let Some(mut node) = tree
+        .root_node()
+        .descendant_for_byte_range(offset, offset + 1)
+    else {
+        return false;
+    };
+    fn tag<'t>(element: Node<'t>, field: &str) -> Option<Node<'t>> {
+        element.child_by_field_name(field)
+    }
+    if node.kind() == "jsx_element" && node.start_byte() < offset {
+        // In the whitespace between the children.
+        return tag(node, "open_tag").is_some_and(|open| open.end_byte() <= offset)
+            && tag(node, "close_tag").is_none_or(|close| offset <= close.start_byte());
+    }
+    // From the first token of an element to the element.
+    while let Some(parent) = node.parent()
+        && parent.start_byte() == offset
+    {
+        node = parent;
+    }
+    node.parent().is_some_and(|parent| {
+        parent.kind() == "jsx_element"
+            && tag(parent, "open_tag") != Some(node)
+            && tag(parent, "close_tag") != Some(node)
+    })
 }
 
 fn marker(comment: Node) -> &'static str {
@@ -514,8 +591,9 @@ pub(crate) fn inside(
     Some(Inside::Line(whitespace + unit, unit))
 }
 
-/// The whitespace for a new line at `offset` in JSON and TOML: the opener rules without the steps for a
-/// continuation. Outside brackets a JSON line has no indent, and a TOML line keeps the indent of the line above.
+/// The whitespace for a new line at `offset` in JSON, TOML and the languages of group 2: the opener rules without the
+/// steps for a continuation. A line of JavaScript or Go often ends without `;`, and the steps would add a unit after
+/// it. Outside brackets a JSON line has no indent, and a line of another language keeps the indent of the line above.
 pub(crate) fn bracket_indent(
     language: Language,
     tree: &Tree,
@@ -526,8 +604,8 @@ pub(crate) fn bracket_indent(
 ) -> String {
     match inside(tree, snapshot, offset, first, unit) {
         Some(Inside::Closer(whitespace) | Inside::Line(whitespace, _)) => whitespace,
-        None if language == Language::Toml => line_whitespace(snapshot, offset),
-        None => String::new(),
+        None if matches!(language, Language::Json | Language::JsonWithComments) => String::new(),
+        None => line_whitespace(snapshot, offset),
     }
 }
 
@@ -549,23 +627,28 @@ const UNIT_LINES: usize = 1_000;
 const UNIT_BYTES: usize = 256 * 1024;
 
 /// The unit of indent of a file that is not Rust: the smallest step of 2 or more spaces from a line to a deeper next
-/// line, in the first [`UNIT_LINES`] lines. Blank lines and lines that start with a tab do not count. `None`: the
-/// file has no such step.
-pub(crate) fn unit_of(snapshot: &Snapshot) -> Option<&'static str> {
+/// line, in the first [`UNIT_LINES`] lines. Blank lines and lines that start with a tab do not count. If `tabs`, the
+/// unit is a tab when more indented lines start with a tab than with a space. `None`: the file has no such step.
+pub(crate) fn unit_of(snapshot: &Snapshot, tabs: bool) -> Option<&'static str> {
     let lines = snapshot.line_count().min(UNIT_LINES);
     let end = snapshot.line_range(lines - 1).end.min(UNIT_BYTES);
     let text = snapshot.text(0..snapshot.clip(end));
     let mut above: Option<usize> = None;
     let mut step: Option<usize> = None;
+    let (mut tabbed, mut spaced) = (0, 0);
     for line in text.split('\n') {
         let spaces = line.len() - line.trim_start_matches(' ').len();
         match line[spaces..].chars().next() {
             None | Some('\r') => continue,
             Some('\t') => {
+                tabbed += 1;
                 above = None;
                 continue;
             }
             Some(_) => {}
+        }
+        if spaces > 0 {
+            spaced += 1;
         }
         if let Some(above) = above
             && spaces >= above + 2
@@ -573,6 +656,9 @@ pub(crate) fn unit_of(snapshot: &Snapshot) -> Option<&'static str> {
             step = Some(step.map_or(spaces - above, |step| step.min(spaces - above)));
         }
         above = Some(spaces);
+    }
+    if tabs && tabbed > spaced {
+        return Some("\t");
     }
     step.map(|step| &SPACES[..step.min(SPACES.len())])
 }

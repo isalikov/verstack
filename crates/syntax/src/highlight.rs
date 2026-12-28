@@ -48,6 +48,13 @@ pub(crate) fn rules(language: Language) -> &'static Rules {
         Language::Toml => &languages::TOML,
         Language::Yaml => &languages::YAML,
         Language::Markdown => &languages::MARKDOWN,
+        Language::JavaScript => &languages::JAVASCRIPT,
+        Language::TypeScript => &languages::TYPESCRIPT,
+        Language::Tsx => &languages::TSX,
+        Language::Css => &languages::CSS,
+        Language::Scss => &languages::SCSS,
+        Language::Go => &languages::GO,
+        Language::Protobuf => &languages::PROTOBUF,
     }
 }
 
