@@ -12,7 +12,7 @@ What the next session must know:
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it, and later for a hex view of files that are not text: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
-- The owner asked on 2026-12-28 for the git status and called it very important: see "Git status" in stage 2. It comes right after the minimap.
+- The owner asked on 2026-12-28 for the git status and called it very important: see "Git status" in stage 2. It comes after the minimap and the file icons.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - Group 2 of the languages follows [specs/languages-2.md](specs/languages-2.md). Done: the files, colours, brackets, indents and limits in `syntax`, and the keys in `editor` (section 5).
 - Step 4 follows [specs/navigation.md](specs/navigation.md). It is done, in three parts. Part 1: ⌘B, ⇧⌘B, ⌥⌘B, ⌘ with a click, the chooser at the caret, Show Usages ⌥⌘F7, Back ⌘[ and Forward ⌘], and the lock of library and generated files. Part 2: Find Usages ⌥F7, the Find tool window ⌘3 with Stop and Rerun, and Next and Previous Occurrence ⌥⌘↓ and ⌥⌘↑. Part 3: the usages of the name at the caret, with marks on the scrollbar, Highlight Usages in File ⇧⌘F7 and Find Usages in File ⌘F7. Banner B8, mouse buttons 4 and 5, and a restart of the server while results show are not tried in the application. Find Action (row C) uses the same chooser (`chooser.rs` in `app`).
@@ -79,7 +79,7 @@ The owner asked for these on 2026-12-28, for G a little later. The steps above s
 | A | Space below the last line: the last line can scroll up to the top of the view | done |
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | done |
-| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the pictures are ready: [file-icons.md](specs/file-icons.md). The code comes after step 4 |
+| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the owner accepted the pictures on 2026-12-28: [file-icons.md](specs/file-icons.md). The code comes right after the minimap, before the git status |
 | E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | in work |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
 | G | A file that is not UTF-8 text opens as hex, in place of the message "Cannot open": a font, a picture, a program | a researcher writes the specification. The code comes after the interface of step 5 |
@@ -96,7 +96,7 @@ The owner asked for it on 2026-12-28. The person sees what they changed since th
 | 2 | Beside the line numbers, a mark shows each added line, each changed line and each place where lines were deleted. The marks follow each edit, also before a save | the same |
 | 3 | A click on a mark shows the old text and can put it back | after 1 and 2 (proposal of the lead) |
 
-It comes right after the minimap and before the interface of step 5. The comparison is with the last commit, as in JetBrains. The colours are those of One Dark Pro. Commit, branches and history stay in stage 3.
+It comes after the minimap and the file icons, and before the interface of step 5. The comparison is with the last commit, as in JetBrains. The colours are those of One Dark Pro. Commit, branches and history stay in stage 3.
 
 Done when the owner writes Rust in Verstack for a full day and does not open another editor.
 
