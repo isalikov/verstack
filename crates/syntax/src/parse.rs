@@ -1,8 +1,9 @@
-//! Moves the last tree through the patches, so that tree-sitter parses only the changed parts again.
+//! Moves the last tree through the patches, so that tree-sitter parses only the changed parts again. Finds a large
+//! new error, below which the lines keep older colours.
 
 use std::{ops::Range, sync::Arc};
 
-use tree_sitter::{InputEdit, Point as TreePoint, Tree};
+use tree_sitter::{InputEdit, Node, Point as TreePoint, Tree};
 use verstack_text::{Hunk, Patch, Point, Snapshot};
 
 /// The text at `offset`, for tree-sitter. Rope pieces end between characters, so tree-sitter asks only for
@@ -16,12 +17,18 @@ pub(crate) fn read(snapshot: &Snapshot, offset: usize) -> &[u8] {
 }
 
 /// The tree of `old`, edited to fit the text of `new`. `None` if the patches do not lead from `old` to `new`.
+#[cfg(test)]
 pub(crate) fn edited_tree(
     tree: &Tree,
     old: &Snapshot,
     new: &Snapshot,
     patches: &[Arc<Patch>],
 ) -> Option<Tree> {
+    hunks(old, new, patches).map(|hunks| edited(tree, old, new, &hunks))
+}
+
+/// The changes from `old` to `new` in one list. `None` if the patches do not lead from `old` to `new`.
+pub(crate) fn hunks(old: &Snapshot, new: &Snapshot, patches: &[Arc<Patch>]) -> Option<Vec<Hunk>> {
     let mut version = old.version();
     for patch in patches {
         if patch.before != version {
@@ -37,12 +44,14 @@ pub(crate) fn edited_tree(
     let hunks = patches
         .iter()
         .fold(Vec::new(), |hunks, patch| compose(&hunks, &patch.hunks));
-    if !fits(&hunks, old, new) {
-        return None;
-    }
+    fits(&hunks, old, new).then_some(hunks)
+}
+
+/// A tree of `old`, edited to fit the text of `new`, which `hunks` make from `old`.
+pub(crate) fn edited(tree: &Tree, old: &Snapshot, new: &Snapshot, hunks: &[Hunk]) -> Tree {
     let mut tree = tree.clone();
     // In this order, the tree before each edit has the text of `new` up to the edit and of `old` after it.
-    for hunk in &hunks {
+    for hunk in hunks {
         let start = tree_point(new.point(hunk.new.start));
         tree.edit(&InputEdit {
             start_byte: hunk.new.start,
@@ -53,12 +62,115 @@ pub(crate) fn edited_tree(
             new_end_position: tree_point(new.point(hunk.new.end)),
         });
     }
-    Some(tree)
+    tree
+}
+
+/// An error changes more lines than this outside the lines of an edit, and they keep their older colours.
+const LARGE_ERROR: usize = 20;
+
+/// With more changes than this since the older tree, for example after Replace All, the older colours end.
+const MAX_CHANGES: usize = 1_000;
+
+/// Whether `tree` has an error at the lines that `hunks` changed, and its nodes differ from those of `good`, the last
+/// tree without such an error, more than [`LARGE_ERROR`] lines above or below these lines. If the last version kept
+/// older colours (`going`), an error at another place is sufficient: in YAML the lines below an item in a mapping
+/// change their meaning without an error of their own. Only two lines are compared: a comparison of the whole trees
+/// takes 40 ms in a JSON of 6 MB. `changes` go from the text of `good` to `new`. The rule is in
+/// `docs/specs/languages.md`, section 7.
+pub(crate) fn large_error(
+    good: &Tree,
+    tree: &Tree,
+    new: &Snapshot,
+    hunks: &[Hunk],
+    changes: &[Hunk],
+    going: bool,
+) -> bool {
+    let (Some(first), Some(last)) = (hunks.first(), hunks.last()) else {
+        return false;
+    };
+    if changes.len() > MAX_CHANGES {
+        return false;
+    }
+    let (top, bottom) = (
+        new.point(first.new.start).line,
+        new.point(last.new.end).line,
+    );
+    let lines = new.line_range(top).start..new.line_range(bottom).end;
+    // An error that ends at the line break before the lines also counts.
+    let near = lines.start.saturating_sub(1)..lines.end + 1;
+    if !(going && tree.root_node().has_error()) && errors(tree, &near).is_empty() {
+        return false;
+    }
+    let far = [
+        top.checked_sub(LARGE_ERROR + 1),
+        Some(bottom + LARGE_ERROR + 1),
+    ];
+    far.into_iter()
+        .flatten()
+        .filter(|&line| line < new.line_count())
+        .any(|line| {
+            let offset = new.line_range(line).start;
+            path(good, offset) != path(tree, offset)
+        })
+}
+
+/// The whole lines of the text of `new` that `hunks` changed, sorted and joined. A deletion changes its line too.
+pub(crate) fn lines(new: &Snapshot, hunks: &[Hunk]) -> Vec<Range<usize>> {
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    for hunk in hunks {
+        let start = new.line_range(new.point(hunk.new.start).line).start;
+        let end = new.line_range(new.point(hunk.new.end).line).end;
+        match lines.last_mut() {
+            // The next line starts after the line break of the last one. The hunks are sorted, so `end` grows.
+            Some(last) if start <= last.end + 1 => last.end = end,
+            _ => lines.push(start..end),
+        }
+    }
+    lines
+}
+
+/// The kinds of the named nodes from the root down to the token at `offset`.
+fn path(tree: &Tree, offset: usize) -> Vec<u16> {
+    let mut cursor = tree.walk();
+    let mut kinds = vec![cursor.node().kind_id()];
+    while cursor.goto_first_child_for_byte(offset).is_some() {
+        if cursor.node().is_named() {
+            kinds.push(cursor.node().kind_id());
+        }
+    }
+    kinds
+}
+
+/// The error and missing nodes that meet `lines`, without those inside other error nodes. A walk with a cursor:
+/// after an error the tree can be 5,000 levels deep. The root can be an error that ends before the end of the text.
+fn errors<'t>(tree: &'t Tree, lines: &Range<usize>) -> Vec<Node<'t>> {
+    let meets = |node: Node| node.start_byte() <= lines.end && node.end_byte() >= lines.start;
+    let mut found = Vec::new();
+    let mut cursor = tree.walk();
+    'down: loop {
+        let node = cursor.node();
+        if meets(node) {
+            if node.is_error() || node.is_missing() {
+                found.push(node);
+            } else if node.has_error() && cursor.goto_first_child_for_byte(lines.start).is_some() {
+                continue;
+            }
+        }
+        // To the next node that can meet the lines. The siblings after one that starts after them start after them too.
+        loop {
+            if cursor.goto_next_sibling() && cursor.node().start_byte() <= lines.end {
+                continue 'down;
+            }
+            if !cursor.goto_parent() {
+                return found;
+            }
+        }
+    }
 }
 
 /// Joins two patches that follow one another: `a` from version 1 to 2 and `b` from 2 to 3. The result goes from
 /// 1 to 3.
-fn compose(a: &[Hunk], b: &[Hunk]) -> Vec<Hunk> {
+pub(crate) fn compose(a: &[Hunk], b: &[Hunk]) -> Vec<Hunk> {
     let mut hunks = Vec::new();
     let mut region: Option<Region> = None;
     let (mut ai, mut bi) = (0, 0);

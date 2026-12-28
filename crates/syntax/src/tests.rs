@@ -264,6 +264,101 @@ fn extend_selection_in_markdown_goes_through_the_inner_tree() {
     );
 }
 
+/// The highlights of line `number`, from its start.
+fn line_kinds(syntax: &Syntax, number: usize) -> Vec<(Range<usize>, Highlight)> {
+    let line = syntax.0.snapshot.line_range(number);
+    (syntax.highlights(line.clone()).into_iter())
+        .map(|(range, kind)| (range.start - line.start..range.end - line.start, kind))
+        .collect()
+}
+
+/// Applies one edit, then parses the text after the last parse and from the start.
+fn edit_and_parse(
+    document: &mut Document,
+    parser: &mut Parser,
+    range: Range<usize>,
+    text: &str,
+) -> (Syntax, Syntax) {
+    let edits = vec![Edit {
+        range,
+        text: text.to_owned(),
+    }];
+    let patch = document.apply(edits, StepId::new(), None);
+    let snapshot = document.snapshot();
+    (
+        parser.parse(&snapshot, &[patch]),
+        Parser::new(parser.language).parse(&snapshot, &[]),
+    )
+}
+
+// Guards against older colours that do not move with the edit or miss the lines above it, against the loss of them
+// after a key far from the error, against older colours on the edited line, and against older colours after the
+// error is gone, and against a screen that takes the wrong tree before a changed line. In YAML an item in a mapping
+// makes an error from the first line down to it, and the lines below it change their meaning without an error.
+#[test]
+fn lines_of_a_large_new_error_keep_the_older_colours() {
+    let job = |i| {
+        format!("  job{i}:\n    runs-on: ubuntu\n    steps:\n      - name: a\n        run: x\n")
+    };
+    let mut document = Document::new(&format!("jobs:\n{}", (0..40).map(job).collect::<String>()));
+    let mut parser = Parser::new(Language::Yaml);
+    let before = parser.parse(&document.snapshot(), &[]);
+    let mut edit =
+        |range: Range<usize>, text: &str| edit_and_parse(&mut document, &mut parser, range, text);
+    let at = before.0.snapshot.line_range(103).start;
+    let (broken, _) = edit(at..at, "    - x\n");
+    assert_eq!(line_kinds(&broken, 0), line_kinds(&before, 0));
+    assert_eq!(line_kinds(&broken, 151), line_kinds(&before, 150));
+    let far = broken.0.snapshot.line_range(181).start + 13;
+    let (typed, fresh) = edit(far..far, "y");
+    assert_eq!(line_kinds(&typed, 151), line_kinds(&before, 150));
+    assert_eq!(line_kinds(&typed, 181), line_kinds(&fresh, 181));
+    let line = |number| typed.0.snapshot.line_range(number);
+    let lines: Vec<_> = (170..=190)
+        .flat_map(|number| typed.highlights(line(number)))
+        .collect();
+    assert_eq!(typed.highlights(line(170).start..line(190).end), lines);
+    let (fixed, fresh) = edit(at..at + 8, "");
+    let len = fresh.0.snapshot.len();
+    assert_eq!(fixed.highlights(0..len), fresh.highlights(0..len));
+}
+
+// Guards against new lines that take the colours of the older tree, which never parsed them. An open error far
+// above new code is the normal state of a Rust file while a person writes.
+#[test]
+fn new_lines_below_an_open_error_take_the_new_colours() {
+    let code: String = (0..80)
+        .map(|i| format!("fn f{i}() {{\n    let a = {i};\n}}\n"))
+        .collect();
+    let mut document = Document::new(&code);
+    let mut parser = Parser::new(Language::Rust);
+    let at = parser
+        .parse(&document.snapshot(), &[])
+        .0
+        .snapshot
+        .line_range(13)
+        .end;
+    let mut edit =
+        |range: Range<usize>, text: &str| edit_and_parse(&mut document, &mut parser, range, text);
+    let (broken, _) = edit(at..at, " {");
+    assert!(broken.0.older.is_some());
+    let mut at = broken.0.snapshot.line_range(150).start;
+    let mut typed = None;
+    for c in "fn new() {\n    let s = \"text\"; // note\n}\n".chars() {
+        typed = Some(edit(at..at, &c.to_string()));
+        at += c.len_utf8();
+    }
+    let (typed, fresh) = typed.unwrap();
+    assert!(typed.0.older.is_some());
+    for line in 150..153 {
+        assert_eq!(
+            line_kinds(&typed, line),
+            line_kinds(&fresh, line),
+            "line {line}"
+        );
+    }
+}
+
 // Guards against a block that crosses an empty line or loses its last line break.
 #[test]
 fn plain_selection_goes_through_word_line_and_block() {

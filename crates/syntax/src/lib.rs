@@ -20,7 +20,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use verstack_text::{Patch, Snapshot, Version};
+use verstack_text::{Hunk, Patch, Snapshot, Version};
 
 use inner::Inner;
 
@@ -44,6 +44,9 @@ pub struct Parser {
     language: Language,
     parser: tree_sitter::Parser,
     last: Option<Syntax>,
+    /// The last tree without a large new error, edited to the text of `last`, and the changes from the text that it
+    /// parsed to that text.
+    good: Option<(tree_sitter::Tree, Vec<Hunk>)>,
     /// One for all versions, so a version keeps the inner trees of the text that did not change.
     inner: Option<Arc<Inner>>,
 }
@@ -58,6 +61,7 @@ impl Parser {
             language,
             parser,
             last: None,
+            good: None,
             inner: language.inner().map(|(kinds, grammar, rules)| {
                 Arc::new(Inner::new(&language.grammar(), kinds, &grammar, rules))
             }),
@@ -75,24 +79,46 @@ impl Parser {
         {
             return last.clone();
         }
-        let old = self
+        // The last tree and the good one, edited to this text.
+        let going = self
             .last
             .as_ref()
-            .and_then(|last| parse::edited_tree(&last.0.tree, &last.0.snapshot, snapshot, patches));
+            .is_some_and(|last| last.0.older.is_some());
+        let good = &mut self.good;
+        let moved = self.last.as_ref().and_then(|last| {
+            let last = &last.0;
+            let hunks = parse::hunks(&last.snapshot, snapshot, patches)?;
+            let edit =
+                |tree: &tree_sitter::Tree| parse::edited(tree, &last.snapshot, snapshot, &hunks);
+            let good = (good.take())
+                .map(|(good, changes)| (edit(&good), parse::compose(&changes, &hunks)));
+            Some((edit(&last.tree), good, hunks))
+        });
         let tree = self
             .parser
             .parse_with_options(
                 &mut |offset, _| parse::read(snapshot, offset),
-                old.as_ref(),
+                moved.as_ref().map(|(old, ..)| old),
                 None,
             )
             .expect("the parser has a language and no limits");
+        let good = moved.and_then(|(_, good, hunks)| {
+            let (good, changes) = good?;
+            parse::large_error(&good, &tree, snapshot, &hunks, &changes, going)
+                .then_some((good, changes))
+        });
+        let older = (good.as_ref()).map(|(good, changes)| Older {
+            tree: good.clone(),
+            changed: parse::lines(snapshot, changes),
+        });
+        self.good = Some(good.unwrap_or_else(|| (tree.clone(), Vec::new())));
         let syntax = Syntax(Arc::new(Parsed {
             language: self.language,
             tree,
             snapshot: snapshot.clone(),
             inner: self.inner.clone(),
             unit: OnceLock::new(),
+            older,
         }));
         self.last = Some(syntax.clone());
         syntax
@@ -110,6 +136,16 @@ struct Parsed {
     inner: Option<Arc<Inner>>,
     /// Read from the text on the first ⏎ that needs it.
     unit: OnceLock<&'static str>,
+    older: Option<Older>,
+}
+
+/// The colours of the last tree without a large new error, for the text that it parsed. The rule is in
+/// `docs/specs/languages.md`, section 7.
+struct Older {
+    /// Edited to the text of this version.
+    tree: tree_sitter::Tree,
+    /// The lines that changed since the text of `tree`, sorted. They take the colours of the newest tree.
+    changed: Vec<Range<usize>>,
 }
 
 // The parser works on its own thread. The editor reads the syntax in each frame.
@@ -131,7 +167,37 @@ impl Syntax {
     pub fn highlights(&self, range: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
         let end = range.end.min(self.0.snapshot.len());
         let range = range.start.min(end)..end;
-        let (tree, snapshot) = (&self.0.tree, &self.0.snapshot);
+        let Some(older) = &self.0.older else {
+            return self.highlights_of(&self.0.tree, range);
+        };
+        // The parts of `range` before and in each range of changed lines, in order.
+        let mut all = Vec::new();
+        let mut at = range.start;
+        let first = older
+            .changed
+            .partition_point(|lines| lines.end <= range.start);
+        for lines in older.changed[first..]
+            .iter()
+            .take_while(|lines| lines.start < range.end)
+        {
+            let lines = lines.start.max(at)..lines.end.min(range.end);
+            all.extend(self.highlights_of(&older.tree, at..lines.start));
+            all.extend(self.highlights_of(&self.0.tree, lines.clone()));
+            at = lines.end;
+        }
+        all.extend(self.highlights_of(&older.tree, at..range.end));
+        all
+    }
+
+    fn highlights_of(
+        &self,
+        tree: &tree_sitter::Tree,
+        range: Range<usize>,
+    ) -> Vec<(Range<usize>, Highlight)> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let snapshot = &self.0.snapshot;
         let outer = highlight::rules(self.0.language).highlights(tree, snapshot, range.clone());
         match &self.0.inner {
             Some(inner) => inner.highlights(tree, snapshot, range, outer),

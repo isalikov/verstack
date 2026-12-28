@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), and the editing rules of section 5. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), the editing rules of section 5, and the older colours of section 7. A file above its limit of section 6 opens as plain text, without the banner. The rest of section 6 is planned.
 
 ## Purpose
 
@@ -195,7 +195,18 @@ We changed a file of about 2,000 lines in the middle, parsed it incrementally, a
 
 In JSON, TOML and Markdown the rest of the file keeps its colours. The exceptions are an open string, comment or fence, where the format itself gives the rest a new meaning until the person closes it. In YAML a wrong indent is common while a person types, and it removes the colours of the whole rest of the file.
 
-**Rule** (proposal, for all languages): if the newest tree has an error that starts in the lines of the last edit and reaches more than 20 lines past them, those lines keep the colours of the last tree without that error, moved through the edits. The edited lines take the new colours. A tree without that error ends this, and so does a reload from disk. A file that is broken when it opens has no older tree, so it shows what its tree gives.
+**Rule** (for all languages), in `syntax`:
+
+- A large new error is an error in the lines of the last edit that also changes the nodes 21 lines above or below these lines.
+- The older tree is the last tree without a large new error. It moves through each edit.
+- While the newest tree has a large new error, each line that changed since the text of the older tree takes the new colours. The older tree colours only text that it parsed. All other lines keep its colours. So new code below an open error has its colours.
+- With more than 1,000 changes since the older tree, for example after Replace All, the older colours end.
+- The error can start far above the edit: in YAML and JSON it can start at the first line. In YAML the parse can also stop at the edit, and then the lines below have no nodes [M].
+- After a large new error, an edit at another place keeps the older colours while the tree has an error anywhere. Below an item `- x` in a YAML mapping there is no error node.
+- The older colours end when the tree has no error, or when the nodes at those two lines are the same as in the older tree again. A reload from disk is an edit like the others.
+- A file that is broken when it opens has no older tree, so it shows what its tree gives.
+- Known limit: the file has a small error at another place, and the person closes a string around more than 20 lines of code. These lines keep the colours of code until an edit that is not near the end of the string, or until the other error is gone.
+- Only two lines are compared, in about 15 µs. A comparison of the whole trees takes 40 ms in a JSON of 6 MB [M].
 
 ## 8. Numbers
 
@@ -227,8 +238,8 @@ The table per language holds what group 2 needs, without new ideas: an optional 
 
 ## Contract
 
-- **`syntax`**: the language from the path and the first character of the text (section 4), as `Language::of_path` does it today; for each language the grammar, our query, the comment markers, brackets, quotes, the nodes of strings and comments, the inner grammar, and the limit, checked before a parse. Inner trees on demand, kept with their version. The errors of a version, so that `editor` can apply the rule of section 7.
-- **`editor`**: kinds with bold and underline; the older colours below a large new error; ⏎ and ⌫ for YAML items and Markdown lists; the indent unit from the file.
+- **`syntax`**: the language from the path and the first character of the text (section 4), as `Language::of_path` does it today; for each language the grammar, our query, the comment markers, brackets, quotes, the nodes of strings and comments, the inner grammar, and the limit, checked before a parse. Inner trees on demand, kept with their version. The older colours of section 7, in the highlights of a version.
+- **`editor`**: kinds with bold and underline; ⏎ and ⌫ for YAML items and Markdown lists; the indent unit from the file.
 - **`app`**: the new keys of the theme file; the banner of section 6. Quick Documentation colours code blocks marked `toml`, `json`, `jsonc`, `yaml` and `yml` with our `syntax`, as it colours `rust` blocks (diagnostics.md, section 9).
 - editing.md, section 0 ("Rust only") then names these languages too.
 
@@ -263,7 +274,7 @@ Proposals of this file:
 5. Keys use the kind of fields, JSON literals the kind of enum variants; eight new kinds for Markdown; headings and bold text are bold.
 6. JSON with Comments: one grammar, two languages.
 7. The size limits of section 6, from one budget.
-8. Older colours below a large new error (section 7).
+8. Older colours below a large new error (section 7) (decided).
 9. The indent unit from the file, and the editing rules of section 5 (decided).
 
 ## Not found
