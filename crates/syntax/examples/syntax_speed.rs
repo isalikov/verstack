@@ -70,6 +70,35 @@ fn main() {
     });
 
     long_line();
+    unclosed();
+}
+
+/// 100,000 unclosed brackets, as after a paste of broken text: tree-sitter puts them in one error node. The rule is in
+/// `docs/specs/languages-2.md`, section 6.
+fn unclosed() {
+    let text = format!("fn main() {{\n{}", "    (\n".repeat(100_000));
+    let mut document = Document::new(&text);
+    println!("\n100,000 unclosed brackets\n\n| Operation | Median | Slowest |\n|---|---|---|");
+    let mut parser = Parser::new(Language::Rust);
+    let mut syntax = parser.parse(&document.snapshot(), &[]);
+    let at = text.len();
+    time("parse after one typed character, end", 20, || {
+        let patch = type_at(&mut document, at, "x");
+        syntax = parser.parse(&document.snapshot(), &[patch]);
+    });
+    let snapshot = document.snapshot();
+    let lines = snapshot.line_count();
+    let range = snapshot.line_range(lines - 60).start..snapshot.len();
+    let at = snapshot.len();
+    time("highlights for 60 lines, end", 20, || {
+        black_box(syntax.highlights(range.clone()));
+    });
+    time("context and indent, end", 20, || {
+        black_box((syntax.context(at), syntax.indent(at, None)));
+    });
+    time("selection_steps, end", 20, || {
+        black_box(syntax.selection_steps(at..at));
+    });
 }
 
 /// A file of one line of 1 MB between two functions.

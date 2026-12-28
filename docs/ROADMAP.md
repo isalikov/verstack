@@ -24,7 +24,6 @@ What the next session must know:
 
 Known limits:
 
-- A run of 10,000 or more unclosed brackets in one file makes each frame slow: 80 ms for 10,000 and 7.5 s for 100,000 (languages-2.md, section 6). The repair comes with group 2 of the languages: a stop by time in the query of the colours.
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.

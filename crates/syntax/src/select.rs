@@ -56,6 +56,7 @@ pub(crate) fn steps(
                 let siblings = Siblings {
                     cursor: &mut cursor,
                     parent,
+                    snapshot,
                 };
                 neighbours(siblings, n, snapshot, &mut candidates);
             }
@@ -246,8 +247,8 @@ fn neighbours<'t>(
     found: &mut Vec<Range<usize>>,
 ) {
     let adjacent = |upper: &Node, lower: &Node| {
-        snapshot.point(lower.start_byte()).line
-            <= snapshot.point(upper.end_byte().saturating_sub(1)).line + 1
+        let last = snapshot.clip(upper.end_byte().saturating_sub(1));
+        snapshot.point(lower.start_byte()).line <= snapshot.point(last).line + 1
     };
     if node.kind() == "line_comment" {
         let doc = is_doc(node);
@@ -305,11 +306,17 @@ fn neighbours<'t>(
 struct Siblings<'a, 't> {
     cursor: &'a mut TreeCursor<'t>,
     parent: Node<'t>,
+    snapshot: &'a Snapshot,
 }
 
 impl<'t> Siblings<'_, 't> {
-    /// The sibling after `node` or before it, only a named one if `named`.
+    /// The sibling after `node` or before it, only a named one if `named`, on the line next to `node` or nearer.
+    /// Only such a sibling is a neighbour. An error node can have 100,000 brackets without a name, and in it a step
+    /// back to another line counts all children before it.
     fn next(&mut self, node: Node<'t>, after: bool, named: bool) -> Option<Node<'t>> {
+        let line = |offset: usize| self.snapshot.point(self.snapshot.clip(offset)).line;
+        let top = line(node.start_byte());
+        let bottom = line(node.end_byte().saturating_sub(1));
         let cursor = &mut *self.cursor;
         cursor.reset(self.parent);
         cursor.goto_first_child_for_byte(node.start_byte())?;
@@ -327,8 +334,17 @@ impl<'t> Siblings<'_, 't> {
             if !moved {
                 return None;
             }
-            if !named || cursor.node().is_named() {
-                return Some(cursor.node());
+            let sibling = cursor.node();
+            let far = if after {
+                line(sibling.start_byte()) > bottom + 1
+            } else {
+                line(sibling.end_byte().saturating_sub(1)) + 1 < top
+            };
+            if far {
+                return None;
+            }
+            if !named || sibling.is_named() {
+                return Some(sibling);
             }
         }
     }

@@ -28,6 +28,10 @@ const DEPTH: u32 = 32;
 /// keeps the colours found until then, and the frame is late by milliseconds, not by seconds.
 const WORK: u32 = 1_000;
 
+/// The most children of an error node that a query or a walk back goes through: a query through 256 brackets costs
+/// about 0.05 ms. See [`is_wide`].
+const WIDE: u32 = 256;
+
 pub(crate) struct Rules {
     query: Query,
     /// The kind of each capture of the query, by its index.
@@ -64,10 +68,18 @@ impl Rules {
         snapshot: &Snapshot,
         range: Range<usize>,
     ) -> Vec<(Range<usize>, Highlight)> {
+        self.highlights_and_work(tree, snapshot, range).0
+    }
+
+    /// Also the work of all queries, in calls of the progress callback.
+    pub(crate) fn highlights_and_work(
+        &self,
+        tree: &Tree,
+        snapshot: &Snapshot,
+        range: Range<usize>,
+    ) -> (Vec<(Range<usize>, Highlight)>, u32) {
         let mut cursor = QueryCursor::new();
-        cursor
-            .set_byte_range(range.clone())
-            .set_max_start_depth(Some(DEPTH));
+        cursor.set_max_start_depth(Some(DEPTH));
         // The predicates of the query read the text of short names only.
         let text = |node: Node| snapshot.chunks(node.byte_range()).map(str::as_bytes);
         let work = Cell::new(0);
@@ -80,42 +92,60 @@ impl Rules {
             }
         };
         let mut starts = vec![tree.root_node()];
+        let mut wide = Vec::new();
         let mut captures = Vec::new();
-        while let Some(start) = starts.pop() {
+        let mut spent = 0;
+        'starts: while let Some(start) = starts.pop() {
             let start = skip(start, &range);
-            work.set(0);
-            let options = QueryCursorOptions::new().progress_callback(&mut progress);
-            let mut matches = cursor.matches_with_options(&self.query, start, text, options);
-            while let Some(found) = matches.next() {
-                for capture in found.captures() {
-                    let node = capture.node.byte_range();
-                    if node.start < range.end && range.start < node.end {
-                        captures.push(Capture {
-                            range: node,
-                            pattern: found.pattern_index,
-                            kind: self.kinds[capture.index as usize],
-                        });
+            wide.clear();
+            below(start, &range, &mut starts, &mut wide);
+            // The parts of `range` in `start` and outside the wide nodes. The queries from the children of a wide node
+            // find the rest, so a node above it has its colour only in these parts.
+            let end = range.end.min(start.end_byte());
+            let mut at = range.start.max(start.start_byte());
+            for next in wide.iter().chain([&(end..end)]) {
+                let part = at..next.start.min(end);
+                at = at.max(next.end);
+                if part.is_empty() {
+                    continue;
+                }
+                cursor.set_byte_range(part);
+                work.set(0);
+                let options = QueryCursorOptions::new().progress_callback(&mut progress);
+                let mut matches = cursor.matches_with_options(&self.query, start, text, options);
+                while let Some(found) = matches.next() {
+                    for capture in found.captures() {
+                        let node = capture.node.byte_range();
+                        if node.start < range.end && range.start < node.end {
+                            captures.push(Capture {
+                                range: node,
+                                pattern: found.pattern_index,
+                                kind: self.kinds[capture.index as usize],
+                            });
+                        }
                     }
                 }
+                spent += work.get();
+                if work.get() > WORK {
+                    break 'starts;
+                }
             }
-            if work.get() > WORK {
-                break;
-            }
-            below(start, &range, &mut starts);
         }
-        flatten(captures, range)
+        (flatten(captures, range), spent)
     }
 }
 
-/// The node [`ANCESTORS`] levels above the first node under `node` in which two children meet `range`, or `node` if
-/// that is nearer. With a cursor, because [`Node::parent`] walks down from the root.
+/// The node [`ANCESTORS`] levels above the first node under `node` that is wide or in which two children meet `range`,
+/// or `node` if that is nearer. With a cursor, because [`Node::parent`] walks down from the root.
 fn skip<'t>(node: Node<'t>, range: &Range<usize>) -> Node<'t> {
     let mut cursor = node.walk();
     let mut path = VecDeque::with_capacity(ANCESTORS + 1);
     path.push_back(node);
-    while cursor
-        .goto_first_child_for_byte(range.start.saturating_sub(1))
-        .is_some()
+    // [`below`] walks the children of a wide node, and each walk costs the children before the range.
+    while !is_wide(cursor.node())
+        && cursor
+            .goto_first_child_for_byte(range.start.saturating_sub(1))
+            .is_some()
     {
         let child = cursor.node();
         // The children before it end before the range, and the ones after it start after the range.
@@ -130,20 +160,33 @@ fn skip<'t>(node: Node<'t>, range: &Range<usize>) -> Node<'t> {
     path[0]
 }
 
-/// The nodes `DEPTH + 1` levels below `node` that meet `range`. Also some that only touch it: a query from such a node
-/// finds nothing.
-fn below<'t>(node: Node<'t>, range: &Range<usize>, found: &mut Vec<Node<'t>>) {
+/// The nodes where the next queries start: those `DEPTH + 1` levels below `node` that meet `range`, and the children
+/// of each wide node that meet it. Also some that only touch it: a query from such a node finds nothing. Puts the range
+/// of each wide node in `wide`, in order.
+fn below<'t>(
+    node: Node<'t>,
+    range: &Range<usize>,
+    found: &mut Vec<Node<'t>>,
+    wide: &mut Vec<Range<usize>>,
+) {
     let mut cursor = node.walk();
     let mut depth = 0;
+    // The cursor is on the children of a wide node.
+    let mut spread = false;
     // A long list of children is a balanced tree of hidden nodes, and this skips the children before the range in it.
     let first = range.start.saturating_sub(1);
     'walk: loop {
+        let node = cursor.node();
         // The children are in order, so a child after the range ends its level.
-        if cursor.node().start_byte() <= range.end {
-            if depth > DEPTH {
-                found.push(cursor.node());
+        if node.start_byte() <= range.end {
+            if depth > DEPTH || spread {
+                found.push(node);
             } else if cursor.goto_first_child_for_byte(first).is_some() {
                 depth += 1;
+                spread = is_wide(node);
+                if spread {
+                    wide.push(node.byte_range());
+                }
                 continue;
             }
             if cursor.goto_next_sibling() {
@@ -155,11 +198,24 @@ fn below<'t>(node: Node<'t>, range: &Range<usize>, found: &mut Vec<Node<'t>>) {
                 return;
             }
             depth -= 1;
+            spread = false;
             if cursor.goto_next_sibling() {
                 continue 'walk;
             }
         }
     }
+}
+
+/// An error node with so many children that a walk through them is slow. tree-sitter puts a run of unclosed brackets
+/// in one error node, a bracket for each child, and these children are not a balanced tree of hidden nodes. So a walk
+/// to the child at an offset goes through all children before it, and so does a step back to a child on another line.
+/// A query visits each child of a node that it enters, also outside its range, and for each child it reads the later
+/// children up to one with a name. Thus a query through an error node of N brackets costs the square of N: 75 ms for
+/// 10,000 and 7.5 s for 100,000 in release. The progress callback comes after 500 children, which is 75 ms for
+/// 100,000, so a limit of time cannot stop it. Queries from the children of a wide node cost only the children in the
+/// range.
+pub(crate) fn is_wide(node: Node) -> bool {
+    node.is_error() && node.child_count() > WIDE
 }
 
 struct Capture {

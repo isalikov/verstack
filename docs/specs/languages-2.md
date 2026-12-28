@@ -1,6 +1,6 @@
 # Colours and editing for JavaScript, TypeScript, CSS, SCSS, Go and protobuf
 
-State: planned. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Nothing of this file exists yet. Analysis with language servers is stage 4.
+State: planned. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Done: the repair of the slow query of section 6, which group 1 had too. Nothing else of this file exists yet. Analysis with language servers is stage 4.
 
 ## Purpose
 
@@ -271,7 +271,26 @@ The budget and the behaviour above the limit are those of languages.md, section 
 - The limit counts bytes, not nodes. Generated JavaScript under the limit can still pass the budget. One million lines `a;` (3 MB) made a tree of 480 MB in 1.1 s. A `` ` `` without its end before one million short lines (2 MB) made a tree of 560 MB in 1.2 s. Real files gave at most 69 times their size.
 - 100,000 times an unclosed `{`, `(`, `<a>`, `a?b:`, `a{` or `message A {` parse in 14 to 220 ms. No grammar crashed.
 
-**A run of unclosed brackets makes a slow query, also in group 1.** tree-sitter puts N unclosed `(`, `[` or `{` in one error node with N children. Then one screen of highlights, with the limits of `syntax` today, took about 80 ms for N = 10,000, 0.7 s for 30,000 and 7.5 s for 100,000. A query of the same range without these limits took 2 s for 100,000. It is the same in JavaScript, TypeScript, CSS, SCSS, Go, JSON and Rust [M]. The limit of 1,000 progress calls did not stop the query, because tree-sitter called the progress function fewer than 1,000 times. 100,000 times `` `${ ``, and in Go 100,000 times `[]`, took 30 s. Real files did not have this, but a paste of broken text can. We did not find why the time grows as the square of N. Proposal: a stop by time in the query, for example 20 ms, in addition to the count of calls.
+**A run of unclosed brackets made a slow query, also in group 1.** tree-sitter puts N unclosed `(`, `[` or `{` in one error node with N children. Then one screen of highlights took about 80 ms for N = 10,000, 0.7 s for 30,000 and 7.5 s for 100,000. It was the same in JavaScript, TypeScript, CSS, SCSS, Go, JSON and Rust [M]. 100,000 times `` `${ ``, and in Go 100,000 times `[]`, took 30 s. Real files did not have this, but a paste of broken text can.
+
+The cause is in tree-sitter 0.27.3 [M]. The children of such an error node are one array, not a balanced tree of hidden nodes. A query visits each child of a node that it enters, also outside its range. For each child, `ts_tree_cursor_current_status` reads the later children up to one with a name, and brackets have no name. Thus the time grows as the square of N. tree-sitter calls the progress function after about 500 children, and for N = 100,000 the first call came after 75 ms. A stop by time cannot stop the query earlier.
+
+What `syntax` does (done). An error node with more than 256 children is *wide*. No query goes through a wide node: the queries of a screen start at its children in the range. A node above a wide node has its colour only outside of it. The other walks through a wide node go forward, because a step back to a child on another line also reads all children before it. Each walk to the child at an offset still reads the children before it, about 12 ns for each. With these rules no frame repeats a stopped query, and no line loses its colour. If the limit of work stops a query in another tree, the rest of the range has no colours, and each frame does the same work again.
+
+Measured in Verstack code in a release build, 100,000 times `    (` on lines of their own, the caret at the end:
+
+| Operation | Before | After |
+|---|---|---|
+| Highlights of 60 lines | 7.6 s | 1.2 ms |
+| The pair of the bracket at the caret, in each frame | 0.9 ms | 0.9 ms |
+| ⏎: the context and the indent | 8.3 ms | 6.7 ms |
+| ⏎ after 500 line comments | 328 ms | 9.7 ms |
+| Extend Selection | 31 s | 3.7 ms |
+| The parse after one key, on the thread of the parser | 18 ms | 17 ms |
+
+- 100,000 times `[1,` gives 300,000 children, and the costs are about three times larger: highlights 3.5 ms, ⏎ 13 ms.
+- The parse after one key takes 15 to 60 ms in these texts, because tree-sitter makes the error node of N children again. This does not stop the UI thread: the editor shows the older colours until the parse ends.
+- 100,000 times `` `${ `` and, in Go, `[]` are not checked again. They need the grammars of group 2.
 
 ## 7. Text with errors
 
@@ -384,7 +403,6 @@ Proposals of this file, all accepted by the lead:
 
 - Whether JetBrains closes a JSX tag on `>` or only after completion: its help names closing on completion and on `</` [JSK]. We propose both.
 - The default indent of WebStorm for JavaScript and CSS: its help names the settings but not the values.
-- Why the query time grows as the square of the length of a run of unclosed brackets (section 6). We did not read the query code of tree-sitter.
 - What JetBrains does on ⌘/ in CSS: not checked.
 - We did not measure with our rope, in a dev build, or in Verstack itself. The deep nesting and the long tokens are generated text, not real files.
 - Colours of Go and protobuf with a language server: we used the VS Code grammars only. For protobuf we used the grammar of the VS Code extension vscode-proto3 [P3].

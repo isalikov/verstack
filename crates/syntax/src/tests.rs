@@ -243,6 +243,14 @@ fn extend_selection_starts_at_the_word_or_the_spaces_at_the_caret() {
     );
 }
 
+// A defect: the step to the line comments around the caret read the line of the last byte of the comment above it,
+// and Verstack stopped when this byte was inside a Cyrillic letter.
+#[test]
+fn extend_selection_takes_a_comment_above_that_ends_with_a_cyrillic_letter() {
+    let text = "// мир\n// x\nfn f() {}\n";
+    assert_eq!(steps(text, "// x")[3], "// мир\n// x\n");
+}
+
 // Guards against ranges of an inner tree that are not moved to the place of their paragraph, and against bold text
 // without the step of its content.
 #[test]
@@ -477,6 +485,10 @@ fn context_brackets_and_indent_follow_the_code() {
         let (syntax, offset) = at(text);
         assert_eq!(syntax.context(offset), expected, "{text}");
     }
+    // In TOML a comment and its line break are in a hidden node. `goto_first_child_for_byte` goes into it for the
+    // line break and does not come back, so a walk down with it does not find the comment on the next line.
+    let toml = Parser::new(Language::Toml).parse(&Document::new("# a\n#\n# b\n").snapshot(), &[]);
+    assert_eq!(toml.context(7), Context::LineComment("#"));
 
     // The text from the pair to the end, if there is a pair.
     let matches = [
@@ -567,6 +579,15 @@ fn context_brackets_and_indent_follow_the_code() {
     let (syntax, offset) = at("fn f() {\n\tif a {‸}\n}");
     assert_eq!(syntax.indent(offset, None), "\t\t");
     assert_eq!(syntax.indent(offset, Some('}')), "\t");
+
+    // In an error node of more than 256 brackets the opener is 5 KB above the offset, and the comment between them
+    // has the offset and the place 4 KiB above it.
+    let (syntax, offset) = at(&format!(
+        "{}/* {} ‸*/",
+        "(\n".repeat(300),
+        "x".repeat(5_000)
+    ));
+    assert_eq!(syntax.opener(offset), Some(598));
 }
 
 // A defect: after `#[` at the top of a long file, tree-sitter nests the rest of the file 2,000 levels deep, and one
@@ -581,4 +602,20 @@ fn an_error_at_the_top_of_a_long_file_leaves_the_screen_coloured() {
     let bottom = text.match_indices("\"\"").nth(39).unwrap().0;
     let spans = syntax.highlights(0..bottom + 10);
     assert_eq!(kind_at(&spans, bottom), Some(Highlight::String));
+}
+
+// A defect: tree-sitter puts a run of unclosed brackets in one error node with a child for each, and a query through
+// this node costs the square of their count, 7.5 s in each frame for 100,000. Its progress callback comes too rarely
+// to stop it. So the queries of a screen start at the children of such a node: they do almost no work, and the
+// brackets keep their colour.
+#[test]
+fn a_screen_in_a_run_of_unclosed_brackets_needs_no_query_through_it() {
+    let text = "[\n".repeat(5_000);
+    let syntax = Parser::new(Language::Json).parse(&Document::new(&text).snapshot(), &[]);
+    let rules = crate::highlight::rules(Language::Json);
+    let (spans, work) = rules.highlights_and_work(&syntax.0.tree, &syntax.0.snapshot, 5_000..5_100);
+    assert_eq!(work, 0);
+    for at in (5_000..5_100).step_by(2) {
+        assert_eq!(kind_at(&spans, at), Some(Highlight::Punctuation));
+    }
 }

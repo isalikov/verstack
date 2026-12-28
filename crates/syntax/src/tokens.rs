@@ -2,15 +2,15 @@
 //! `docs/specs/editing.md`, sections 2 to 6.
 //!
 //! Each answer reads the nodes on the path from the offset to the root, a few children of each, and at most [`SCAN`]
-//! other nodes. A node can have 100,000 children, and there one step to the next child costs about 100 ns, so no
-//! answer goes through all children of a node.
+//! other nodes. A wide error node can have 100,000 children in one array, and there each walk to the child at an
+//! offset reads all children before it, about 12 ns for each. So an answer walks to an offset only a few times.
 
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
 use tree_sitter::{Node, Tree};
 use verstack_text::Snapshot;
 
-use crate::Language;
+use crate::{Language, highlight::is_wide};
 
 /// The tokens of a language that the editor needs without a tree. The table is in `docs/specs/languages.md`,
 /// section 5.
@@ -92,6 +92,10 @@ pub enum Context {
 /// Error regions further from the offset than this many nodes do not count for the opener. A scan of so many
 /// nodes takes about 0.1 ms.
 const SCAN: usize = 1_000;
+
+/// The bytes before an offset that the first walk forward through a wide node reads: 4 KiB of brackets take about
+/// 0.1 ms.
+const WINDOW: usize = 4_096;
 
 /// The whitespace that one level of indent adds, if the line of the opener does not end its whitespace with a tab.
 const UNIT: &str = "    ";
@@ -259,17 +263,8 @@ fn scan<'t>(
     depth: &mut usize,
     budget: &mut usize,
 ) -> Option<Option<Node<'t>>> {
-    let mut cursor = node.walk();
-    let started = match cursor.goto_first_child_for_byte(offset) {
-        Some(_) => cursor.goto_previous_sibling(),
-        None => cursor.goto_last_child(),
-    };
-    if !started {
-        return Some(None);
-    }
-    loop {
+    for child in before(node, offset, *budget + 1) {
         *budget = budget.checked_sub(1)?;
-        let child = cursor.node();
         match bracket(child) {
             Some((_, false)) => *depth += 1,
             Some((_, true)) if *depth == 0 => return Some(Some(child)),
@@ -281,10 +276,53 @@ fn scan<'t>(
             }
             None => {}
         }
-        if !cursor.goto_previous_sibling() {
-            return Some(None);
-        }
     }
+    Some(None)
+}
+
+/// The children of `node` that end at or before `offset`, the last first, at most `count` of them. In a wide node a
+/// step back to a child on another line counts all children before it, so there walks go forward: one from
+/// [`WINDOW`] bytes before `offset`, and if more children are necessary, one from the first child to the first child
+/// of the walk before.
+fn before<'t>(node: Node<'t>, offset: usize, count: usize) -> impl Iterator<Item = Node<'t>> {
+    let wide = is_wide(node);
+    let mut cursor = node.walk();
+    let mut more = !wide
+        && match cursor.goto_first_child_for_byte(offset) {
+            Some(_) => cursor.goto_previous_sibling(),
+            None => cursor.goto_last_child(),
+        };
+    let mut first = true;
+    // In a wide node: the children read and not given yet, the last at the end, and the first child read.
+    let mut read = VecDeque::new();
+    let mut edge = None;
+    let mut walks = 0;
+    let back = std::iter::from_fn(move || {
+        if !wide {
+            more = more && (std::mem::take(&mut first) || cursor.goto_previous_sibling());
+            return more.then(|| cursor.node());
+        }
+        // The first walk finds nothing if one child spans the start of the window and `offset`.
+        while read.is_empty() && walks < 2 {
+            walks += 1;
+            cursor.reset(node);
+            let mut more = if walks == 1 {
+                (cursor.goto_first_child_for_byte(offset.saturating_sub(WINDOW))).is_some()
+            } else {
+                cursor.goto_first_child()
+            };
+            while more && Some(cursor.node()) != edge && cursor.node().end_byte() <= offset {
+                if read.len() == count {
+                    read.pop_front();
+                }
+                read.push_back(cursor.node());
+                more = cursor.goto_next_sibling();
+            }
+            edge = read.front().copied().or(edge);
+        }
+        read.pop_back()
+    });
+    back.take(count)
 }
 
 /// For a real bracket token: its opener, and whether it is the opener.
@@ -325,21 +363,19 @@ pub(crate) fn matching(tree: &Tree, offset: usize) -> Option<Node<'_>> {
         };
         return (!other.is_missing()).then_some(other);
     }
-    let mut cursor = parent.walk();
-    cursor.goto_first_child_for_byte(offset);
+    let siblings: Box<dyn Iterator<Item = Node>> = if opens {
+        let mut cursor = parent.walk();
+        cursor.goto_first_child_for_byte(offset);
+        let after = std::iter::from_fn(move || cursor.goto_next_sibling().then(|| cursor.node()));
+        Box::new(after.take(SCAN))
+    } else {
+        Box::new(before(parent, offset, SCAN))
+    };
     let mut depth = 0;
-    for _ in 0..SCAN {
-        let moved = if opens {
-            cursor.goto_next_sibling()
-        } else {
-            cursor.goto_previous_sibling()
-        };
-        if !moved {
-            return None;
-        }
-        match bracket(cursor.node()) {
+    for sibling in siblings {
+        match bracket(sibling) {
             Some((_, o)) if o == opens => depth += 1,
-            Some((k, _)) if depth == 0 => return (k == kind).then(|| cursor.node()),
+            Some((k, _)) if depth == 0 => return (k == kind).then_some(sibling),
             Some(_) => depth -= 1,
             None => {}
         }
