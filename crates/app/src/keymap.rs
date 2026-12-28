@@ -9,6 +9,9 @@ use crate::chooser;
 use crate::find_action::FindAction;
 use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
 use crate::names;
+use crate::navigate::{
+    Back, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+};
 use crate::new_file;
 use crate::problems_window::{self, KEY_CONTEXT as PROBLEMS};
 use crate::services::CompareTextWithRustAnalyzer;
@@ -41,6 +44,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-y", ReloadAllFromDisk, None),
         KeyBinding::new("cmd-shift-a", FindAction, None),
         KeyBinding::new("cmd-shift-p", FindAction, None),
+        // Section 4 of `docs/specs/navigation.md`.
+        KeyBinding::new("cmd-[", Back, None),
+        KeyBinding::new("alt-cmd-left", Back, None),
+        KeyBinding::new("cmd-]", Forward, None),
+        KeyBinding::new("alt-cmd-right", Forward, None),
         // Hidden: no menu shows it. A check for a desync with the server.
         KeyBinding::new("ctrl-alt-shift-r", CompareTextWithRustAnalyzer, None),
     ]);
@@ -191,6 +199,11 @@ fn bind_editor_keys(cx: &mut App) {
         // Section 9 of `docs/specs/diagnostics.md`.
         KeyBinding::new("f1", editor::QuickDocumentation, context),
         KeyBinding::new("ctrl-j", editor::QuickDocumentation, context),
+        // Section 2.1 of `docs/specs/navigation.md`.
+        KeyBinding::new("cmd-b", GoToDeclaration, context),
+        KeyBinding::new("cmd-shift-b", GoToTypeDeclaration, context),
+        KeyBinding::new("alt-cmd-b", GoToImplementation, context),
+        KeyBinding::new("alt-cmd-f7", ShowUsages, context),
     ]);
 }
 

@@ -255,20 +255,11 @@ impl Buffer {
     /// The offset in the current text of a place that a problem names. A line after the end of the text gives the
     /// end of the text.
     pub fn offset_of(&self, at: &At) -> usize {
-        let snapshot = self.document.snapshot();
-        match at {
-            At::Open { version, range } => match self.document.patches_since(*version) {
-                Some(patches) => patches.iter().fold(range.start, |offset, patch| {
-                    patch.move_offset(offset, Side::After)
-                }),
-                None => snapshot.clip(range.start),
-            },
-            At::Disk { range } if range.start.line >= snapshot.line_count() => snapshot.len(),
-            At::Disk { range } => {
-                let line = snapshot.line_range(range.start.line);
-                snapshot.clip((line.start + range.start.column).min(line.end))
-            }
-        }
+        let patches = match at {
+            At::Open { version, .. } => self.document.patches_since(*version),
+            At::Disk { .. } => None,
+        };
+        offset_in(&self.document.snapshot(), patches.as_deref(), at)
     }
 
     /// The counted problems that start in `starts`, in the order of the text.
@@ -586,4 +577,22 @@ fn measure(snapshot: Snapshot, ranges: Vec<Range<usize>>, cx: &mut Context<Buffe
         .ok();
     })
     .detach();
+}
+
+/// The offset of `at` in `snapshot`, also off the UI thread. `patches`: the patches after the version of an
+/// `At::Open`; without them the offset is only clipped. A line after the end of the text gives the end of the text.
+pub fn offset_in(snapshot: &Snapshot, patches: Option<&[Arc<Patch>]>, at: &At) -> usize {
+    match at {
+        At::Open { range, .. } => match patches {
+            Some(patches) => patches.iter().fold(range.start, |offset, patch| {
+                patch.move_offset(offset, Side::After)
+            }),
+            None => snapshot.clip(range.start.min(snapshot.len())),
+        },
+        At::Disk { range } if range.start.line >= snapshot.line_count() => snapshot.len(),
+        At::Disk { range } => {
+            let line = snapshot.line_range(range.start.line);
+            snapshot.clip((line.start + range.start.column).min(line.end))
+        }
+    }
 }

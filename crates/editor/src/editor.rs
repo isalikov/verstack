@@ -4,7 +4,7 @@ use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseDownEvent,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ScrollEvent, Styled as _, Subscription, Task,
     UTF16Selection, Window, div, px, size,
 };
@@ -59,6 +59,8 @@ pub struct Editor {
     pub(crate) autoscroll: bool,
     /// With `autoscroll`: if the primary caret is not visible, scroll its line to the middle.
     pub(crate) center: bool,
+    /// With `autoscroll`: the line of the primary caret goes this far below the top edge.
+    pub(crate) height: Option<Pixels>,
     /// The search of the find bar, while the bar is open.
     find: Option<find::Session>,
     /// The occurrences that ⌃G added.
@@ -73,6 +75,10 @@ pub struct Editor {
     /// What the mouse is over, and the wait until it rests there.
     hover: Option<hover::Target>,
     rest: Task<()>,
+    /// The underlined name under the mouse while ⌘ is held, and the character and keys of the last
+    /// [`Hover::Link`].
+    pub(crate) link: Option<hover::Link>,
+    link_at: Option<(usize, Modifiers)>,
     /// F2 or ⇧F2 went to this problem, in this version of the text. The owner learns it after the frame that scrolls
     /// to it, if the text is still the same.
     pub(crate) visited: Option<(usize, Version)>,
@@ -148,6 +154,7 @@ impl Editor {
             scroll: Scroll::default(),
             autoscroll: false,
             center: false,
+            height: None,
             find: None,
             chain: None,
             pick: None,
@@ -156,6 +163,8 @@ impl Editor {
             mark_press: None,
             hover: None,
             rest: Task::ready(()),
+            link: None,
+            link_at: None,
             visited: None,
             frame: None,
             stripe: None,
@@ -234,6 +243,7 @@ impl Editor {
         self.mouse = None;
         self.autoscroll = true;
         self.center = false;
+        self.height = None;
         self.restart_blink(cx);
         cx.notify();
     }
@@ -311,12 +321,21 @@ impl Editor {
         self.center = true;
     }
 
-    /// One caret at a place that a problem names, as [`Buffer::offset_of`] finds it, and its line in the middle if it
-    /// is not visible.
-    pub fn go_to_place(&mut self, at: &At, cx: &mut Context<Self>) {
+    /// One caret at a place, as [`Buffer::offset_of`] finds it. Its line goes `height` below the top edge, or to the
+    /// middle if it is not visible.
+    pub fn go_to_place(&mut self, at: &At, height: Option<Pixels>, cx: &mut Context<Self>) {
         self.sync(cx);
         let offset = self.buffer.read(cx).offset_of(at);
         self.go_to_problem(offset, cx);
+        self.height = height;
+    }
+
+    /// How far the line of the primary caret is below the top edge, in the last frame. The history of
+    /// `docs/specs/navigation.md` keeps it.
+    pub fn caret_height(&mut self, cx: &App) -> Option<Pixels> {
+        let line = self.snapshot(cx).point(self.caret(cx)).line;
+        let frame = self.frame.as_ref()?;
+        Some(frame.line_top(line) - frame.text_bounds.top())
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -443,6 +462,7 @@ impl Editor {
         self.mouse = None;
         self.autoscroll = true;
         self.center = false;
+        self.height = None;
         self.restart_blink(cx);
         true
     }
@@ -887,6 +907,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.sync(cx);
+        let follow = self.link_under(
+            self.cluster_at(event.position, window, cx),
+            event.modifiers,
+            cx,
+        );
         self.close_popups(cx);
         // The marked text stays as typed text, then the caret moves.
         self.commit_composition(cx);
@@ -913,6 +938,13 @@ impl Editor {
             return;
         }
         let modifiers = event.modifiers;
+        // A click on the link moves the caret as a plain click, and starts no selection.
+        if follow && event.click_count <= 1 {
+            let offset = self.offset_at(event.position, window, cx);
+            self.select(Selections::new(vec![caret(offset)], 0), cx);
+            cx.emit(Hover::Follow(modifiers));
+            return;
+        }
         if modifiers.alt && modifiers.shift {
             let offset = self.offset_at(event.position, window, cx);
             self.toggle_caret(offset, cx);
@@ -939,6 +971,22 @@ impl Editor {
             origin,
             active: true,
         });
+    }
+
+    /// A middle click acts as a click and then ⌘B (2.1 of `docs/specs/navigation.md`).
+    pub(crate) fn middle_click(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync(cx);
+        self.close_popups(cx);
+        self.commit_composition(cx);
+        window.focus(&self.focus, cx);
+        let offset = self.offset_at(position, window, cx);
+        self.select(Selections::new(vec![caret(offset)], 0), cx);
+        cx.emit(Hover::Follow(Modifiers::command()));
     }
 
     /// ⌥⇧ click: removes the caret at `offset`, or adds one there. The last caret stays.

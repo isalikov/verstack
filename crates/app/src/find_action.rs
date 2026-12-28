@@ -79,7 +79,7 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
             let empty = format!("No actions match “{text}”.");
             (sections(text, &items, &ran), empty.into())
         };
-        Chooser::new(&text, fill, window, cx)
+        Chooser::new(&text, "", fill, window, cx)
     });
     // 2.6: 600 px wide, or the width of a narrow window less 40 px.
     let width = (window.viewport_size().width - px(40.)).min(px(600.));
@@ -206,6 +206,7 @@ fn row(items: &[Item], ix: usize, terms: &[Matcher]) -> Row<usize> {
         marks: marks(item.name, &in_name),
         note,
         detail: item.group.into(),
+        right: SharedString::default(),
         keys: item.keys.clone(),
         grey: item.grey,
     }

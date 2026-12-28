@@ -128,6 +128,8 @@ impl Tab {
             Hover::Close => {
                 // A move of the caret or an edit cancels a question on its way.
                 self.asking = None;
+                self.linking = None;
+                self.check_asked(window, cx);
                 // A press in the popup takes the focus from the view: the popup stays for a selection and ⌘C.
                 if !self.popup_focus.contains_focused(window, cx) {
                     self.close_popup(cx);
@@ -136,6 +138,19 @@ impl Tab {
                     cx.notify();
                 }
             }
+            Hover::Link(at) => self.link_hover(*at, cx),
+            Hover::Follow(modifiers) => self.follow(*modifiers, window, cx),
+        }
+    }
+
+    /// The next key closes a hint: a one-line note at the caret.
+    pub(super) fn close_hint(&mut self, cx: &mut Context<Self>) {
+        if let Some(Popup {
+            body: Body::Documentation { note: true, .. },
+            ..
+        }) = &self.popup
+        {
+            self.close_popup(cx);
         }
     }
 
@@ -164,12 +179,12 @@ impl Tab {
         }
     }
 
-    fn caret(&self, cx: &mut Context<Self>) -> Option<usize> {
+    pub(super) fn caret(&self, cx: &mut Context<Self>) -> Option<usize> {
         let editor = self.editor()?.clone();
         Some(editor.update(cx, |editor, cx| editor.caret(cx)))
     }
 
-    fn version(&self, cx: &App) -> Option<Version> {
+    pub(super) fn version(&self, cx: &App) -> Option<Version> {
         let Content::File { file, .. } = &self.content else {
             return None;
         };
@@ -293,7 +308,7 @@ impl Tab {
     }
 
     /// The text of section 7 when no service answers for the file.
-    fn not_running(&self, cx: &App) -> String {
+    pub(super) fn not_running(&self, cx: &App) -> String {
         let workspace = self.workspace.as_ref().and_then(WeakEntity::upgrade);
         let services = (workspace.as_ref())
             .and_then(|workspace| workspace.read(cx).services())
@@ -303,7 +318,7 @@ impl Tab {
             .into()
     }
 
-    fn show_note(
+    pub(super) fn show_note(
         &mut self,
         anchor: usize,
         x: Option<Pixels>,
@@ -398,9 +413,10 @@ impl Tab {
         true
     }
 
-    fn close_popup(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_popup(&mut self, cx: &mut Context<Self>) {
         self.asking = None;
         if self.popup.take().is_some() {
+            self.hint_closed();
             cx.notify();
         }
     }

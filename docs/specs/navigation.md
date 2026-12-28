@@ -1,5 +1,7 @@
 # Navigation: declarations, Back and Forward, usages
 
+State: in progress. Part 1 exists since 2026-12-28: ⌘B, ⌘ with a click, a middle click, the ⌘ hover, ⇧⌘B, ⌥⌘B, Show Usages ⌥⌘F7, the chooser at the caret, Back and Forward (section 4), and the lock of library and generated files with banners B7 and B8 (section 3). We checked them in the application on a sample crate, but not banner B8 and not mouse buttons 4 and 5. Planned: Find Usages ⌥F7 with the Find tool window and ⌥F7 in the chooser (part 2), the highlight of usages ⇧⌘F7 and ⌘F7 (part 3).
+
 Stage 2, step 4 of the [roadmap](../ROADMAP.md). The person goes from a name to its declaration, its type and its implementations. Back and Forward return through the places. Find Usages lists all usages of a name, and the usages of the name at the caret are highlighted. The path to the server is in [language-server.md](language-server.md), section 7.
 
 Marks: **Proposal**: our decision, not a fact of another product. **Later**: not in step 4; the table "Step 4 and later" says what the person loses. Codes in square brackets point to "Sources". We read rust-analyzer at tag `1.101.0` of rust-lang/rust (`src/tools/rust-analyzer`), GPUI 0.3.0 and `gpui_platform_macos` 0.3.0 in `~/.cargo/registry`. From JetBrains we read the docs of 2026.3, the macOS keymap, and the registry and advanced settings of RustRover 2026.3.3 (build RR-263.9005.96) that is on this Mac. We did not run RustRover. We ran rust-analyzer 1.101.0 on a sample crate; section 8 has the results.
@@ -54,8 +56,9 @@ The actions are in the Navigate menu, and Show Usages in Edit | Find Usages. The
 2. After 0.5 s without an answer, a hint at the caret says "Waiting for rust-analyzer…" (language-server.md, Hang).
 3. These cancel the question: ⎋, a caret move or an edit in that view, a new navigation, or the focus going to another view or window. The future is dropped, and `lsp` sends `$/cancelRequest`.
 4. If the answer is "content modified", `lsp` asks again once, without a sign [RAdisp]. The second request goes with the texts that the server has at that time. If the asked document changed after the question, or the second answer is also "content modified", the answer is `Outdated`. `app` does not ask again: a hint says "The code changed. Try again."
-5. While the server loads, it answers an empty list at once [RAdisp] (measured in section 8). An empty answer with `complete: false` is not "no target": Verstack keeps the hint and asks again when the state becomes Ready (proposal). `NotReady` after `can` gave `Yes` means the same: the document has edits that wait until the server loads. A non-empty answer works at once.
-6. If the service is stopped, failed, not installed or in Safe Mode, a hint names the state, for example "rust-analyzer is not running." (proposal).
+5. While the server loads, it answers an empty list at once [RAdisp] (measured in section 8). An empty answer with `complete: false` is not "no target": Verstack keeps the hint and asks again when the state becomes Ready (proposal). `NotReady` after `can` gave `Yes` means the same: the document has edits that wait until the server loads. A non-empty answer works at once. If the state is Ready already when such an answer comes, Verstack asks again at once: `complete` has the state at the time of the question, and `lsp` can leave out all places. If that answer is also empty and not complete, the hint says "No … here." (decision of the lead).
+6. While a question waits for Ready, the close of its hint cancels it, so that the window does not jump later without a sign. The question of item 1 keeps its rule: a scroll closes the hint but does not cancel the question (decision of the lead).
+7. If the service is stopped, failed, not installed or in Safe Mode, a hint names the state, for example "rust-analyzer is not running." (proposal).
 
 A **hint** is a popup of one line near the caret. The next key, click or scroll closes it (proposal).
 
@@ -70,7 +73,7 @@ A **hint** is a popup of one line near the caret. The next key, click or scroll 
 
 **On the declaration.** rust-analyzer answers ⌘B on a declaration with that declaration: the target is the asked word [measured]. Rule: if each target is in the same document and its name range holds the asked offset, the person is on the declaration. Show Usages then gives: no usage, the hint "No usages of “‹name›” found."; one usage, go there; more, the chooser with one row per usage [WSN]. ⌥F7 in this chooser runs Find Usages for the same name (proposal). The `fn` keyword also gives itself as the target, so ⌘B on `fn` shows the usages that the server gives for it.
 
-**Rows of the chooser.** The main text is the line of the target, without its indent, with the name range marked. A line longer than 200 characters shows 100 characters on each side of the name, cut at grapheme boundaries. `app` makes this text, as for the rows of Find (5.2). The detail is the path from the project root, or the library name (section 3). The right text is the line number. Rows are in this order: files of the project, then other files; by path; by line (proposal). Typing filters the rows by the line text and the path. 66 implementations of `String` came in one answer of 27 KB [measured]; the chooser draws only the visible rows.
+**Rows of the chooser.** The main text is the line of the target, without its indent, with the name range marked. A line longer than 200 characters shows 100 characters on each side of the name, cut at grapheme boundaries. `app` makes this text, as for the rows of Find (5.2). The detail is the path from the project root, or the library name (section 3). The right text is the line number. The empty field says what the list is, in the words of the header of Find (5.2): "Usages of “target”: 3", "Implementations of “area”: 2", "Declarations of “x”: 2" (decision of the lead). Rows are in this order: files of the project, then other files; by path; by line (proposal). Typing filters the rows by the line text and the path. 66 implementations of `String` came in one answer of 27 KB [measured]; the chooser draws only the visible rows.
 
 **Macros** [RAnav] [measured]:
 
@@ -100,7 +103,7 @@ A target in another file comes as a line and a column on disk, and Verstack clip
 - If the answer has a target, the server also gives the range of the asked word. That range gets an underline and the link colour `#61afef` of the theme. The pointer becomes a hand [WSN]. Without a target there is no underline [I105805]. With `complete: false` there is no underline.
 - The underline goes when ⌘ goes up, when the mouse leaves the range, on an edit, a scroll, or a change of focus.
 - A click on the underlined range first moves the caret there, as a click does, then acts as the key of 2.1 (proposal). So Back returns to the clicked name. A ⌘ click without an underline is a plain click and shows no hint.
-- Step 4 shows no tooltip on ⌘ (Later). A later tooltip never covers the name [I29509].
+- Step 4 shows no tooltip on ⌘ (Later). A later tooltip never covers the name [I29509]. While the keys of a link are held, a rest of the mouse opens no Quick Documentation. A popup that is open already stays by its own rules (decision of the lead).
 - Answers come in about 1 ms after the first question [measured], so the underline needs no delay. The first question after Ready took 0.39 s on the sample crate and 0.85 s on this repository (language-server.md).
 
 GPUI gives the modifiers with each mouse move and as a separate event, and the pointer style `PointingHand` [GP].
@@ -164,6 +167,7 @@ GPUI 0.3.0 gives buttons 4 and 5 and the swipe of such mice as navigation button
 - Caret moves by keys, by clicks and by scrolls record nothing.
 - A preview tab that the person only looks at records nothing. Its place records when its view gets the focus [I118445].
 - Back saves the current place and goes to the place before it. Forward goes to the place after it.
+- The newest jump, Back or Forward wins. While a place opens, the person is at that place in the history: a second Back does not save the view of the last focus into it. A place that opens after a newer go came opens nothing (decision of the lead).
 
 **Going to a place.** Back and Forward open the place by 2.4, in the split of the place. If that split is gone, they use the active split. They activate that split and focus its view, as JetBrains does [I59696]. The caret goes to the saved position, and the view scrolls so the caret line is at its saved height [I168211].
 
@@ -274,6 +278,7 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 | External Libraries in the Project tool window | reaches library files only by jumps |
 | Expand Macro; Go to Super Method ⌘U; a force click | reads macro bodies |
 | A setting for usages at the caret | cannot turn the highlight off |
+| The name of the `impl` or the module in a row of the chooser, when we have a structure of the file | two implementations in one file give rows that differ only in the line number |
 
 ## Contract
 

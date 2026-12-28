@@ -1,9 +1,13 @@
 //! What the mouse does over a view, for the popups of its owner: the problem popup, the messages of a stripe mark and
-//! Quick Documentation. Sections 2, 3 and 9 of `docs/specs/diagnostics.md`.
+//! Quick Documentation (sections 2, 3 and 9 of `docs/specs/diagnostics.md`), and the link under the mouse while ⌘ is
+//! held (2.5 of `docs/specs/navigation.md`).
 
+use std::ops::Range;
 use std::time::Duration;
 
-use gpui_kit::{App, Bounds, Context, EventEmitter, Pixels, Point, Task, Window, px, size};
+use gpui_kit::{
+    App, Bounds, Context, EventEmitter, Modifiers, Pixels, Point, Task, Window, px, size,
+};
 use verstack_language::Diagnostic;
 use verstack_text::Version;
 
@@ -30,6 +34,27 @@ pub enum Hover {
     Visited(usize),
     /// An edit, a move of the carets, a scroll, a press of the mouse or a loss of focus.
     Close,
+    /// ⌘, ⇧⌘ or ⌥⌘ is held while the mouse is over the character at this offset. `None`: not any more. The owner
+    /// asks where the name goes, and calls [`Editor::set_link`] if it goes somewhere.
+    Link(Option<(usize, Modifiers)>),
+    /// A click on the link with these keys, or a middle click, which gives ⌘. The caret is at the click now.
+    Follow(Modifiers),
+}
+
+/// The underlined name under the mouse.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Link {
+    pub range: Range<usize>,
+    pub version: Version,
+    pub modifiers: Modifiers,
+}
+
+/// ⌘ alone, ⇧⌘ or ⌥⌘: the keys of the three questions of 2.1.
+fn asks(modifiers: Modifiers) -> bool {
+    modifiers.platform
+        && !modifiers.control
+        && !modifiers.function
+        && !(modifiers.alt && modifiers.shift)
 }
 
 impl EventEmitter<Hover> for Editor {}
@@ -53,6 +78,7 @@ impl Editor {
     pub(crate) fn mouse_move(
         &mut self,
         position: Point<Pixels>,
+        modifiers: Modifiers,
         hovered: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -68,6 +94,7 @@ impl Editor {
             };
             cx.emit(Hover::Moved(offset));
         }
+        self.link_keys(modifiers, cx);
         // Each move starts the wait again: the mouse rests only when it stops.
         let version = self.buffer.read(cx).document().version();
         self.rest = match target {
@@ -86,6 +113,8 @@ impl Editor {
             return;
         }
         match target {
+            // While the keys of a link are held, the rest gives no documentation (2.5).
+            Target::Text(_) if self.link_at.is_some() => {}
             Target::Text(offset) => {
                 if version == self.buffer.read(cx).document().version() {
                     cx.emit(Hover::Rested(offset));
@@ -156,6 +185,63 @@ impl Editor {
     /// The popups of the owner close. A mouse that rests must move before one opens again.
     pub(super) fn close_popups(&mut self, cx: &mut Context<Self>) {
         self.rest = Task::ready(());
+        // The next move asks for the link again, also over the same character.
+        self.link_at = None;
+        if self.link.take().is_some() {
+            cx.notify();
+        }
         cx.emit(Hover::Close);
+    }
+
+    /// Tells the owner where the mouse is while the keys of a link are held: after a move or a change of the keys.
+    pub(crate) fn link_keys(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let at = match self.hover {
+            Some(Target::Text(offset)) if asks(modifiers) => Some((offset, modifiers)),
+            _ => None,
+        };
+        if at == self.link_at {
+            return;
+        }
+        self.link_at = at;
+        let keep = |link: &Link| {
+            at.is_some_and(|(offset, keys)| keys == link.modifiers && link.range.contains(&offset))
+        };
+        if self.link.as_ref().is_some_and(|link| !keep(link)) {
+            self.link = None;
+            cx.notify();
+        }
+        cx.emit(Hover::Link(at));
+    }
+
+    /// Underlines `range` of the text at `version`: the name under the mouse goes somewhere with the question of
+    /// `modifiers`. Nothing changes if the mouse or the keys moved on since the question.
+    pub fn set_link(
+        &mut self,
+        range: Range<usize>,
+        version: Version,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync(cx);
+        let now = self
+            .link_at
+            .is_some_and(|(offset, keys)| keys == modifiers && range.contains(&offset));
+        if now && version == self.buffer.read(cx).document().version() {
+            self.link = Some(Link {
+                range,
+                version,
+                modifiers,
+            });
+            cx.notify();
+        }
+    }
+
+    /// The link under a click with these keys, if the click is on it.
+    pub(super) fn link_under(&self, offset: usize, modifiers: Modifiers, cx: &App) -> bool {
+        self.link.as_ref().is_some_and(|link| {
+            link.modifiers == modifiers
+                && link.version == self.buffer.read(cx).document().version()
+                && link.range.contains(&offset)
+        })
     }
 }

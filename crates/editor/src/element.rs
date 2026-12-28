@@ -74,6 +74,8 @@ pub(crate) struct Paint<'a> {
 pub(crate) struct Look {
     pub grey: bool,
     pub strikethrough: bool,
+    /// The name under the mouse while ⌘ is held: the link colour and an underline.
+    pub link: bool,
 }
 
 impl LineShape {
@@ -247,6 +249,7 @@ impl LineShape {
                     .fold(Look::default(), |all, (_, look)| Look {
                         grey: all.grey || look.grey,
                         strikethrough: all.strikethrough || look.strikethrough,
+                        link: all.link || look.link,
                     });
                 let mut font = style.font.clone();
                 if kind.italic {
@@ -258,13 +261,15 @@ impl LineShape {
                 (len > 0).then(|| TextRun {
                     len,
                     font,
-                    color: if look.grey {
+                    color: if look.link {
+                        style.link
+                    } else if look.grey {
                         style.weak_warning
                     } else {
                         kind.color
                     },
                     background_color: None,
-                    underline: kind.underline.then_some(UnderlineStyle {
+                    underline: (kind.underline || look.link).then_some(UnderlineStyle {
                         thickness: px(1.),
                         color: None,
                         wavy: false,
@@ -396,6 +401,8 @@ pub(crate) struct EditorElement {
 pub(crate) struct Prepaint {
     hitbox: Hitbox,
     text_hitbox: Hitbox,
+    /// Over the link, for the hand.
+    link_hitbox: Option<Hitbox>,
     frame: Rc<Frame>,
     colors: Colors,
     current_line: Option<Bounds<Pixels>>,
@@ -550,7 +557,11 @@ fn layout(
     if editor.autoscroll {
         let line_top = primary_line as f64 * height as f64;
         let hidden = line_top < y || line_top + height as f64 > y + view_height as f64;
-        if editor.center && hidden {
+        if let Some(below) = editor.height {
+            // A smaller view, or a caret line that was off the screen, still shows the whole line.
+            let below = f32::from(below).min(view_height - height).max(0.);
+            y = line_top - below as f64;
+        } else if editor.center && hidden {
             y = line_top + (height - view_height) as f64 / 2.;
         } else {
             let top = (primary_line as f64 - MARGIN_LINES) * height as f64;
@@ -587,6 +598,7 @@ fn layout(
         editor.scroll.left = f32::from(left);
         editor.autoscroll = false;
         editor.center = false;
+        editor.height = None;
     }
     let widest = cell * buffer.widest() as f32;
     let max_left = (widest + cell * MARGIN_COLUMNS - view_width).max(px(0.));
@@ -634,17 +646,28 @@ fn layout(
         .iter()
         .flat_map(|set| ranges.iter().flat_map(|range| set.touching(range.clone())))
         .collect();
-    let looks: Vec<(Range<usize>, Look)> = problems
+    let link = (editor.link.as_ref())
+        .filter(|link| link.version == snapshot.version())
+        .map(|link| link.range.clone());
+    let mut looks: Vec<(Range<usize>, Look)> = problems
         .iter()
         .filter(|(_, item)| item.unused || item.deprecated)
         .map(|(range, item)| {
             let look = Look {
                 grey: item.unused,
                 strikethrough: item.deprecated,
+                link: false,
             };
             (range.clone(), look)
         })
         .collect();
+    if let Some(link) = &link {
+        let look = Look {
+            link: true,
+            ..Look::default()
+        };
+        looks.push((link.clone(), look));
+    }
     let shapes: Vec<LineShape> = lines
         .clone()
         .map(|line| {
@@ -785,6 +808,7 @@ fn layout(
         }
         selections.extend(parts(start, end));
     }
+    let link_bounds = link.and_then(|link| parts(link.start, link.end).first().copied());
 
     // A bar 2 px wide at an offset of a visible line, as for an empty match.
     let bar = |offset: usize| {
@@ -974,6 +998,8 @@ fn layout(
         weak_warning: style.weak_warning,
     };
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
+    let link_hitbox =
+        link_bounds.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal));
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
     editor.find_frame(ask.unwrap_or_default(), &snapshot, cx);
@@ -985,6 +1011,7 @@ fn layout(
     Prepaint {
         hitbox,
         text_hitbox,
+        link_hitbox,
         frame,
         colors,
         current_line,
@@ -1141,16 +1168,33 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
 
 fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
     window.set_cursor_style(CursorStyle::IBeam, &prepaint.text_hitbox);
+    if let Some(link) = &prepaint.link_hitbox {
+        window.set_cursor_style(CursorStyle::PointingHand, link);
+    }
     let hitbox = prepaint.hitbox.clone();
     window.on_mouse_event({
         let editor = editor.clone();
         let hitbox = hitbox.clone();
+        let text = prepaint.text_hitbox.clone();
         move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+            if !phase.bubble() {
+                return;
+            }
+            if event.button == MouseButton::Left && hitbox.is_hovered(window) {
                 editor.update(cx, |editor, cx| editor.mouse_down(event, window, cx));
+                cx.stop_propagation();
+            } else if event.button == MouseButton::Middle && text.is_hovered(window) {
+                editor.update(cx, |editor, cx| {
+                    editor.middle_click(event.position, window, cx)
+                });
                 cx.stop_propagation();
             }
         }
+    });
+    // Only while the view has the focus: GPUI gives a change of the keys to the focused elements.
+    window.on_modifiers_changed({
+        let editor = editor.clone();
+        move |event, _, cx| editor.update(cx, |editor, cx| editor.link_keys(event.modifiers, cx))
     });
     window.on_mouse_event({
         let editor = editor.clone();
@@ -1168,7 +1212,7 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
             let hovered = hitbox.is_hovered(window) && !event.dragging();
             if hovered || editor.read(cx).hovering() {
                 editor.update(cx, |editor, cx| {
-                    editor.mouse_move(event.position, hovered, window, cx)
+                    editor.mouse_move(event.position, event.modifiers, hovered, window, cx)
                 });
             }
         }

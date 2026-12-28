@@ -29,6 +29,8 @@ pub struct EditorStyle {
     pub error: Hsla,
     pub warning: Hsla,
     pub weak_warning: Hsla,
+    /// The text and the underline of a name under the mouse while ⌘ is held.
+    pub link: Hsla,
     /// A kind without a style has the colour of `text`.
     pub highlights: HashMap<Highlight, KindStyle>,
     /// Use a monospace font with an italic and a bold of the same width: the remembered column counts cells.

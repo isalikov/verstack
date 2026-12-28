@@ -6,6 +6,9 @@ use verstack_editor::actions as editor;
 
 use crate::find_action::FindAction;
 use crate::find_bar;
+use crate::navigate::{
+    Back, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+};
 use crate::services::{ShowLog, TrustProject};
 use crate::tool_window::OpenInRightSplit;
 use crate::workspace::{
@@ -76,6 +79,7 @@ impl Name {
 /// All names, the menu items in the order of the menus.
 pub fn table() -> Vec<Name> {
     const FIND: &str = "Edit | Find";
+    const USAGES: &str = "Edit | Find Usages";
     const TOOLS: &str = "View | Tool Windows";
     const TABS: &str = "Window | Editor Tabs";
     vec![
@@ -115,6 +119,7 @@ pub fn table() -> Vec<Name> {
         .words(&["Quick Add Next"]),
         menu(FIND, "Select All Occurrences", editor::SelectAllOccurrences)
             .words(&["Quick Find All"]),
+        menu(USAGES, "Show Usages", ShowUsages).words(&["Go to Reference"]),
         menu(
             "Edit",
             "Duplicate Line or Selection",
@@ -128,7 +133,16 @@ pub fn table() -> Vec<Name> {
         menu(TOOLS, "Problems", ActivateProblemsToolWindow),
         menu("View", "Quick Documentation", editor::QuickDocumentation).separated(),
         menu("View", "Error Description", editor::ErrorDescription),
-        menu("Navigate", "Select In…", SelectIn).words(&["Reveal in Side Bar"]),
+        menu("Navigate", "Back", Back).words(&["Jump Back"]),
+        menu("Navigate", "Forward", Forward).words(&["Jump Forward"]),
+        menu("Navigate", "Go to Declaration or Usages", GoToDeclaration)
+            .separated()
+            .words(&["Go to Definition"]),
+        menu("Navigate", "Go to Implementation(s)", GoToImplementation),
+        menu("Navigate", "Go to Type Declaration", GoToTypeDeclaration),
+        menu("Navigate", "Select In…", SelectIn)
+            .separated()
+            .words(&["Reveal in Side Bar"]),
         menu(
             "Navigate",
             "Next Highlighted Error",

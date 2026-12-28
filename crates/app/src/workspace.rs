@@ -1,6 +1,8 @@
 //! The window: the Project tool window and the editor area with its splits. Sections 1, 3 and 4 of
 //! `docs/specs/window.md`.
 
+mod places;
+
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -19,7 +21,7 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 use gpui_kit::component::{Theme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{Editor, EditorStyle};
+use verstack_editor::{Buffer, Editor, EditorStyle};
 use verstack_language::At;
 use verstack_project::Change;
 
@@ -27,7 +29,9 @@ use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenError, OpenFile, Reason, Unsaved, reason};
 use crate::find_action::{self, FindAction};
 use crate::find_bar;
+use crate::history::History;
 use crate::layout::{Layout, Node, Side, SplitId};
+use crate::navigate::{Back, Forward};
 use crate::new_file::{self, Kind};
 use crate::problems_window::{ProblemsWindow, Which};
 use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, TrustProject};
@@ -151,6 +155,11 @@ pub struct Workspace {
     cannot_save: HashSet<EntityId>,
     /// The language services of the project. `None` without a project.
     services: Option<Entity<Services>>,
+    /// The places of Back and Forward, the tab whose view had the focus last, and a subscription to the edits of
+    /// each open document, which move the places.
+    history: History,
+    here: WeakEntity<Tab>,
+    edits: HashMap<EntityId, (WeakEntity<Buffer>, Subscription)>,
     /// Holds the watcher of the project folder.
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -228,6 +237,9 @@ impl Workspace {
             preview: Preview::default(),
             cannot_save: HashSet::new(),
             services: None,
+            history: History::default(),
+            here: WeakEntity::new_invalid(),
+            edits: HashMap::new(),
             _watch: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -509,12 +521,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The open of a row of Problems is a jump (navigation.md, section 4).
+        let arrival = at.map(|at| Arrival {
+            at,
+            height: None,
+            go: Go::Jump,
+        });
+        self.open_at(path, focus, right, arrival, window, cx);
+    }
+
+    /// [`Workspace::open`] that puts the caret at the arrival and tells the history.
+    fn open_at(
+        &mut self,
+        path: PathBuf,
+        focus: bool,
+        right: bool,
+        arrival: Option<Arrival>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let read = self
             .documents
             .update(cx, |documents, cx| documents.open(path.clone(), false, cx));
+        let going = arrival.as_ref().map(|_| self.history.opening());
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             this.update_in(cx, |this, window, cx| {
+                // A newer jump, Back or Forward came first: this place opens nothing in front of it.
+                if let Some(going) = going
+                    && !this.history.opened(going)
+                {
+                    if let Ok(file) = &read {
+                        this.forget(file, cx);
+                    }
+                    return;
+                }
                 // The split that gets the file. `None`: a new split on the right.
                 let active = this.layout.active_split().id;
                 let target = if right {
@@ -541,13 +582,16 @@ impl Workspace {
                             tab.keep(cx);
                         });
                         this.activate(&tab, focus, window, cx);
-                        if let Some(at) = &at
-                            && let Some(editor) = tab.read(cx).editor().cloned()
-                        {
-                            editor.update(cx, |editor, cx| editor.go_to_place(at, cx));
+                        if let Some(arrival) = arrival {
+                            this.arrive(&tab, arrival, cx);
                         }
                     }
                     Err(error) => {
+                        if let Some(arrival) = &arrival
+                            && this.not_arrived(path.clone(), &error.0, arrival.go, window, cx)
+                        {
+                            return;
+                        }
                         let reason: SharedString = error.to_string().into();
                         if let Some(tab) = found(this, cx, &|tab| tab.path() == path) {
                             tab.update(cx, |tab, cx| {
@@ -836,31 +880,30 @@ impl Workspace {
                 window,
                 |this, tab, open: &tab::OpenPlace, window, cx| {
                     let place = open.0.clone();
-                    // A target in the same document only moves the caret, and the tab keeps its state (3.1).
-                    let editor = (tab.read(cx).file())
-                        .filter(|file| file.read(cx).real() == place.path)
-                        .and(tab.read(cx).editor().cloned());
-                    match editor {
-                        Some(editor) => {
-                            editor.update(cx, |editor, cx| editor.go_to_place(&place.at, cx));
-                            tab.update(cx, |tab, cx| tab.focus(window, cx));
-                        }
-                        None => this.open(place.path, true, false, Some(place.at), window, cx),
-                    }
+                    // The jump leaves the tab that asked. An inactive window gets no focus events.
+                    this.here = tab.downgrade();
+                    let arrival = Arrival {
+                        at: place.at,
+                        height: None,
+                        go: Go::Jump,
+                    };
+                    this.go_to(place.path, None, arrival, window, cx);
                 },
             ),
         ];
-        // Focus in a view makes its tab and its split active (section 4).
+        // Focus in a view makes its tab and its split active (section 4), and records a place of the history.
         if let Some(editor) = tab.read(cx).editor() {
             let focus = editor.read(cx).focus_handle(cx);
             let tab = tab.clone();
             subscriptions.push(cx.on_focus_in(&focus, window, move |this, window, cx| {
+                this.entered(&tab, cx);
                 if this.layout.activate(&tab) {
                     this.update_title(window, cx);
                     cx.notify();
                 }
             }));
         }
+        self.follow_edits(tab, cx);
         self.tab_subscriptions
             .insert(tab.entity_id(), subscriptions);
     }
@@ -943,6 +986,7 @@ impl Workspace {
     /// closed tab had focus, the new active tab gets it.
     pub fn remove_tab(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = tab.read(cx).has_focus(window, cx);
+        self.leave(tab, cx);
         self.layout.remove(tab);
         self.tab_subscriptions.remove(&tab.entity_id());
         if let Some(file) = tab.read(cx).file().cloned() {
@@ -1066,6 +1110,14 @@ impl Workspace {
             tool_window.update(cx, |tool_window, cx| tool_window.reveal(&path, cx));
         }
         cx.notify();
+    }
+
+    /// A file outside the root, as a library source, is not in the Project tool window.
+    fn outside_root(&self, cx: &App) -> Option<Entity<Tab>> {
+        let tab = self.active()?;
+        let real = tab.read(cx).file()?.read(cx).real().to_path_buf();
+        let root = self.root()?;
+        (!real.starts_with(root)).then(|| tab.clone())
     }
 
     /// New… ⌘N (2.7): the list File, Directory, then the field of the name, for the folder that is selected in the
@@ -1526,6 +1578,7 @@ fn editor_style(cx: &App) -> EditorStyle {
         error: colors.error,
         warning: colors.warning,
         weak_warning: colors.weak_warning,
+        link: theme.link,
         highlights: theme::highlights(cx),
         font: font(theme.mono_font_family.clone()),
         font_size,
@@ -1604,96 +1657,120 @@ impl Render for Workspace {
         let has_tab = split.active().is_some();
         let tabs = split.tabs.len();
         let splits = self.layout.splits().len();
-        let root = v_flex()
-            .size_full()
-            .track_focus(&self.focus_handle)
-            .when(has_tab, |root| {
-                root.on_action(
-                    cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)),
-                )
-                .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
-                    this.close_in_split(false, window, cx)
+        let root =
+            v_flex()
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .when(has_tab, |root| {
+                    root.on_action(
+                        cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                        this.close_in_split(false, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                        this.split_active(Side::Right, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                        this.split_active(Side::Bottom, window, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &SelectIn, window, cx| match this.outside_root(cx) {
+                            Some(tab) => tab.update(cx, |tab, cx| {
+                                tab.hint("The file is outside the project.", cx)
+                            }),
+                            None => this.select_in(window, cx),
+                        },
+                    ))
+                })
+                .when(tabs > 1, |root| {
+                    root.on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                        this.close_in_split(true, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectNextTab, window, cx| {
+                        this.select_tab(1, window, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &SelectPreviousTab, window, cx| this.select_tab(-1, window, cx),
+                    ))
+                })
+                .when(self.history.can_back(), |root| {
+                    root.on_action(
+                        cx.listener(|this, _: &Back, window, cx| this.step(true, window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Back),
+                        cx.listener(|this, _, window, cx| this.step(true, window, cx)),
+                    )
+                })
+                .when(self.history.can_forward(), |root| {
+                    root.on_action(
+                        cx.listener(|this, _: &Forward, window, cx| this.step(false, window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Forward),
+                        cx.listener(|this, _, window, cx| this.step(false, window, cx)),
+                    )
+                })
+                .when(splits > 1, |root| {
+                    root.on_action(cx.listener(|this, _: &NextSplitter, window, cx| {
+                        this.select_split(1, window, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
+                    ))
+                })
+                // With one split the two actions above have no handler, and GPUI gives the key to the input system of
+                // macOS. Its key bindings have no command for ⇧⌥⇥, so a typed character is possible. Only keys that no
+                // handler took come here.
+                .on_key_down(|event, _, cx| {
+                    let keys = &event.keystroke;
+                    if keys.key == "tab" && keys.modifiers.alt && !keys.modifiers.control {
+                        cx.stop_propagation();
+                    }
+                })
+                .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                    close::close_window(this, Ending::Window, window, cx);
                 }))
-                .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                    this.split_active(Side::Right, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                    this.split_active(Side::Bottom, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectIn, window, cx| this.select_in(window, cx)))
-            })
-            .when(tabs > 1, |root| {
-                root.on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
-                    this.close_in_split(true, window, cx)
+                .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
+                .on_action(cx.listener(|this, _: &FindAction, window, cx| {
+                    find_action::open(this, window, cx)
                 }))
                 .on_action(
-                    cx.listener(|this, _: &SelectNextTab, window, cx| {
-                        this.select_tab(1, window, cx)
+                    cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
+                        this.activate_tool(Tool::Project, window, cx)
                     }),
                 )
-                .on_action(cx.listener(
-                    |this, _: &SelectPreviousTab, window, cx| this.select_tab(-1, window, cx),
-                ))
-            })
-            .when(splits > 1, |root| {
-                root.on_action(cx.listener(|this, _: &NextSplitter, window, cx| {
-                    this.select_split(1, window, cx)
+                .on_action(
+                    cx.listener(|this, _: &ActivateProblemsToolWindow, window, cx| {
+                        this.activate_tool(Tool::Problems, window, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &ShowFileProblems, window, cx| {
+                    this.show_file_problems(window, cx)
                 }))
-                .on_action(cx.listener(
-                    |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
-                ))
-            })
-            // With one split the two actions above have no handler, and GPUI gives the key to the input system of
-            // macOS. Its key bindings have no command for ⇧⌥⇥, so a typed character is possible. Only keys that no
-            // handler took come here.
-            .on_key_down(|event, _, cx| {
-                let keys = &event.keystroke;
-                if keys.key == "tab" && keys.modifiers.alt && !keys.modifiers.control {
-                    cx.stop_propagation();
-                }
-            })
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                close::close_window(this, Ending::Window, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &FindAction, window, cx| find_action::open(this, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
-                    this.activate_tool(Tool::Project, window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ActivateProblemsToolWindow, window, cx| {
-                    this.activate_tool(Tool::Problems, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ShowFileProblems, window, cx| {
-                this.show_file_problems(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &JumpToLastToolWindow, window, cx| {
-                this.jump_to_tool_window(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &HideActiveToolWindow, window, cx| {
-                this.hide_tool_window(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
-            .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
-            // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
-            .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
-                this.changed(Change::Everything, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowLog, window, cx| this.show_log(window, cx)))
-            .on_action(cx.listener(|this, _: &TrustProject, _, cx| this.trust_project(cx)))
-            .on_action(
-                cx.listener(|this, _: &CompareTextWithRustAnalyzer, window, cx| {
-                    this.compare_text(window, cx)
-                }),
-            );
+                .on_action(cx.listener(|this, _: &JumpToLastToolWindow, window, cx| {
+                    this.jump_to_tool_window(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &HideActiveToolWindow, window, cx| {
+                    this.hide_tool_window(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
+                .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
+                // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
+                .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
+                    this.changed(Change::Everything, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ShowLog, window, cx| this.show_log(window, cx)))
+                .on_action(cx.listener(|this, _: &TrustProject, _, cx| this.trust_project(cx)))
+                .on_action(
+                    cx.listener(|this, _: &CompareTextWithRustAnalyzer, window, cx| {
+                        this.compare_text(window, cx)
+                    }),
+                );
         if let Some(notice) = &self.notice {
             return root.child(
                 Empty::new()
@@ -1752,3 +1829,5 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests;
+
+pub use places::{Arrival, Go};

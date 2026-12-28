@@ -2,6 +2,7 @@
 //! in two splits can show one file. Sections 3, 4, 5.5 and 6 of `docs/specs/window.md`, and the find bar of
 //! `docs/specs/editing.md`.
 
+mod navigate;
 mod popup;
 
 use std::path::{Path, PathBuf};
@@ -13,14 +14,15 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::actions::{ErrorDescription, QuickDocumentation};
+use verstack_editor::actions::{ErrorDescription, Escape, QuickDocumentation};
 use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Hover, Notice};
-use verstack_language::{Diagnostic, Place};
+use verstack_language::{Diagnostic, Origin, Place, Question};
 use verstack_text::StepId;
 
 use crate::close::Questions;
 use crate::documents::{Disk, Documents, FileState, OUTSIDE_CRATES, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
+use crate::navigate::{GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages};
 use crate::theme;
 use crate::workspace::{ShowFileProblems, Workspace};
 
@@ -59,6 +61,10 @@ pub struct Tab {
     popup_focus: FocusHandle,
     /// The question for Quick Documentation on its way.
     asking: Option<popup::Asking>,
+    /// The question of navigation at the caret, the question of the link under the mouse, and the chooser of places.
+    asked: Option<navigate::Asked>,
+    linking: Option<navigate::Linking>,
+    choosing: Option<navigate::Choosing>,
     /// A preview tab (3.1 of `docs/specs/window.md`). The task gives the document to the services after
     /// [`ANNOUNCE`].
     preview: Option<Task<()>>,
@@ -135,6 +141,9 @@ impl Tab {
             tip: None,
             popup_focus,
             asking: None,
+            asked: None,
+            linking: None,
+            choosing: None,
             preview: None,
             loading: None,
             _subscriptions: subscriptions,
@@ -154,6 +163,9 @@ impl Tab {
             tip: None,
             popup_focus: cx.focus_handle(),
             asking: None,
+            asked: None,
+            linking: None,
+            choosing: None,
             preview: None,
             loading: None,
             _subscriptions: Vec::new(),
@@ -258,6 +270,7 @@ impl Tab {
             .find
             .as_ref()
             .is_some_and(|bar| bar.read(cx).contains_focus(window, cx))
+            || self.chooser_focused(window, cx)
     }
 
     /// ⌘F and ⌘R. An open bar switches its mode and takes the new seed.
@@ -427,13 +440,19 @@ impl Tab {
                 cx,
             )),
         }
-        if state.read_only {
-            banners.push(banner(
-                Level::Info,
-                format!("“{name}” is read-only. Verstack cannot change it."),
-                Vec::new(),
-                cx,
-            ));
+        // B7 and B8 of `docs/specs/navigation.md`, section 3, in place of the banner of a read-only file.
+        let read_only = match &state.origin {
+            Origin::Library(library) => Some(format!(
+                "“{name}” is a file of the library {library}. Verstack does not change libraries."
+            )),
+            Origin::Generated => Some(format!(
+                "Cargo generated “{name}”. Verstack does not change it, because the next build replaces it."
+            )),
+            Origin::Other => (state.read_only)
+                .then(|| format!("“{name}” is read-only. Verstack cannot change it.")),
+        };
+        if let Some(text) = read_only {
+            banners.push(banner(Level::Info, text, Vec::new(), cx));
         }
         // B6 of `docs/specs/diagnostics.md`, section 7. The fix that adds `mod` comes with the context actions.
         if state.outside_crates {
@@ -589,6 +608,7 @@ fn ask_undo_reload(
 impl Render for Tab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drop_old_popup(window, cx);
+        self.drop_old_chooser(window, cx);
         let message = |text: String| {
             div()
                 .size_full()
@@ -631,6 +651,29 @@ impl Render for Tab {
             .on_action(
                 cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
             )
+            .when(self.navigates(cx), |tab| {
+                tab.on_action(cx.listener(|this, _: &GoToDeclaration, window, cx| {
+                    this.navigate(Question::Declaration, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GoToTypeDeclaration, window, cx| {
+                    this.navigate(Question::TypeDeclaration, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GoToImplementation, window, cx| {
+                    this.navigate(Question::Implementation, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ShowUsages, window, cx| {
+                    this.navigate(Question::Usages, window, cx)
+                }))
+            })
+            // ⎋ first cancels a question at the caret.
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if !this.cancel_asked(cx) {
+                    cx.propagate();
+                }
+            }))
+            // The next key closes a hint. A key of an action closes it through the view, if the action moves the
+            // caret or edits.
+            .on_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.close_hint(cx)))
             .children(self.banners(&file, cx))
             .children(self.find.clone())
             .child(
@@ -641,6 +684,7 @@ impl Render for Tab {
                     .child(editor.clone())
                     .children(file.read(cx).sign(cx).map(|sign| sign_element(sign, cx)))
                     .children(self.popup_element(&editor, window, cx))
+                    .children(self.chooser_element(&editor, window, cx))
                     .children(self.tip_element(cx)),
             )
             .into_any_element()

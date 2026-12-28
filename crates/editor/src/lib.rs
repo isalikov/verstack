@@ -24,7 +24,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 
-pub use buffer::Buffer;
+pub use buffer::{Buffer, offset_in};
 pub use editor::{AskUndoReload, CloseFind, Editor, FindState, Hover, Notice, Seed};
 pub use style::{EditorStyle, KindStyle};
 

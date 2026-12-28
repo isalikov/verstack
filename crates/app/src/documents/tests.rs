@@ -77,6 +77,7 @@ fn style() -> EditorStyle {
         error: Hsla::default(),
         warning: Hsla::default(),
         weak_warning: Hsla::default(),
+        link: Hsla::default(),
         highlights: HashMap::new(),
         font: font("Menlo"),
         font_size: px(13.),

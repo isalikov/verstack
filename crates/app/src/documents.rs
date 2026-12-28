@@ -20,7 +20,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription
 use verstack_editor::Buffer;
 use verstack_language::{
     Ask, At, Diagnostic, Documentation, Edited, FileDiagnostics, Health, LanguageService,
-    Languages, Place, Severity, State, Status,
+    Languages, Origin, Place, Severity, State, Status,
 };
 use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
 use verstack_syntax::Language;
@@ -129,6 +129,8 @@ pub struct OpenFile {
     quiet: bool,
     outside_crates: bool,
     over_limit: Option<usize>,
+    /// A library source or a generated file is read-only (section 3 of `docs/specs/navigation.md`).
+    origin: Origin,
     _buffer: Subscription,
     _edits: Subscription,
 }
@@ -150,6 +152,8 @@ pub struct FileState {
     /// Banner B9: the limit in bytes of the language of the file, when the file was larger and opened without
     /// colours.
     pub over_limit: Option<usize>,
+    /// Banners B7 and B8 in place of the banner of a read-only file.
+    pub origin: Origin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,9 +301,14 @@ impl Documents {
                 let found = Language::of_path(&path, &saved);
                 let language = found.filter(|language| saved.len() <= language.limit());
                 let over_limit = found.filter(|_| language.is_none()).map(Language::limit);
+                let origin = (this.languages.borrow().of(&real))
+                    .map(|service| service.origin(&real))
+                    .find(|origin| *origin != Origin::Other)
+                    .unwrap_or(Origin::Other);
+                let read_only = !may_write || origin != Origin::Other;
                 let buffer = cx.new(|cx| {
                     let mut buffer = Buffer::new(document, language, cx);
-                    buffer.set_read_only(!may_write, cx);
+                    buffer.set_read_only(read_only, cx);
                     buffer
                 });
                 let languages = this.languages.clone();
@@ -334,7 +343,7 @@ impl Documents {
                     known: file.disk,
                     format: file.format,
                     disk: Disk::Seen,
-                    read_only: !may_write,
+                    read_only,
                     save_error: None,
                     wanted: Wanted::default(),
                     work: None,
@@ -345,6 +354,7 @@ impl Documents {
                     answering,
                     quiet,
                     outside_crates: false,
+                    origin,
                     over_limit,
                 });
                 // A change after the read had no file to report to.
@@ -496,6 +506,14 @@ impl Documents {
         }
         self.remove(file, cx);
         true
+    }
+
+    /// The open file at a real path.
+    pub fn find(&self, real: &Path, cx: &App) -> Option<Entity<OpenFile>> {
+        self.files
+            .iter()
+            .find(|open| open.read(cx).real == real)
+            .cloned()
     }
 
     /// Closes a file that no view shows any more, after a preview tab showed it. A file with unsaved changes stays.
@@ -703,10 +721,23 @@ impl OpenFile {
         Some(service.documentation(&self.real, &snapshot, offset))
     }
 
+    /// The first service of the file that answers now.
+    pub fn service(&self) -> Option<Arc<dyn LanguageService>> {
+        let answering = self.answering.borrow();
+        (self.languages.borrow().of(&self.real))
+            .find(|service| answering.get(service.name()) == Some(&true))
+            .cloned()
+    }
+
+    /// Whether a language service handles the file, also one that does not run now.
+    pub fn handled(&self) -> bool {
+        self.languages.borrow().of(&self.real).next().is_some()
+    }
+
     /// `None` if no service answers for the file, and while banner B6 shows: nobody checks the file, so a tick would
-    /// tell a lie.
+    /// tell a lie. A library or generated file has no sign: the server gives no problems for it.
     pub fn sign(&self, cx: &App) -> Option<Sign> {
-        if self.outside_crates {
+        if self.outside_crates || self.origin != Origin::Other {
             return None;
         }
         let buffer = self.buffer.read(cx);
@@ -753,8 +784,9 @@ impl OpenFile {
             read_only: self.read_only,
             // Without unsaved changes, a failed save does not matter.
             save_error: self.save_error.clone().filter(|_| modified),
-            outside_crates: self.outside_crates,
+            outside_crates: self.outside_crates && self.origin == Origin::Other,
             over_limit: self.over_limit,
+            origin: self.origin.clone(),
         }
     }
 
@@ -887,9 +919,10 @@ impl OpenFile {
                 snapshot,
             } => {
                 if let Some(may_write) = may_write {
-                    self.read_only = !may_write;
+                    let read_only = !may_write || self.origin != Origin::Other;
+                    self.read_only = read_only;
                     self.buffer
-                        .update(cx, |buffer, cx| buffer.set_read_only(!may_write, cx));
+                        .update(cx, |buffer, cx| buffer.set_read_only(read_only, cx));
                 }
                 match found {
                     Found::Same => self.disk = Disk::Seen,

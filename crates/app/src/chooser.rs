@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::{IndexPath, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::keymap;
@@ -35,7 +36,7 @@ const PAGE: usize = 12;
 /// The height of a row.
 const ROW: Pixels = px(26.);
 
-/// One row: a main text with marks, a muted note and detail, keys at the right edge.
+/// One row: a main text with marks, a muted note and detail, a muted text and keys at the right edge.
 pub struct Row<T> {
     /// What the use gets when the person chooses the row.
     pub value: T,
@@ -46,6 +47,8 @@ pub struct Row<T> {
     pub note: Option<(SharedString, Vec<Range<usize>>)>,
     /// A muted text after the note: a group or a path.
     pub detail: SharedString,
+    /// A muted text at the right edge: a line number.
+    pub right: SharedString,
     /// The keys at the right edge. A key of more strokes shows its first stroke.
     pub keys: Vec<Keystroke>,
     /// Keys skip a grey row, and a click on it does nothing.
@@ -180,7 +183,15 @@ impl<T: 'static> ListDelegate for Rows<T> {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(div().flex_none().child(marked(&row.text, &row.marks)))
+                    // A long line of code gives the detail some room.
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.75))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(marked(&row.text, &row.marks)),
+                    )
                     .children((row.note.as_ref()).map(|(note, marks)| {
                         div()
                             .flex_none()
@@ -197,6 +208,9 @@ impl<T: 'static> ListDelegate for Rows<T> {
                             .text_color(muted)
                             .child(row.detail.clone()),
                     )
+                    .when(!row.right.is_empty(), |line| {
+                        line.child(div().flex_none().text_color(muted).child(row.right.clone()))
+                    })
                     .children(row.keys.iter().map(|key| Kbd::new(key.clone()))),
             );
         Some(item)
@@ -271,14 +285,16 @@ pub struct Chooser<T: 'static> {
 impl<T: Clone + 'static> EventEmitter<ChooserEvent<T>> for Chooser<T> {}
 
 impl<T: Clone + 'static> Chooser<T> {
+    /// `placeholder`: the text of the empty field, for example what the list is.
     pub fn new(
         text: &str,
+        placeholder: &str,
         fill: impl FnMut(&str) -> (Vec<Section<T>>, SharedString) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = InputState::new(window, cx);
+            let mut field = InputState::new(window, cx).placeholder(placeholder.to_owned());
             field.set_value(text.to_owned(), window, cx);
             field
         });
@@ -319,6 +335,16 @@ impl<T: Clone + 'static> Chooser<T> {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    /// The focus of the field, where the typing goes.
+    pub fn field_focus(&self, cx: &App) -> FocusHandle {
+        self.field.read(cx).focus_handle(cx)
+    }
+
+    /// The field or the rows have the focus: a click on a row gives it to the rows for a moment.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.field_focus(cx).is_focused(window) || self.rows.focus_handle(cx).is_focused(window)
     }
 
     /// Selects the text of the field, so that typing replaces it.
