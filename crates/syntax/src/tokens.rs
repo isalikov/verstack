@@ -10,7 +10,7 @@ use std::{collections::VecDeque, ops::Range};
 use tree_sitter::{Node, Tree};
 use verstack_text::Snapshot;
 
-use crate::{Language, highlight::is_wide};
+use crate::{Language, highlight::is_wide, select};
 
 /// The tokens of a language that the editor needs without a tree. The table is in `docs/specs/languages.md`,
 /// section 5.
@@ -149,10 +149,8 @@ pub(crate) fn context(
     let Some(before) = offset.checked_sub(1) else {
         return Context::Code;
     };
-    let mut node = tree.root_node().descendant_for_byte_range(before, offset);
     // The smallest node is at most two levels below its literal or comment: `/` in the marker of a doc comment.
-    for _ in 0..3 {
-        let Some(n) = node else { break };
+    for &n in select::path(tree, &(before..offset)).iter().rev().take(3) {
         let inside = n.start_byte() < offset && offset < n.end_byte();
         // A doc comment has its line break, and a plain one does not.
         let in_line = || {
@@ -196,7 +194,6 @@ pub(crate) fn context(
         if let Some(context) = found {
             return context;
         }
-        node = n.parent();
     }
     Context::Code
 }

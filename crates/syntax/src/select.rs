@@ -74,14 +74,17 @@ pub(crate) fn steps(
 /// The root and the nodes down to the smallest one that contains `range`, by the rule of
 /// [`Node::descendant_for_byte_range`]. One walk down: [`Node::parent`] walks down from the root at each call, and
 /// after an error the tree can be 10,000 levels deep.
-fn path<'t>(tree: &'t Tree, range: &Range<usize>) -> Vec<Node<'t>> {
+pub(crate) fn path<'t>(tree: &'t Tree, range: &Range<usize>) -> Vec<Node<'t>> {
     let mut cursor = tree.walk();
     let mut path = vec![cursor.node()];
     // A long list of children is a balanced tree of hidden nodes, and this skips the children that end before the
-    // range in it.
+    // range in it. tree-sitter 0.27.3 gives no child if it goes into a hidden node whose visible children all end
+    // before the goal, and does not try the next one, as in a TOML table with a comment. Then the walk goes from the
+    // first child.
     'down: while cursor
         .goto_first_child_for_byte(range.start.saturating_sub(1))
         .is_some()
+        || cursor.goto_first_child()
     {
         loop {
             let node = cursor.node();

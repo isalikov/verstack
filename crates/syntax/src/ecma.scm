@@ -23,6 +23,7 @@
 ; Receivers: also the object before a `.`, as `console` in `console.log`.
 
 [(this) (super)] @receiver
+(new_expression constructor: (identifier) @function_call)
 ((identifier) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
 (member_expression object: (identifier) @receiver)
 
@@ -42,7 +43,6 @@
 (call_expression function: (identifier) @function_call)
 (call_expression
   function: (member_expression property: [(property_identifier) (private_property_identifier)] @function_call))
-(new_expression constructor: (identifier) @function_call)
 (decorator "@" @function_call)
 (decorator (identifier) @function_call)
 (decorator (member_expression property: (property_identifier) @function_call))

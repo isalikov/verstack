@@ -251,6 +251,20 @@ fn extend_selection_takes_a_comment_above_that_ends_with_a_cyrillic_letter() {
     assert_eq!(steps(text, "// x")[3], "// мир\n// x\n");
 }
 
+// A defect: tree-sitter gives no child at an offset if it goes into a hidden node whose visible children end before
+// the offset, and it does not try the next node. A comment in a TOML table makes such a node, so the steps went from a
+// key below the comment to the whole table.
+#[test]
+fn extend_selection_takes_a_toml_pair_below_a_comment() {
+    let text = "[dependencies]\n# Logging\nlog = \"0.4\"\n";
+    let caret = text.find("log ").unwrap() + "log".len();
+    let syntax = Parser::new(Language::Toml).parse(&Document::new(text).snapshot(), &[]);
+    let steps: Vec<_> = (syntax.selection_steps(caret..caret).into_iter())
+        .map(|range| &text[range])
+        .collect();
+    assert_eq!(steps[..2], ["log", "log = \"0.4\""]);
+}
+
 // Guards against ranges of an inner tree that are not moved to the place of their paragraph, and against bold text
 // without the step of its content.
 #[test]
@@ -625,9 +639,9 @@ fn parse_as(language: Language, text: &str) -> Syntax {
 }
 
 // Guards against the tokens of group 2 that go wrong easily: code in a template, whose node is in the string node; a
-// tag with a capital letter; the slashes of a regular expression, which are also operators; a built-in type, which is
-// a keyword of the grammar; `<` of type arguments; a pseudo-class, whose name is also a class name; a variable in a
-// class name, which keeps one colour; `*` of a pointer and of a product.
+// tag with a capital letter; a name in capitals after `new`; the slashes of a regular expression, which are also
+// operators; a built-in type, which is a keyword of the grammar; `<` of type arguments; a pseudo-class, whose name is
+// also a class name; a variable in a class name, which keeps one colour; `*` of a pointer and of a product.
 #[test]
 fn highlights_of_group_2_mark_the_tricky_tokens() {
     use Highlight::*;
@@ -642,6 +656,8 @@ fn highlights_of_group_2_mark_the_tricky_tokens() {
         (JavaScript, jsx, "a=", Some(Attribute)),
         (JavaScript, jsx, "{1", Some(Keyword)),
         (Tsx, jsx, "Item a", Some(Type)),
+        (JavaScript, "new URL(a, B_C);", "URL", Some(FunctionCall)),
+        (JavaScript, "new URL(a, B_C);", "B_C", Some(Constant)),
         (JavaScript, "r = /a+/g;", "/a", Some(Variable)),
         (JavaScript, "r = /a+/g;", "g;", Some(Keyword)),
         (TypeScript, "let s: string = f<T>(x);", "string", Some(Type)),
