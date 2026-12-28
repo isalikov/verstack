@@ -16,6 +16,8 @@ pub(crate) struct Problems {
     moved: Vec<(Range<usize>, usize)>,
     /// The largest end in `moved[..=i]`. With it a search finds the problems that reach into a range from before it.
     reach: Vec<usize>,
+    /// The counted problems of each kind, by [`Severity`] as index.
+    counts: [usize; 3],
 }
 
 impl Problems {
@@ -36,6 +38,7 @@ impl Problems {
             items,
             moved,
             reach: Vec::new(),
+            counts: [0; 3],
         };
         problems.move_through(patches);
         problems
@@ -62,6 +65,17 @@ impl Problems {
                 reach
             })
             .collect();
+        self.counts = [0; 3];
+        for (_, i) in &self.moved {
+            let item = &self.items[*i];
+            if counted(item) {
+                self.counts[item.severity as usize] += 1;
+            }
+        }
+    }
+
+    pub fn count(&self, severity: Severity) -> usize {
+        self.counts[severity as usize]
     }
 
     /// The problems that touch `range`, in order of start. A problem of zero width at an edge touches it.
@@ -117,9 +131,9 @@ pub(crate) fn next_stop(sets: &[Problems], caret: usize, forward: bool) -> Optio
     .copied()
 }
 
-/// What the marks of a view depend on: the version of the text, the number of the set of problems in the buffer and
-/// the height of the stripe, as bits.
-pub(crate) type StripeKey = (Version, u64, u32);
+/// What the marks of a view depend on: the version of the text, the number of the set of problems in the buffer, and
+/// the heights of the stripe and of a line, as bits.
+pub(crate) type StripeKey = (Version, u64, u32, u32);
 
 /// A mark on the error stripe.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,9 +145,14 @@ pub(crate) struct StripeMark {
     pub offset: usize,
 }
 
-/// The marks of the counted problems on a stripe of `height` pixels, which shows all lines. One mark for each line;
-/// lines on one pixel row share a mark, and the highest kind gives its colour.
-pub(crate) fn stripe(sets: &[Problems], snapshot: &Snapshot, height: f32) -> Vec<StripeMark> {
+/// The marks of the counted problems on a stripe of `height` pixels, where a line takes `line_scale` pixels. One mark
+/// for each line; lines on one pixel row share a mark, and the highest kind gives its colour.
+pub(crate) fn stripe(
+    sets: &[Problems],
+    snapshot: &Snapshot,
+    height: f32,
+    line_scale: f32,
+) -> Vec<StripeMark> {
     let mut starts: Vec<(usize, Severity)> = sets
         .iter()
         .flat_map(Problems::all)
@@ -141,7 +160,6 @@ pub(crate) fn stripe(sets: &[Problems], snapshot: &Snapshot, height: f32) -> Vec
         .map(|(range, item)| (range.start, item.severity))
         .collect();
     starts.sort_unstable_by_key(|&(start, _)| start);
-    let scale = (height - MARK_HEIGHT).max(0.) / snapshot.line_count() as f32;
     let mut marks: Vec<StripeMark> = Vec::new();
     // Many problems can be on one line: the line is found again only after it.
     let (mut line, mut end) = (0, None);
@@ -150,7 +168,10 @@ pub(crate) fn stripe(sets: &[Problems], snapshot: &Snapshot, height: f32) -> Vec
             line = snapshot.point(offset).line;
             end = Some(snapshot.line_range(line).end);
         }
-        let top = (line as f32 * scale).floor();
+        let top = (line as f32 * line_scale)
+            .min(height - MARK_HEIGHT)
+            .max(0.)
+            .floor();
         match marks.last_mut() {
             Some(last) if last.top == top => last.severity = last.severity.max(severity),
             _ => marks.push(StripeMark {

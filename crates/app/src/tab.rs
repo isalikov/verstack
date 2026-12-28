@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,8 +14,9 @@ use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Notice};
 use verstack_text::StepId;
 
 use crate::close::Questions;
-use crate::documents::{Disk, FileState, OpenFile};
+use crate::documents::{Disk, FileState, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
+use crate::theme;
 
 /// Close Tab of banner B2: the window closes the tab on its usual path.
 pub struct Close;
@@ -357,6 +359,74 @@ fn banner(level: Level, text: String, buttons: Vec<Button>, cx: &App) -> AnyElem
         .into_any_element()
 }
 
+/// The sign at the top right of the text, left of the scrollbar: section 2 of `docs/specs/diagnostics.md`. A click
+/// opens the Problems tool window when it exists.
+fn sign_element(sign: Sign, cx: &App) -> impl IntoElement {
+    let theme = Theme::global(cx);
+    let colors = theme::colors();
+    let (icons, tooltip) = match sign {
+        Sign::Waiting(service) => (
+            vec![(IconName::LoaderCircle, theme.muted_foreground, None)],
+            format!("{service} checks this file"),
+        ),
+        Sign::Counts {
+            errors: 0,
+            warnings: 0,
+            weak_warnings: 0,
+        } => (
+            vec![(IconName::CircleCheck, theme.success, None)],
+            "No problems".to_owned(),
+        ),
+        Sign::Counts {
+            errors,
+            warnings,
+            weak_warnings,
+        } => {
+            let kinds = [
+                (errors, IconName::CircleX, colors.error, "error"),
+                (warnings, IconName::TriangleAlert, colors.warning, "warning"),
+                (
+                    weak_warnings,
+                    IconName::TriangleAlert,
+                    colors.weak_warning,
+                    "weak warning",
+                ),
+            ];
+            let kinds = kinds.into_iter().filter(|(count, ..)| *count > 0);
+            let text: Vec<String> = kinds
+                .clone()
+                .map(|(count, _, _, name)| {
+                    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+                })
+                .collect();
+            let icons = kinds.map(|(count, icon, color, _)| (icon, color, Some(count)));
+            (icons.collect(), text.join(", "))
+        }
+    };
+    let tooltip = SharedString::from(tooltip);
+    h_flex()
+        .id("problems-sign")
+        .absolute()
+        .top(px(4.))
+        .right(px(14.))
+        .gap_1p5()
+        .px_1()
+        .rounded_sm()
+        .text_xs()
+        .bg(theme
+            .highlight_theme
+            .style
+            .editor_background
+            .unwrap_or(theme.background))
+        .children(icons.into_iter().map(|(icon, color, count)| {
+            h_flex()
+                .gap_0p5()
+                .child(Icon::new(icon).size_3p5().text_color(color))
+                .children(count.map(|count| count.to_string()))
+        }))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+}
+
 /// Question Q1 of section 6. Only "Undo Reload" undoes the reload. While another question of the window is open,
 /// ⌘Z does nothing.
 fn ask_undo_reload(
@@ -427,7 +497,14 @@ impl Render for Tab {
             )
             .children(self.banners(&file, cx))
             .children(self.find.clone())
-            .child(div().flex_1().min_h_0().child(editor))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(editor)
+                    .children(file.read(cx).sign(cx).map(|sign| sign_element(sign, cx))),
+            )
             .into_any_element()
     }
 }

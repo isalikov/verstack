@@ -4,7 +4,7 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use gpui_kit::{AppContext as _, Context, EntityId, EventEmitter, Task};
-use verstack_language::{Diagnostic, Edited};
+use verstack_language::{Diagnostic, Edited, Severity};
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
@@ -169,8 +169,8 @@ impl Buffer {
     }
 
     /// Puts the problems of `service` in place of its old ones. Their ranges are in the text of `version`. Empty
-    /// items clear them. If the document cannot move them from `version`, the file shows no problems of `service`
-    /// until the next set.
+    /// items say that the file has no problems. If the document cannot move them from `version`, the file has no
+    /// set of `service` until the next one.
     pub fn set_diagnostics(
         &mut self,
         service: &str,
@@ -179,7 +179,7 @@ impl Buffer {
         cx: &mut Context<Self>,
     ) {
         self.problems.retain(|set| &*set.service != service);
-        let patches = (!items.is_empty() && version <= self.document.version())
+        let patches = (version <= self.document.version())
             .then(|| self.document.patches_since(version))
             .flatten();
         if let Some(patches) = patches {
@@ -189,6 +189,26 @@ impl Buffer {
         }
         self.problems_set += 1;
         cx.notify();
+    }
+
+    /// Takes away the set of `service`: the service has no answer for the file any more.
+    pub fn clear_diagnostics(&mut self, service: &str, cx: &mut Context<Self>) {
+        let count = self.problems.len();
+        self.problems.retain(|set| &*set.service != service);
+        if self.problems.len() != count {
+            self.problems_set += 1;
+            cx.notify();
+        }
+    }
+
+    /// `service` gave a set for the file, maybe an empty one.
+    pub fn has_diagnostics(&self, service: &str) -> bool {
+        self.problems.iter().any(|set| &*set.service == service)
+    }
+
+    /// The counted problems of a kind in all sets.
+    pub fn problem_count(&self, severity: Severity) -> usize {
+        self.problems.iter().map(|set| set.count(severity)).sum()
     }
 
     pub(crate) fn problems(&self) -> &[Problems] {

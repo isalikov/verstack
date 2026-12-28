@@ -414,6 +414,10 @@ impl Services {
             _ => None,
         };
         *status = new;
+        // In the same wake as the state: with Stop, the signs and the problems go together.
+        self.documents.update(cx, |documents, cx| {
+            documents.take_diagnostics(server.as_ref(), cx)
+        });
         let messages = server.take_messages();
         let this = cx.entity().downgrade();
         for message in messages {

@@ -50,7 +50,7 @@ rust-analyzer gives each problem a severity and tags [LSP]. Its own analysis map
 | Problems | the counts, for example a red icon with 2 and a yellow icon with 1 |
 | No problems | a green check mark |
 | No answer for this file yet | a grey icon; its tooltip says that rust-analyzer checks the file |
-| No service (Safe Mode, no Rust, not installed, failed, stopped) | no sign |
+| No service (Safe Mode, no Rust, not installed or being installed, failed, stopped) | no sign |
 
 A click opens the Problems tool window on the tab File. The mouse over it shows "2 errors, 1 warning". Later: the arrows and the compact view of the JetBrains widget [FPA].
 

@@ -7,6 +7,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fmt, io, mem,
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,10 +18,12 @@ use std::{
 use futures::channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use verstack_editor::Buffer;
-use verstack_language::{Edited, LanguageService, Languages};
+use verstack_language::{
+    Diagnostic, Edited, FileDiagnostics, LanguageService, Languages, Severity, State,
+};
 use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
 use verstack_syntax::Language;
-use verstack_text::{Document, Edit, Snapshot};
+use verstack_text::{Document, Edit, Point, Snapshot};
 
 /// The open files of one window. Two windows do not share files: they act like two processes.
 #[derive(Default)]
@@ -29,6 +32,26 @@ pub struct Documents {
     /// The language services of the window. Each gets each open file by its real path, except a file that is
     /// deleted on disk (section 4 of `docs/specs/language-server.md`).
     languages: Rc<RefCell<Languages>>,
+    /// The problems of files that are not open, by service and real path, for the Problems tool window.
+    closed: HashMap<(Arc<str>, PathBuf), ClosedSet>,
+    /// Whether each service answers now, by name.
+    answering: HashMap<Arc<str>, bool>,
+}
+
+/// The problems of one service in a file that is not open.
+type ClosedSet = Arc<[Diagnostic<Point>]>;
+
+/// What the sign at the top right of the editor shows: section 2 of `docs/specs/diagnostics.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// This service has no answer for the file yet.
+    Waiting(Arc<str>),
+    /// The counted problems of the file.
+    Counts {
+        errors: usize,
+        warnings: usize,
+        weak_warnings: usize,
+    },
 }
 
 /// One open file. The entity notifies when its [`FileState`] changes.
@@ -384,6 +407,51 @@ impl Documents {
         }
     }
 
+    /// Takes the sets of problems that `service` made since the last call: call it on each wake of the service. The
+    /// set of an open file goes to its buffer. A set of a document that closed a moment ago goes nowhere.
+    pub fn take_diagnostics(&mut self, service: &dyn LanguageService, cx: &mut Context<Self>) {
+        let name: Arc<str> = service.name().into();
+        let answers = answers(&service.status().state);
+        // The signs show or go.
+        if self.answering.insert(name.clone(), answers) != Some(answers) {
+            for file in &self.files {
+                file.update(cx, |_, cx| cx.notify());
+            }
+        }
+        for set in service.take_diagnostics().files {
+            let (path, set) = match set {
+                FileDiagnostics::Open {
+                    path,
+                    version,
+                    items,
+                    ..
+                } => (path, Some((version, items))),
+                FileDiagnostics::Disk { path, items } => {
+                    let key = (name.clone(), path);
+                    if items.is_empty() {
+                        self.closed.remove(&key);
+                    } else {
+                        self.closed.insert(key, items);
+                    }
+                    continue;
+                }
+                FileDiagnostics::Gone { path } => (path, None),
+            };
+            let key = (name.clone(), path);
+            self.closed.remove(&key);
+            let Some(file) = self.files.iter().find(|file| file.read(cx).real == key.1) else {
+                continue;
+            };
+            file.update(cx, |file, cx| {
+                file.buffer.update(cx, |buffer, cx| match set {
+                    Some((version, items)) => buffer.set_diagnostics(&name, version, items, cx),
+                    None => buffer.clear_diagnostics(&name, cx),
+                });
+                cx.notify();
+            });
+        }
+    }
+
     /// Adds a service and gives it the files that are open now.
     pub fn add_service(&mut self, service: Arc<dyn LanguageService>, cx: &App) {
         for file in &self.files {
@@ -413,6 +481,25 @@ impl OpenFile {
     /// The path with links resolved: the one that language services know.
     pub fn real(&self) -> &Path {
         &self.real
+    }
+
+    /// `None` if no service answers for the file.
+    pub fn sign(&self, cx: &App) -> Option<Sign> {
+        let buffer = self.buffer.read(cx);
+        let languages = self.languages.borrow();
+        let mut services = languages
+            .of(&self.real)
+            .filter(|service| answers(&service.status().state))
+            .peekable();
+        services.peek()?;
+        if let Some(service) = services.find(|service| !buffer.has_diagnostics(service.name())) {
+            return Some(Sign::Waiting(service.name().into()));
+        }
+        Some(Sign::Counts {
+            errors: buffer.problem_count(Severity::Error),
+            warnings: buffer.problem_count(Severity::Warning),
+            weak_warnings: buffer.problem_count(Severity::WeakWarning),
+        })
     }
 
     fn tell(&self, call: impl Fn(&dyn LanguageService, &Path)) {
@@ -752,6 +839,14 @@ fn equal(snapshot: &Snapshot, text: &str) -> bool {
                 }
                 None => false,
             })
+}
+
+/// A service that is not installed, failed or stopped has no answers: its files show no sign.
+fn answers(state: &State) -> bool {
+    !matches!(
+        state,
+        State::NotInstalled(_) | State::Failed { .. } | State::Stopped
+    )
 }
 
 /// The message of an error of the system, without the number: "Permission denied".

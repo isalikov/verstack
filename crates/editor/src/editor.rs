@@ -64,6 +64,9 @@ pub struct Editor {
     pick: Option<find::Job>,
     mouse: Option<MouseSelection>,
     scrollbar_drag: Option<Pixels>,
+    /// A press on a mark of the error stripe: where, and the start of its problem. A release at the same place is a
+    /// click on the mark.
+    mark_press: Option<(Point<Pixels>, usize)>,
     /// The geometry of the last frame.
     pub(crate) frame: Option<Rc<Frame>>,
     /// The marks of the error stripe, and what they are for.
@@ -140,6 +143,7 @@ impl Editor {
             pick: None,
             mouse: None,
             scrollbar_drag: None,
+            mark_press: None,
             frame: None,
             stripe: None,
             caret_visible: true,
@@ -867,10 +871,8 @@ impl Editor {
                     .map(|mark| mark.offset)
             })?
         });
-        if let Some(offset) = mark {
-            self.go_to_problem(offset, cx);
-            return;
-        }
+        self.mark_press = mark.map(|offset| (event.position, offset));
+        // The thumb drags also over marks; else a file with many problems has no place to grab it.
         if let Some(scrollbar) = self.frame.as_ref().and_then(|frame| frame.scrollbar)
             && scrollbar.track.contains(&event.position)
         {
@@ -881,6 +883,9 @@ impl Editor {
             };
             self.scrollbar_drag = Some(grab);
             self.drag_scrollbar(event.position, cx);
+            return;
+        }
+        if self.mark_press.is_some() {
             return;
         }
         let modifiers = event.modifiers;
@@ -941,7 +946,9 @@ impl Editor {
     }
 
     pub(crate) fn dragging(&self) -> bool {
-        self.scrollbar_drag.is_some() || self.mouse.as_ref().is_some_and(|mouse| mouse.active)
+        self.scrollbar_drag.is_some()
+            || self.mark_press.is_some()
+            || self.mouse.as_ref().is_some_and(|mouse| mouse.active)
     }
 
     pub(crate) fn mouse_drag(
@@ -982,7 +989,13 @@ impl Editor {
         window.request_animation_frame();
     }
 
-    pub(crate) fn mouse_up(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mouse_up(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((at, offset)) = self.mark_press.take()
+            && (position.y - at.y).abs() <= px(2.)
+            && (position.x - at.x).abs() <= px(2.)
+        {
+            self.go_to_problem(offset, cx);
+        }
         self.scrollbar_drag = None;
         if let Some(mouse) = &mut self.mouse {
             mouse.active = false;

@@ -654,18 +654,22 @@ fn layout(
         point(text_bounds.right() - px(SCROLLBAR_WIDTH), text_bounds.top()),
         size(px(SCROLLBAR_WIDTH), text_bounds.size.height),
     );
-    // The marks change only with the text, a new set or the height.
+    // The marks change only with the text, a new set or a height.
     let key = (
         snapshot.version(),
         buffer.problems_set(),
         f32::from(track.size.height).to_bits(),
+        height.to_bits(),
     );
     let stripe = match &editor.stripe {
         Some((old, stripe)) if *old == key => stripe.clone(),
         _ => {
-            let height = f32::from(track.size.height);
+            // The scale of the scrollbar, which also shows the space below the last line.
+            let view = f32::from(track.size.height);
+            let content = Scroll::max_y(&snapshot, height, view) + view as f64;
+            let scale = (height as f64 * view as f64 / content) as f32;
             let stripe: Rc<[StripeMark]> =
-                problems::stripe(buffer.problems(), &snapshot, height).into();
+                problems::stripe(buffer.problems(), &snapshot, view, scale).into();
             editor.stripe = Some((key, stripe.clone()));
             stripe
         }
@@ -819,8 +823,12 @@ fn layout(
         let to = snapshot.point(range.end.min(visible_range.end)).line;
         for shape in &frame.lines[from - first_line..=to - first_line] {
             let line = snapshot.line_range(shape.line);
-            let a = range.start.max(line.start).max(shape.range.start);
+            let mut a = range.start.max(line.start).max(shape.range.start);
             let b = range.end.min(line.end).min(shape.range.end);
+            // On the next lines of a problem, the wave starts after the indent.
+            if range.start < line.start && a == line.start {
+                a = indent_end(&snapshot, a..b);
+            }
             if a < b {
                 part(shape, a, b);
             }
@@ -962,6 +970,22 @@ fn layout(
     }
 }
 
+/// The end of the spaces and tabs at the start of `range`.
+fn indent_end(snapshot: &Snapshot, range: Range<usize>) -> usize {
+    let mut end = range.start;
+    for chunk in snapshot.chunks(range) {
+        let blank = chunk
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        end += blank;
+        if blank < chunk.len() {
+            break;
+        }
+    }
+    end
+}
+
 fn scrollbar(
     snapshot: &Snapshot,
     scroll: &Scroll,
@@ -1070,9 +1094,6 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
                 .ok();
         }
     });
-    if let Some(scrollbar) = frame.scrollbar {
-        window.paint_quad(fill(scrollbar.thumb, colors.scrollbar).corner_radii(px(3.)));
-    }
     for mark in frame.stripe.iter() {
         let bounds = Bounds::new(
             point(
@@ -1082,6 +1103,10 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
             size(px(SCROLLBAR_WIDTH - 4.), px(MARK_HEIGHT)),
         );
         window.paint_quad(fill(bounds, colors.of(mark.severity)));
+    }
+    // Over the marks, so that a file with many problems still shows where it is.
+    if let Some(scrollbar) = frame.scrollbar {
+        window.paint_quad(fill(scrollbar.thumb, colors.scrollbar).corner_radii(px(3.)));
     }
 }
 
@@ -1112,7 +1137,7 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
         let editor = editor.clone();
         move |event: &MouseUpEvent, phase, _, cx| {
             if phase.bubble() && event.button == MouseButton::Left && editor.read(cx).dragging() {
-                editor.update(cx, |editor, cx| editor.mouse_up(cx));
+                editor.update(cx, |editor, cx| editor.mouse_up(event.position, cx));
             }
         }
     });
