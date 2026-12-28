@@ -214,9 +214,9 @@ The table per language holds what group 2 needs, without new ideas: an optional 
 
 ## Contract
 
-- **`syntax`**: for each language the grammar, our query, the comment markers, brackets, quotes, the nodes of strings and comments, the inner grammar, and the limit, checked before a parse. Inner trees on demand, kept with their version. The errors of a version, so that `editor` can apply the rule of section 7.
+- **`syntax`**: the language from the path and the first character of the text (section 4), as `Language::of_path` does it today; for each language the grammar, our query, the comment markers, brackets, quotes, the nodes of strings and comments, the inner grammar, and the limit, checked before a parse. Inner trees on demand, kept with their version. The errors of a version, so that `editor` can apply the rule of section 7.
 - **`editor`**: kinds with bold and underline; the older colours below a large new error; ⏎ and ⌫ for YAML items and Markdown lists; the indent unit from the file.
-- **`app`**: the language from the path (extension, whole name, folder, first character); the new keys of the theme file; the banner of section 6. Quick Documentation colours code blocks marked `toml`, `json`, `jsonc`, `yaml` and `yml` with our `syntax`, as it colours `rust` blocks (diagnostics.md, section 9).
+- **`app`**: the new keys of the theme file; the banner of section 6. Quick Documentation colours code blocks marked `toml`, `json`, `jsonc`, `yaml` and `yml` with our `syntax`, as it colours `rust` blocks (diagnostics.md, section 9).
 - editing.md, section 0 ("Rust only") then names these languages too.
 
 ## Done when
