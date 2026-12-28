@@ -257,6 +257,9 @@ pub enum FileDiagnostics {
         path: PathBuf,
         items: Arc<[Diagnostic<Point>]>,
     },
+    /// The service has no answer for the file any more: after Stopped, Failed and Not installed. An empty set would
+    /// say "no problems" while the next server loads.
+    Gone { path: PathBuf },
 }
 
 /// What [`LanguageService::take_diagnostics`] gives.

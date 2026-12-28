@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    mem,
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Weak, mpsc},
@@ -28,6 +29,10 @@ use crate::sync::{self, Encoding};
 const QUIET: Duration = Duration::from_millis(300);
 /// A push of cargo waits this long for the next push of its file.
 const PUSH_WAIT: Duration = Duration::from_millis(100);
+/// An end of a check waits this long for a begin or a push. rust-analyzer stops a check when a save comes, sends the
+/// end of the stopped check like any other, and the next begin 85 to 230 ms later. After the end of a big check, its
+/// pushes went on for 0.85 s, up to 200 ms apart, and the last one had the full list.
+const STOP_WAIT: Duration = Duration::from_millis(300);
 /// The log of a document keeps no more, as the log of `Document` does.
 const MAX_STEPS: usize = 1_000;
 const MAX_HUNKS: usize = 100_000;
@@ -368,7 +373,8 @@ fn offsets(snapshot: &Snapshot, range: &Range<Point>, encoding: Encoding) -> Ran
     start.min(end)..end
 }
 
-/// The places of the server. The column is in its units: bytes for rust-analyzer, which counts in UTF-8.
+/// The places of the server. The column is in its units: bytes for rust-analyzer, which counts in UTF-8. `At::Disk`
+/// keeps them, and the contract says bytes: a server that counts in UTF-16 needs a conversion with the file on disk.
 fn points(range: gen_lsp_types::Range) -> Range<Point> {
     let point = |position: Position| Point {
         line: position.line as usize,
@@ -437,6 +443,8 @@ enum Source<'a> {
 struct Pushed {
     generation: u64,
     encoding: Encoding,
+    /// The count of problems in the push, with the hints that `items` drops.
+    wires: usize,
     /// Places in the file on disk at the begin of the check.
     items: Arc<[Diagnostic<Point>]>,
 }
@@ -447,6 +455,12 @@ struct Waiting {
     generation: u64,
     encoding: Encoding,
     items: Vec<Wire>,
+}
+
+/// During a check, rust-analyzer pushes the lists again, each time longer. A shorter list than the last one taken
+/// waits until the check ends, else the marks blink.
+fn shrinks(cargo: &HashMap<PathBuf, Pushed>, path: &Path, waiting: &Waiting) -> bool {
+    waiting.items.len() < cargo.get(path).map_or(0, |pushed| pushed.wires)
 }
 
 struct State {
@@ -460,12 +474,34 @@ struct State {
     /// For the ids of problems and the numbers of pulls.
     counter: u64,
     checked: bool,
+    /// From a begin of a check until an end that no begin follows.
+    checking: bool,
+    /// An end that a begin can still follow, with the time of the end or of the last push after it, and the process of
+    /// the check.
+    ended: Option<(Instant, u64)>,
     /// Sets for the editor, until the next delivery.
     out: HashMap<PathBuf, FileDiagnostics>,
     deliver_checked: bool,
 }
 
 impl State {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            docs: HashMap::new(),
+            cargo: HashMap::new(),
+            waiting: HashMap::new(),
+            pullable: false,
+            quiet: Instant::now(),
+            counter: 0,
+            checked: false,
+            checking: false,
+            ended: None,
+            out: HashMap::new(),
+            deliver_checked: false,
+        }
+    }
+
     fn next(&mut self) -> u64 {
         self.counter += 1;
         self.counter
@@ -535,6 +571,9 @@ impl State {
                 params,
             } => match serde_json::from_str::<Published>(params.get()) {
                 Ok(published) => {
+                    if let Some((at, _)) = &mut self.ended {
+                        *at = now;
+                    }
                     if let Some(path) = sync::path(&published.uri) {
                         let waiting = Waiting {
                             since: now,
@@ -548,23 +587,21 @@ impl State {
                 Err(error) => (inner.log).event(format_args!("A broken push of problems: {error}")),
             },
             Event::CheckBegin => {
+                self.ended = None;
+                if self.checking {
+                    // The last check stopped. Its short lists are not complete, and the new check pushes again.
+                    let cargo = &self.cargo;
+                    self.waiting
+                        .retain(|path, waiting| !shrinks(cargo, path, waiting));
+                }
+                // The pushes so far belong to the old text.
+                self.apply(None);
                 for doc in self.docs.values_mut() {
                     doc.checked = doc.disk.clone();
                 }
+                self.checking = true;
             }
-            Event::CheckEnd { generation } => {
-                self.apply(None);
-                // A new process does not know the files of the old one: their problems go when its first check ends.
-                let stale: Vec<PathBuf> = (self.cargo.iter())
-                    .filter(|(_, pushed)| pushed.generation < generation)
-                    .map(|(path, _)| path.clone())
-                    .collect();
-                for path in stale {
-                    self.set_cargo(path, None);
-                }
-                self.deliver_checked |= !self.checked;
-                self.checked = true;
-            }
+            Event::CheckEnd { generation } => self.ended = Some((now, generation)),
             Event::Pullable(pullable) => {
                 self.pullable = pullable;
                 self.quiet = now;
@@ -576,27 +613,27 @@ impl State {
             }
             Event::Gone => {
                 for (path, doc) in &mut self.docs {
-                    let had = !doc.native.is_empty() || !doc.cargo.is_empty() || doc.outside_crates;
                     doc.native.clear();
                     doc.cargo.clear();
                     doc.outside_crates = false;
                     doc.pull = None;
                     doc.old = false;
-                    if had {
-                        self.out.insert(path.clone(), doc.set(path));
+                    if mem::take(&mut doc.shown) {
+                        let path = path.clone();
+                        self.out
+                            .insert(path.clone(), FileDiagnostics::Gone { path });
                     }
                 }
                 for (path, pushed) in self.cargo.drain() {
                     if !pushed.items.is_empty() && !self.docs.contains_key(&path) {
-                        let set = FileDiagnostics::Disk {
-                            path: path.clone(),
-                            items: Arc::from([]),
-                        };
-                        self.out.insert(path, set);
+                        self.out
+                            .insert(path.clone(), FileDiagnostics::Gone { path });
                     }
                 }
                 self.waiting.clear();
                 self.pullable = false;
+                self.checking = false;
+                self.ended = None;
                 self.deliver_checked |= self.checked;
                 self.checked = false;
             }
@@ -706,10 +743,18 @@ impl State {
         }
     }
 
-    /// Takes the pushes that waited long enough, or all of them at the end of a check.
+    /// When a push takes effect, if no newer push of its file comes. `None`: at the end of the check.
+    fn due(&self, path: &Path, waiting: &Waiting) -> Option<Instant> {
+        let waits = self.checking && shrinks(&self.cargo, path, waiting);
+        (!waits).then_some(waiting.since + PUSH_WAIT)
+    }
+
+    /// Takes the pushes that are due, or all of them at the end of a check.
     fn apply(&mut self, now: Option<Instant>) {
         let ready: Vec<PathBuf> = (self.waiting.iter())
-            .filter(|(_, waiting)| now.is_none_or(|now| now >= waiting.since + PUSH_WAIT))
+            .filter(|(path, waiting)| {
+                now.is_none_or(|now| self.due(path, waiting).is_some_and(|due| now >= due))
+            })
             .map(|(path, _)| path.clone())
             .collect();
         let hints = (ready.iter()).any(|path| {
@@ -728,6 +773,7 @@ impl State {
             let pushed = Pushed {
                 generation: waiting.generation,
                 encoding: waiting.encoding,
+                wires: waiting.items.len(),
                 items,
             };
             self.set_cargo(path, Some(pushed));
@@ -750,6 +796,23 @@ impl State {
                 })
         });
         waiting.chain(taken).collect()
+    }
+
+    /// The end of a check that no begin followed.
+    fn end(&mut self, generation: u64) {
+        self.ended = None;
+        self.checking = false;
+        self.apply(None);
+        // A new process does not know the files of the old one: their problems go when its first check ends.
+        let stale: Vec<PathBuf> = (self.cargo.iter())
+            .filter(|(_, pushed)| pushed.generation < generation)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in stale {
+            self.set_cargo(path, None);
+        }
+        self.deliver_checked |= !self.checked;
+        self.checked = true;
     }
 
     /// Replaces the cargo problems of a file.
@@ -794,6 +857,11 @@ impl State {
     /// Starts the next pull when it is due: one at a time, the last edited document first (rule 6.2.3). A newer
     /// edit of the document of a waiting pull cancels that pull (rule 6.2.4).
     fn work(&mut self, inner: &Inner, now: Instant) {
+        if let Some((at, generation)) = self.ended
+            && now >= at + STOP_WAIT
+        {
+            self.end(generation);
+        }
         self.apply(Some(now));
         if !self.pullable || now < self.quiet + QUIET {
             return;
@@ -861,15 +929,16 @@ impl State {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        let push = (self.waiting.values())
-            .map(|waiting| waiting.since + PUSH_WAIT)
+        let push = (self.waiting.iter())
+            .filter_map(|(path, waiting)| self.due(path, waiting))
             .min();
+        let end = self.ended.map(|(at, _)| at + STOP_WAIT);
         let wants = match self.docs.values().find(|doc| doc.pull.is_some()) {
             Some(busy) => busy.old,
             None => self.docs.values().any(|doc| doc.old),
         };
         let pull = (self.pullable && wants).then(|| self.quiet + QUIET);
-        push.into_iter().chain(pull).min()
+        push.into_iter().chain(pull).chain(end).min()
     }
 
     fn deliver(&mut self, inner: &Inner) {
@@ -896,18 +965,7 @@ fn cancel(inner: &Inner, pull: Option<Pull>) {
 
 /// The thread of the problems of one service. It ends with the service.
 pub(super) fn run(inner: Weak<Inner>, events: mpsc::Receiver<Event>, root: PathBuf) {
-    let mut state = State {
-        root,
-        docs: HashMap::new(),
-        cargo: HashMap::new(),
-        waiting: HashMap::new(),
-        pullable: false,
-        quiet: Instant::now(),
-        counter: 0,
-        checked: false,
-        out: HashMap::new(),
-        deliver_checked: false,
-    };
+    let mut state = State::new(root);
     loop {
         let event = match state.next_wake() {
             Some(wake) => match events.recv_timeout(wake.saturating_duration_since(Instant::now()))
@@ -933,5 +991,94 @@ pub(super) fn run(inner: Weak<Inner>, events: mpsc::Receiver<Event>, root: PathB
         }
         state.work(&inner, Instant::now());
         state.deliver(&inner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{
+        process::Launcher,
+        server::{Config, Locked, Log, Program, Timeouts},
+    };
+
+    /// rust-analyzer stops a check when a save comes, and sends its end like any other. During a check its lists of a
+    /// file grow, so the lists of a stopped check are not complete.
+    #[test]
+    fn a_stopped_check_shows_no_short_list() {
+        let config = Config {
+            name: "test".into(),
+            program: Program::RustAnalyzer,
+            args: Vec::new(),
+            root: "/p".into(),
+            env: Vec::new(),
+            settings: Value::Null,
+            language_id: "rust".into(),
+            extensions: Vec::new(),
+            log: PathBuf::new(),
+            timeouts: Timeouts::default(),
+        };
+        let log = Log {
+            file: Mutex::new(None),
+            start: Instant::now(),
+        };
+        let inner = Inner {
+            config,
+            launcher: Launcher::new(),
+            log: Arc::new(log),
+            orders: mpsc::channel().0,
+            diagnostics: mpsc::channel().0,
+            state: Mutex::new(Locked::new()),
+        };
+        let mut state = State::new("/p".into());
+        let start = Instant::now();
+        // The count of problems of the file in the set that `lsp` sends at `ms`.
+        let mut at = |ms: u64, event: Option<Event>| {
+            let now = start + Duration::from_millis(ms);
+            if let Some(event) = event {
+                state.handle(event, &inner, now);
+            }
+            state.work(&inner, now);
+            match state.out.remove(Path::new("/p/a.rs")) {
+                Some(FileDiagnostics::Disk { items, .. }) => Some(items.len()),
+                None => None,
+                Some(_) => panic!("the file is not open"),
+            }
+        };
+        let push = |count: usize| {
+            let problem = r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"m"}"#;
+            let problems = vec![problem; count].join(",");
+            let params = format!(r#"{{"uri":"file:///p/a.rs","diagnostics":[{problems}]}}"#);
+            Some(Event::Push {
+                generation: 1,
+                encoding: Encoding::Utf8,
+                params: RawValue::from_string(params).unwrap(),
+            })
+        };
+        let end = || Some(Event::CheckEnd { generation: 1 });
+        // The last check found 3 problems.
+        at(0, Some(Event::CheckBegin));
+        at(10, push(3));
+        at(20, end());
+        assert_eq!(at(320, None), Some(3));
+        // A save begins a check, and its first list is short.
+        assert_eq!(at(1000, Some(Event::CheckBegin)), None);
+        assert_eq!(at(1010, push(1)), None);
+        assert_eq!(at(1200, None), None, "a short list waits for the end");
+        // Another save stops it. A push of the stopped check comes after its end, and the next begin 230 ms later.
+        assert_eq!(at(1300, end()), None);
+        assert_eq!(at(1400, push(2)), None);
+        assert_eq!(at(1610, None), None, "a push after an end makes it wait");
+        assert_eq!(at(1630, Some(Event::CheckBegin)), None);
+        // The new check ends.
+        assert_eq!(at(1700, push(1)), None);
+        assert_eq!(at(2000, end()), None);
+        assert_eq!(
+            at(2300, None),
+            Some(1),
+            "the end of the check takes the short list"
+        );
     }
 }
