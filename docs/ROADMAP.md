@@ -102,7 +102,7 @@ The owner named this list on 2026-12-28. Colours need only a grammar of tree-sit
 
 | Group | Colours for | When |
 |---|---|---|
-| 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project | between the steps of stage 2, before step 4 |
+| 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project: [languages.md](specs/languages.md), specified | between the steps of stage 2, before step 4 |
 | 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf | between the steps of stage 2, after group 1 |
 | 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
 | 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
