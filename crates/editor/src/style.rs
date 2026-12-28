@@ -14,6 +14,8 @@ pub struct EditorStyle {
     pub line_number: Hsla,
     pub current_line_number: Hsla,
     pub caret: Hsla,
+    /// Behind the bracket at the caret and its match.
+    pub matching_bracket: Hsla,
     pub scrollbar: Hsla,
     /// Behind each match of Find while the bar is open.
     pub find_match: Hsla,
@@ -21,10 +23,17 @@ pub struct EditorStyle {
     pub find_current: Hsla,
     /// Behind the scope of In Selection.
     pub find_scope: Hsla,
-    /// A kind without a colour has the colour of `text`.
-    pub highlights: HashMap<Highlight, Hsla>,
-    /// Use a monospace font: the remembered column counts cells.
+    /// A kind without a style has the colour of `text`.
+    pub highlights: HashMap<Highlight, KindStyle>,
+    /// Use a monospace font with an italic of the same width: the remembered column counts cells.
     pub font: Font,
     pub font_size: Pixels,
     pub line_height: Pixels,
+}
+
+/// How the editor draws one kind of code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KindStyle {
+    pub color: Hsla,
+    pub italic: bool,
 }

@@ -68,6 +68,7 @@ fn style() -> EditorStyle {
         line_number: Hsla::default(),
         current_line_number: Hsla::default(),
         caret: Hsla::default(),
+        matching_bracket: Hsla::default(),
         scrollbar: Hsla::default(),
         find_match: Hsla::default(),
         find_current: Hsla::default(),

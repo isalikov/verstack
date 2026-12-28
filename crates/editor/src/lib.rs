@@ -25,7 +25,7 @@ mod tests;
 
 pub use buffer::Buffer;
 pub use editor::{AskUndoReload, CloseFind, Editor, FindState, Notice, Seed};
-pub use style::EditorStyle;
+pub use style::{EditorStyle, KindStyle};
 
 /// The key context of an editor, for key bindings.
 pub const KEY_CONTEXT: &str = "Editor";

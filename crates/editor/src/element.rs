@@ -18,7 +18,7 @@ use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
     editor::Editor,
     pairs,
-    style::EditorStyle,
+    style::{EditorStyle, KindStyle},
 };
 
 /// The width of the caret bar.
@@ -28,7 +28,6 @@ const MIN_THUMB: f32 = 24.;
 /// Columns that the caret keeps to the left and right edges, and lines to the top and bottom edges.
 const MARGIN_COLUMNS: f32 = 3.;
 const MARGIN_LINES: f64 = 1.;
-const MATCHING_BRACKET_OPACITY: f32 = 0.15;
 const EMPTY_MATCH_WIDTH: f32 = 2.;
 
 /// One line as the frame shows it.
@@ -194,13 +193,18 @@ impl LineShape {
     fn runs(&self, highlights: &[(Range<usize>, Highlight)], style: &EditorStyle) -> Vec<TextRun> {
         let mut runs = Vec::new();
         let mut position = self.range.start;
-        let mut push = |from: usize, to: usize, color: Hsla| {
+        let plain = KindStyle {
+            color: style.text,
+            italic: false,
+        };
+        let mut push = |from: usize, to: usize, kind: KindStyle| {
             let len = self.display(to) - self.display(from);
             if len > 0 {
+                let font = style.font.clone();
                 runs.push(TextRun {
                     len,
-                    font: style.font.clone(),
-                    color,
+                    font: if kind.italic { font.italic() } else { font },
+                    color: kind.color,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -210,15 +214,15 @@ impl LineShape {
         for (range, kind) in highlights {
             let start = range.start.clamp(position, self.range.end);
             let end = range.end.clamp(start, self.range.end);
-            push(position, start, style.text);
+            push(position, start, plain);
             push(
                 start,
                 end,
-                style.highlights.get(kind).copied().unwrap_or(style.text),
+                style.highlights.get(kind).copied().unwrap_or(plain),
             );
             position = end;
         }
-        push(position, self.range.end, style.text);
+        push(position, self.range.end, plain);
         runs
     }
 
@@ -738,9 +742,7 @@ fn layout(
         gutter: style.gutter,
         current_line: style.current_line,
         selection: style.selection,
-        // The theme of the kit has no colour for it. The caret colour is dark on a light theme and light on a
-        // dark one, and differs from the blue of a selection.
-        matching_bracket: style.caret.opacity(MATCHING_BRACKET_OPACITY),
+        matching_bracket: style.matching_bracket,
         find_match: style.find_match,
         find_current: style.find_current,
         find_scope: style.find_scope,

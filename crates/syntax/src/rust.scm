@@ -20,7 +20,7 @@
 (field_expression field: (integer_literal) @field)
 (integer_literal) @number
 (float_literal) @number
-(boolean_literal) @keyword
+(boolean_literal) @boolean
 
 ; Pieces that keep one kind inside
 
@@ -31,8 +31,8 @@
 
 ; Names that the case tells
 
-((identifier) @keyword (#eq? @keyword "Self"))
-((type_identifier) @keyword (#eq? @keyword "Self"))
+((identifier) @type (#eq? @type "Self"))
+((type_identifier) @type (#eq? @type "Self"))
 ((identifier) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
 
 ; Declarations
@@ -44,7 +44,8 @@
 (const_parameter name: (identifier) @constant)
 (const_item name: (identifier) @constant)
 (static_item name: (identifier) @constant)
-(enum_variant name: (identifier) @constant)
+(enum_variant name: (identifier) @variant)
+(mod_item name: (identifier) @module)
 (parameter pattern: (identifier) @parameter)
 (parameter pattern: (mut_pattern (identifier) @parameter))
 (closure_parameters (identifier) @parameter)
@@ -56,8 +57,8 @@
 
 (macro_invocation macro: (identifier) @macro "!" @macro)
 (macro_invocation macro: (scoped_identifier name: (identifier) @macro) "!" @macro)
-((call_expression function: (identifier) @constant) (#match? @constant "^[A-Z]"))
-((call_expression function: (scoped_identifier name: (identifier) @constant)) (#match? @constant "^[A-Z]"))
+((call_expression function: (identifier) @variant) (#match? @variant "^[A-Z]"))
+((call_expression function: (scoped_identifier name: (identifier) @variant)) (#match? @variant "^[A-Z]"))
 (call_expression function: (identifier) @function_call)
 (call_expression function: (scoped_identifier name: (identifier) @function_call))
 (call_expression function: (field_expression field: (field_identifier) @function_call))
@@ -67,7 +68,7 @@
 
 ; Types. A name with a capital letter in a path or in `use` is a type.
 
-(primitive_type) @keyword
+(primitive_type) @type
 (type_identifier) @type
 ((scoped_identifier path: (identifier) @type) (#match? @type "^[A-Z]"))
 ((scoped_identifier path: (scoped_identifier name: (identifier) @type)) (#match? @type "^[A-Z]"))
@@ -81,9 +82,26 @@
 ((use_as_clause path: (scoped_identifier name: (identifier) @type)) (#match? @type "^[A-Z]"))
 ((use_as_clause alias: (identifier) @type) (#match? @type "^[A-Z]"))
 
+; A macro call has only tokens. A name before `::` is a type if it starts with a capital letter, else a module.
+
+((token_tree (identifier) @type . "::") (#match? @type "^[A-Z]"))
+(token_tree (identifier) @module . "::")
+
 ; Other names with a capital letter are mostly enum variants: `None`, `Ordering::Less`.
 
-((identifier) @constant (#match? @constant "^[A-Z]"))
+((identifier) @variant (#match? @variant "^[A-Z]"))
+
+; Modules: the other names in paths and in `use`
+
+(scoped_identifier path: (identifier) @module)
+(scoped_identifier path: (scoped_identifier name: (identifier) @module))
+(scoped_type_identifier path: (identifier) @module)
+(scoped_type_identifier path: (scoped_identifier name: (identifier) @module))
+(scoped_use_list path: (identifier) @module)
+(scoped_use_list path: (scoped_identifier name: (identifier) @module))
+(use_declaration argument: (identifier) @module)
+(use_declaration argument: (scoped_identifier name: (identifier) @module))
+(use_list (identifier) @module)
 
 ; Fields
 
@@ -92,7 +110,7 @@
 
 ; Keywords
 
-(self) @keyword
+(self) @receiver
 (crate) @keyword
 (super) @keyword
 (mutable_specifier) @keyword
@@ -104,4 +122,17 @@
 
 ; Punctuation
 
-["(" ")" "[" "]" "{" "}" "," ";" "." "::" ":"] @punctuation
+["(" ")" "[" "]" "{" "}" "," ";" "." "::" ":" "->" "=>" "&"] @punctuation
+
+; Operators. `<`, `>` and `|` also enclose generics and closure parameters, so they are operators only in a binary
+; expression.
+
+[
+  "=" "==" "!=" "<=" ">=" "&&" "||" "!" "+" "-" "*" "/" "%" "^" "<<" ">>" "+=" "-=" "*=" "/=" "%=" "^=" "&=" "|="
+  "<<=" ">>=" ".." "..=" "?"
+] @operator
+(binary_expression operator: ["<" ">" "|"] @operator)
+
+; All other names
+
+(identifier) @variable

@@ -18,7 +18,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Theme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{Editor, EditorStyle};
+use verstack_editor::{Editor, EditorStyle, KindStyle};
 use verstack_project::Change;
 use verstack_syntax::Highlight;
 
@@ -31,6 +31,7 @@ use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, Tru
 use crate::split::{self, Drop};
 use crate::status_bar;
 use crate::tab::{self, Tab};
+use crate::theme;
 use crate::tool_window::{self, ToolWindow};
 
 gpui_kit::actions!(
@@ -128,13 +129,8 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        Theme::sync_system_appearance(Some(window), cx);
         let subscriptions = vec![
-            cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
-            }),
-            // Each change of the theme, also one that does not come from the system, gives the
-            // editors new colours.
+            // Each change of the theme gives the editors new colours.
             cx.observe_global::<Theme>(|this, cx| {
                 let style = editor_style(cx);
                 for tab in this.layout.tabs() {
@@ -1161,18 +1157,22 @@ fn editor_style(cx: &App) -> EditorStyle {
     let theme = Theme::global(cx);
     let editor = &theme.highlight_theme.style;
     let syntax = |names: &[&str]| {
-        names.iter().find_map(|name| {
-            theme
-                .highlight_theme
-                .style(name)
-                .and_then(|style| style.color)
+        let style = names.iter().find_map(|name| {
+            let style = theme.highlight_theme.style(name)?;
+            style.color.is_some().then_some(style)
+        })?;
+        Some(KindStyle {
+            color: style.color?,
+            italic: style.font_style == Some(FontStyle::Italic),
         })
     };
-    let kinds: [(Highlight, &[&str]); 17] = [
+    // The kinds of `docs/specs/theme.md`, section 3, by the names of the theme.
+    let kinds: [(Highlight, &[&str]); 23] = [
         (Highlight::Keyword, &["keyword"]),
         (Highlight::String, &["string"]),
         (Highlight::Escape, &["string.escape"]),
         (Highlight::Number, &["number"]),
+        (Highlight::Boolean, &["boolean", "constant"]),
         (Highlight::Comment, &["comment"]),
         (Highlight::DocComment, &["comment.doc", "comment"]),
         (Highlight::FunctionDeclaration, &["function"]),
@@ -1180,11 +1180,16 @@ fn editor_style(cx: &App) -> EditorStyle {
         (Highlight::Macro, &["preproc", "function"]),
         (Highlight::Type, &["type"]),
         (Highlight::TypeParameter, &["type"]),
+        (Highlight::Module, &["type"]),
         (Highlight::Constant, &["constant"]),
+        (Highlight::Variant, &["variant", "constant"]),
         (Highlight::Field, &["property"]),
         (Highlight::Parameter, &["variable"]),
+        (Highlight::Variable, &["variable"]),
+        (Highlight::Receiver, &["variable.special", "keyword"]),
         (Highlight::Lifetime, &["label", "keyword"]),
         (Highlight::Attribute, &["attribute"]),
+        (Highlight::Operator, &["operator"]),
         (Highlight::Punctuation, &["punctuation"]),
     ];
     let font_size = theme.mono_font_size;
@@ -1200,6 +1205,7 @@ fn editor_style(cx: &App) -> EditorStyle {
         line_number: editor.editor_line_number.unwrap_or(theme.muted_foreground),
         current_line_number: editor.editor_active_line_number.unwrap_or(theme.foreground),
         caret: theme.caret,
+        matching_bracket: theme::matching_bracket(),
         scrollbar: theme.scrollbar_thumb,
         find_match: theme.warning.opacity(0.3),
         find_current: theme.warning,

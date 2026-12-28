@@ -264,17 +264,21 @@ fn kind_at(spans: &[(Range<usize>, Highlight)], offset: usize) -> Option<Highlig
 }
 
 // Guards against the cases that go wrong easily: a lifetime and a character, a macro, a raw string with quotes and
-// `//` in it, a nested comment, names in an attribute, and a range that starts inside a string. Also checks that
-// the spans are sorted, do not overlap and stay in the range.
+// `//` in it, a nested comment, a doc comment with tokens of the grammar in it, names in an attribute, a path in a
+// macro call, and a range that starts inside a string. Also checks that the spans are sorted, do not overlap and
+// stay in the range.
 #[test]
 fn highlights_mark_the_tricky_tokens() {
-    let text = r###"#[derive(Debug)]
+    let text = r###"//! Inner.
+#[derive(Debug)]
 struct S<'a> { name: &'a str }
+/// Outer.
 fn f(x: char) -> char {
     let c = 'a';
     let r = r#"say "hi" // no comment"#;
     /* outer /* inner */ still outer */
     println!("{}", c);
+    vec![Shape::Named(c), io::empty()];
     x
 }
 "###;
@@ -284,6 +288,8 @@ fn f(x: char) -> char {
         assert!(pair[0].0.end <= pair[1].0.start, "{pair:?}");
     }
     let at = |piece: &str, from: usize| kind_at(&all, text[from..].find(piece).unwrap() + from);
+    assert_eq!(at("!", 0), Some(Highlight::DocComment));
+    assert_eq!(at("/ Outer", 0), Some(Highlight::DocComment));
     assert_eq!(at("Debug", 0), Some(Highlight::Attribute));
     let lifetime = text.find("'a>").unwrap();
     assert_eq!(kind_at(&all, lifetime), Some(Highlight::Lifetime));
@@ -298,6 +304,9 @@ fn f(x: char) -> char {
     assert_eq!(at("still outer", 0), Some(Highlight::Comment));
     assert_eq!(at("println", 0), Some(Highlight::Macro));
     assert_eq!(at("!(", 0), Some(Highlight::Macro));
+    assert_eq!(at("Shape", 0), Some(Highlight::Type));
+    assert_eq!(at("Named", 0), Some(Highlight::Variant));
+    assert_eq!(at("io", 0), Some(Highlight::Module));
     assert_eq!(
         at("{}", text.find("println").unwrap()),
         Some(Highlight::String)

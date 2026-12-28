@@ -9,6 +9,7 @@ mod services;
 mod split;
 mod status_bar;
 mod tab;
+mod theme;
 mod tool_window;
 mod tree;
 mod trust;
@@ -47,6 +48,7 @@ fn main() {
     let launcher = verstack_lsp::Launcher::new();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        theme::init(cx);
         // Notifications at the bottom stay above the status bar.
         gpui_kit::component::Theme::global_mut(cx)
             .notification

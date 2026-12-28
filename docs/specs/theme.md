@@ -1,6 +1,6 @@
 # Theme
 
-State: planned for stage 2, before its step 3. The owner chose the theme on 2026-12-28.
+State: works since 2026-12-28. The owner chose the theme on that day.
 
 ## 1. Purpose
 

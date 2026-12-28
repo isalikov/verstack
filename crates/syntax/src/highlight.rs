@@ -70,6 +70,7 @@ struct Capture {
 /// Makes ranges that do not overlap. Captures are nodes, so they nest. The inner one wins, and of two with the same
 /// range, the earlier pattern wins. In an attribute, only literals and comments keep their own kind, because the
 /// names and brackets in it are a part of the attribute. A lifetime is one piece, also if `'static` has a keyword.
+/// A comment is one piece too: `/` in `///` and `!` in `//!` are tokens of the grammar, and they are not operators.
 fn flatten(mut captures: Vec<Capture>, clip: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
     captures.sort_by_key(|c| (c.range.start, Reverse(c.range.end), c.pattern));
     let mut spans = Spans {
@@ -96,7 +97,10 @@ fn flatten(mut captures: Vec<Capture>, clip: Range<usize>) -> Vec<(Range<usize>,
                 | Highlight::Comment
                 | Highlight::DocComment
         );
-        if inside(Highlight::Lifetime) || inside(Highlight::Attribute) && !literal {
+        let piece = inside(Highlight::Lifetime)
+            || inside(Highlight::Comment)
+            || inside(Highlight::DocComment);
+        if piece || inside(Highlight::Attribute) && !literal {
             continue;
         }
         let mut end = capture.range.end;
@@ -148,6 +152,7 @@ fn kind(capture: &str) -> Highlight {
         "string" => Highlight::String,
         "escape" => Highlight::Escape,
         "number" => Highlight::Number,
+        "boolean" => Highlight::Boolean,
         "comment" => Highlight::Comment,
         "doc_comment" => Highlight::DocComment,
         "function_declaration" => Highlight::FunctionDeclaration,
@@ -155,11 +160,16 @@ fn kind(capture: &str) -> Highlight {
         "macro" => Highlight::Macro,
         "type" => Highlight::Type,
         "type_parameter" => Highlight::TypeParameter,
+        "module" => Highlight::Module,
         "constant" => Highlight::Constant,
+        "variant" => Highlight::Variant,
         "field" => Highlight::Field,
         "parameter" => Highlight::Parameter,
+        "variable" => Highlight::Variable,
+        "receiver" => Highlight::Receiver,
         "lifetime" => Highlight::Lifetime,
         "attribute" => Highlight::Attribute,
+        "operator" => Highlight::Operator,
         "punctuation" => Highlight::Punctuation,
         _ => panic!("the query has an unknown capture @{capture}"),
     }

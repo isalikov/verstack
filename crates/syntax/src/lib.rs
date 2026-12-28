@@ -181,23 +181,36 @@ pub fn plain_selection_steps(snapshot: &Snapshot, selection: Range<usize>) -> Ve
 /// What a piece of code is. The theme gives the colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Highlight {
+    /// Also `crate`, `super` and `mut`.
     Keyword,
     String,
     /// `\n` in a string.
     Escape,
     Number,
+    /// `true` and `false`.
+    Boolean,
     Comment,
     DocComment,
     /// The name of a function where it is declared.
     FunctionDeclaration,
     FunctionCall,
     Macro,
+    /// Also `Self` and the primitive types.
     Type,
     TypeParameter,
+    /// `foo` in `foo::bar`, and the name of a `mod`.
+    Module,
     Constant,
+    /// `None`, `Ordering::Less`.
+    Variant,
     Field,
     Parameter,
+    /// A name that has no other kind: mostly a variable.
+    Variable,
+    /// `self`.
+    Receiver,
     Lifetime,
     Attribute,
+    Operator,
     Punctuation,
 }
