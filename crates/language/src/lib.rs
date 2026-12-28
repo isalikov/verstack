@@ -36,16 +36,45 @@ pub trait LanguageService: Send + Sync {
     fn take_messages(&self) -> Vec<Message>;
     /// The files whose problems changed since the last call.
     fn take_diagnostics(&self) -> Diagnostics;
+    /// Whether the service can answer `question` now. [`Can::NotReady`]: it has no server that runs. While the server
+    /// loads, the answer is [`Can::Yes`], but a question about a document with held edits gives
+    /// [`Unavailable::NotReady`]. Treat that as "wait for Ready", the same as an empty answer with `complete: false`.
     fn can(&self, question: Question) -> Can;
-    /// Quick Documentation at `offset`. An old snapshot gives [`Unavailable::Outdated`]. While the server loads, a
-    /// document with held edits gives [`Unavailable::NotReady`], and an empty answer with `complete: false` means
-    /// "not yet", not "no documentation".
+
+    // Questions at a position. An old snapshot gives [`Unavailable::Outdated`], and so does an edit of the document
+    // before the answer. While the server loads, a document with held edits gives [`Unavailable::NotReady`], and an
+    // empty answer with `complete: false` means "not yet", not "nothing".
+    /// Quick Documentation at `offset`.
     fn documentation(
         &self,
         path: &Path,
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Option<Documentation>>;
+    /// [`Question::Declaration`], [`Question::TypeDeclaration`] or [`Question::Implementation`] at `offset`. Other
+    /// questions give [`Unavailable::NotSupported`].
+    fn targets(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        question: Question,
+    ) -> Ask<Targets>;
+    /// Find Usages of the name at `offset`, with its declaration or without it. `None`: there is no name.
+    fn usages(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        declaration: bool,
+    ) -> Ask<Option<Vec<Place>>>;
+    /// The usages in this document of the name at `offset`, for the highlight at the caret. Ranges in `snapshot`.
+    fn highlight_usages(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Vec<(Range<usize>, Access)>>;
 
     // Cheap: they only queue work.
     /// `saved` is the text of the last save or reload: cargo reads that one.
@@ -279,6 +308,37 @@ pub struct Documentation {
     pub range: Range<usize>,
 }
 
+/// The answer of [`LanguageService::targets`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Targets {
+    /// The asked word in the asked snapshot, if the service gives it: the range to underline.
+    pub asked: Option<Range<usize>>,
+    /// The names of the targets.
+    pub places: Vec<Place>,
+}
+
+impl Targets {
+    /// Whether the person is on the declaration: each target is a name in the asked document, at `version`, that
+    /// holds `offset`. rust-analyzer answers a declaration with itself. Section 2.3 of `docs/specs/navigation.md`.
+    pub fn on_declaration(&self, path: &Path, version: Version, offset: usize) -> bool {
+        !self.places.is_empty()
+            && self.places.iter().all(|place| {
+                place.path == path
+                    && matches!(&place.at, At::Open { version: at, range }
+                        if *at == version && range.start <= offset && offset <= range.end)
+            })
+    }
+}
+
+/// How a usage in [`LanguageService::highlight_usages`] uses the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    /// Neither, or not known: for example a call or the declaration.
+    Text,
+}
+
 /// The services of one project window.
 #[derive(Default)]
 pub struct Languages {
@@ -295,5 +355,48 @@ impl Languages {
         self.services
             .iter()
             .filter(move |service| service.handles(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verstack_text::{Document, Edit, StepId};
+
+    use super::*;
+
+    // Guards against ⌘B on a declaration that goes to itself, and against the usages for a name whose target is at
+    // another place.
+    #[test]
+    fn on_the_declaration_each_target_is_the_asked_name() {
+        let mut document = Document::new("fn target() {}");
+        let version = document.snapshot().version();
+        let edit = Edit {
+            range: 0..0,
+            text: " ".into(),
+        };
+        let later = document.apply(vec![edit], StepId::new(), None).after;
+        let open = |path: &str, version, range| Place {
+            path: path.into(),
+            at: At::Open { version, range },
+        };
+        let name = open("/a.rs", version, 3..9);
+        let on = |places: Vec<Place>, offset| {
+            let targets = Targets {
+                asked: None,
+                places,
+            };
+            targets.on_declaration(Path::new("/a.rs"), version, offset)
+        };
+        assert!(on(vec![name.clone()], 3));
+        assert!(on(vec![name.clone()], 9), "the caret after the name");
+        assert!(!on(vec![name.clone()], 10));
+        assert!(!on(Vec::new(), 3), "no target");
+        assert!(!on(vec![open("/b.rs", version, 3..9)], 3));
+        assert!(!on(vec![open("/a.rs", later, 3..9)], 3), "another version");
+        let macro_call = open("/a.rs", version, 20..26);
+        assert!(
+            !on(vec![name, macro_call], 3),
+            "a macro gives a second place"
+        );
     }
 }

@@ -11,6 +11,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     mem,
+    ops::Range,
     path::{Path, PathBuf},
     process::{ChildStderr, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
@@ -25,20 +26,24 @@ use futures::{
 };
 use gen_lsp_types::{
     ClientCapabilities, ClientDiagnosticsTagOptions, ClientInfo, ConfigurationParams,
-    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
-    DiagnosticsCapabilities, DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
-    GeneralClientCapabilities, HoverClientCapabilities, HoverParams, InitializeParams,
-    InitializeResult, InitializedParams, LogMessageParams, MarkupContent, MarkupKind, MessageType,
-    PositionEncodingKind, PublishDiagnosticsClientCapabilities, ShowMessageParams,
-    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentPositionParams,
-    TextDocumentSyncClientCapabilities, WindowClientCapabilities, WorkspaceClientCapabilities,
-    WorkspaceFolder, WorkspaceFoldersInitializeParams,
+    DefinitionClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
+    DiagnosticWorkspaceClientCapabilities, DiagnosticsCapabilities,
+    DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
+    DocumentHighlightClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
+    HoverParams, ImplementationClientCapabilities, InitializeParams, InitializeResult,
+    InitializedParams, LogMessageParams, MarkupContent, MarkupKind, MessageType,
+    PositionEncodingKind, PublishDiagnosticsClientCapabilities, ReferenceClientCapabilities,
+    ReferenceContext, ReferenceParams, ShowMessageParams, TextDocumentClientCapabilities,
+    TextDocumentIdentifier, TextDocumentSyncClientCapabilities, TypeDefinitionClientCapabilities,
+    WindowClientCapabilities, WorkspaceClientCapabilities, WorkspaceFolder,
+    WorkspaceFoldersInitializeParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Answer, Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health,
-    LanguageService, Level, Message, Missing, Progress, Question, State, Status, Unavailable,
+    Access, Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health,
+    LanguageService, Level, Message, Missing, Place, Progress, Question, State, Status, Targets,
+    Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -50,6 +55,7 @@ use crate::{
 };
 
 pub(crate) mod diagnostics;
+mod questions;
 
 use diagnostics::Event;
 
@@ -68,6 +74,16 @@ const LOG_LIMIT: u64 = 10 << 20;
 const INSTALL_LOCK: &str = "rustup.lock";
 /// The longest text of one event in the log. A message of the server can have 256 MB.
 const EVENT_LIMIT: usize = 64 << 10;
+/// The questions of Verstack, with the capability of the server that each one needs.
+const QUESTIONS: [(Question, &str); 7] = [
+    (Question::Diagnostics, "diagnosticProvider"),
+    (Question::Documentation, "hoverProvider"),
+    (Question::Declaration, "definitionProvider"),
+    (Question::TypeDeclaration, "typeDefinitionProvider"),
+    (Question::Implementation, "implementationProvider"),
+    (Question::Usages, "referencesProvider"),
+    (Question::HighlightUsages, "documentHighlightProvider"),
+];
 /// A request that no server knows. LSP requires an error for a request that starts with `$/`, so a server that
 /// reads its input answers at once. Only the answer matters: it shows that the server responds.
 const PING: &str = "$/verstack/ping";
@@ -184,6 +200,8 @@ struct Live {
     /// The server answered `initialize` and has the documents.
     ready: bool,
     encoding: Encoding,
+    /// The questions that the server can answer.
+    questions: Vec<Question>,
 }
 
 #[derive(Clone)]
@@ -439,6 +457,16 @@ impl Inner {
             Some(PositionEncodingKind::UTF8) => Encoding::Utf8,
             _ => Encoding::Utf16,
         };
+        let capabilities = serde_json::to_value(&result.capabilities).unwrap_or_default();
+        let questions: Vec<Question> = (QUESTIONS.iter())
+            .filter(|(_, name)| {
+                !matches!(
+                    capabilities.get(name),
+                    None | Some(Value::Null | Value::Bool(false))
+                )
+            })
+            .map(|(question, _)| *question)
+            .collect();
         let server = result.server_info.map_or_else(String::new, |info| {
             format!("{} {}", info.name, info.version.unwrap_or_default())
         });
@@ -461,6 +489,7 @@ impl Inner {
             live.connection
                 .set_language(&self.config.language_id, encoding);
             live.encoding = encoding;
+            live.questions = questions;
             live.connection
                 .notify("initialized", Some(InitializedParams {}));
             for (path, snapshot) in documents.iter() {
@@ -930,6 +959,7 @@ impl Supervisor {
                 connection: connection.clone(),
                 ready: false,
                 encoding: Encoding::Utf16,
+                questions: Vec::new(),
             });
             locked.phase = Phase::Starting;
             locked.hung = false;
@@ -1203,6 +1233,21 @@ fn initialize_params(config: &Config) -> InitializeParams {
                     content_format: Some(vec![MarkupKind::Markdown]),
                     ..Default::default()
                 }),
+                // Links give the asked word, for the underline.
+                definition: Some(DefinitionClientCapabilities {
+                    link_support: Some(true),
+                    ..Default::default()
+                }),
+                type_definition: Some(TypeDefinitionClientCapabilities {
+                    link_support: Some(true),
+                    ..Default::default()
+                }),
+                implementation: Some(ImplementationClientCapabilities {
+                    link_support: Some(true),
+                    ..Default::default()
+                }),
+                references: Some(ReferenceClientCapabilities::default()),
+                document_highlight: Some(DocumentHighlightClientCapabilities::default()),
                 ..Default::default()
             }),
             window: Some(WindowClientCapabilities {
@@ -1426,8 +1471,13 @@ impl LanguageService for Server {
         }
     }
 
-    fn can(&self, _: Question) -> Can {
-        Can::No
+    fn can(&self, question: Question) -> Can {
+        let locked = self.inner.lock();
+        match locked.live.as_ref().filter(|live| live.ready) {
+            None => Can::NotReady,
+            Some(live) if live.questions.contains(&question) => Can::Yes,
+            Some(_) => Can::No,
+        }
     }
 
     fn documentation(
@@ -1436,52 +1486,95 @@ impl LanguageService for Server {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Option<Documentation>> {
-        let not = |reason| future::ready(Err(reason)).boxed();
-        let locked = self.inner.lock();
-        let Some(sent) = locked.documents.get(path) else {
-            return not(Unavailable::NotSupported);
-        };
-        if sent.version() != snapshot.version() {
-            return not(Unavailable::Outdated);
-        }
-        if locked.gone() {
-            return not(Unavailable::Stopped);
-        }
-        // The held edits would start the indexing again.
-        let Some(live) =
-            (locked.live.as_ref()).filter(|live| live.ready && !locked.held.contains_key(path))
-        else {
-            return not(Unavailable::NotReady);
-        };
-        let (sent, encoding, version) = (sent.clone(), live.encoding, sent.version());
-        // While the server loads, it can answer nothing where it knows something later.
-        let complete = locked.pullable();
-        let params = HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier {
-                    uri: sync::uri(path).into(),
-                },
-                position: sync::position(&sent, offset, encoding),
-            },
+        let params = |position| HoverParams {
+            text_document_position_params: position,
             work_done_progress_params: Default::default(),
         };
-        let answer = move |hover: Option<Hover>| {
+        let convert = move |hover: Option<Hover>, texts: &questions::Texts| {
             let value = hover.map(|hover| Documentation {
-                range: hover.range.map_or(offset..offset, |range| {
-                    sync::offset(&sent, range.start, encoding)
-                        ..sync::offset(&sent, range.end, encoding)
-                }),
+                range: (hover.range).map_or(offset..offset, |range| texts.asked(range)),
                 markdown: hover.contents.value.into(),
             });
-            Ok(Answer {
-                version,
+            questions::Converted {
+                count: value.is_some().into(),
                 value,
-                complete,
-            })
+                dropped: 0,
+            }
         };
-        (live.connection)
-            .ask_with("textDocument/hover", params, answer)
-            .boxed()
+        let hover = "textDocument/hover";
+        questions::ask(&self.inner, path, snapshot, offset, hover, params, convert)
+    }
+
+    fn targets(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        question: Question,
+    ) -> Ask<Targets> {
+        let method = match question {
+            Question::Declaration => "textDocument/definition",
+            Question::TypeDeclaration => "textDocument/typeDefinition",
+            Question::Implementation => "textDocument/implementation",
+            _ => return future::ready(Err(Unavailable::NotSupported)).boxed(),
+        };
+        // The three requests take only the position.
+        let params = |position| position;
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            offset,
+            method,
+            params,
+            questions::targets,
+        )
+    }
+
+    fn usages(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        declaration: bool,
+    ) -> Ask<Option<Vec<Place>>> {
+        let params = move |position| ReferenceParams {
+            context: ReferenceContext {
+                include_declaration: declaration,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            text_document_position_params: position,
+        };
+        let references = "textDocument/references";
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            offset,
+            references,
+            params,
+            questions::usages,
+        )
+    }
+
+    fn highlight_usages(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Vec<(Range<usize>, Access)>> {
+        let params = |position| position;
+        let highlight = "textDocument/documentHighlight";
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            offset,
+            highlight,
+            params,
+            questions::highlights,
+        )
     }
 
     fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot) {
@@ -1602,6 +1695,35 @@ impl LanguageService for Server {
             let _ = finished.await;
         }
         .boxed()
+    }
+}
+
+/// A service without a supervisor and without a log file, for tests.
+#[cfg(test)]
+fn test_inner() -> Inner {
+    let config = Config {
+        name: "test".into(),
+        program: Program::RustAnalyzer,
+        args: Vec::new(),
+        root: "/p".into(),
+        env: Vec::new(),
+        settings: Value::Null,
+        language_id: "rust".into(),
+        extensions: vec!["rs".into()],
+        log: PathBuf::new(),
+        timeouts: Timeouts::default(),
+    };
+    let log = Log {
+        file: Mutex::new(None),
+        start: Instant::now(),
+    };
+    Inner {
+        config,
+        launcher: Launcher::new(),
+        log: Arc::new(log),
+        orders: mpsc::channel().0,
+        diagnostics: mpsc::channel().0,
+        state: Mutex::new(Locked::new()),
     }
 }
 

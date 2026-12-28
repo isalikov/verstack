@@ -1,5 +1,6 @@
 use std::{
     fs,
+    ops::Range,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -17,8 +18,8 @@ use gpui_kit::{
 
 use verstack_editor::actions::{QuickDocumentation, TextEnd};
 use verstack_language::{
-    Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Question, State,
-    Status, Unavailable,
+    Access, Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Place,
+    Question, State, Status, Targets, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -395,6 +396,20 @@ impl LanguageService for Fake {
         Can::No
     }
     fn documentation(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Documentation>> {
+        not_supported()
+    }
+    fn targets(&self, _: &Path, _: &Snapshot, _: usize, _: Question) -> Ask<Targets> {
+        not_supported()
+    }
+    fn usages(&self, _: &Path, _: &Snapshot, _: usize, _: bool) -> Ask<Option<Vec<Place>>> {
+        not_supported()
+    }
+    fn highlight_usages(
+        &self,
+        _: &Path,
+        _: &Snapshot,
+        _: usize,
+    ) -> Ask<Vec<(Range<usize>, Access)>> {
         not_supported()
     }
     fn open(&self, path: &Path, snapshot: &Snapshot, _: &Snapshot) {

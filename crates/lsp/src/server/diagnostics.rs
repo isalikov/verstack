@@ -492,7 +492,7 @@ fn offsets(snapshot: &Snapshot, range: &Range<Point>, encoding: Encoding) -> Ran
 
 /// The places of the server. The column is in its units: bytes for rust-analyzer, which counts in UTF-8. `At::Disk`
 /// keeps them, and the contract says bytes: a server that counts in UTF-16 needs a conversion with the file on disk.
-fn points(range: gen_lsp_types::Range) -> Range<Point> {
+pub(super) fn points(range: gen_lsp_types::Range) -> Range<Point> {
     let point = |position: Position| Point {
         line: position.line as usize,
         column: position.character as usize,
@@ -1145,44 +1145,15 @@ pub(super) fn run(inner: Weak<Inner>, events: mpsc::Receiver<Event>, root: PathB
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use verstack_text::Document;
 
     use super::*;
-    use crate::{
-        process::Launcher,
-        server::{Config, Locked, Log, Program, Timeouts},
-    };
 
     /// rust-analyzer stops a check when a save comes, and sends its end like any other. During a check its lists of a
     /// file grow, so the lists of a stopped check are not complete.
     #[test]
     fn a_stopped_check_shows_no_short_list() {
-        let config = Config {
-            name: "test".into(),
-            program: Program::RustAnalyzer,
-            args: Vec::new(),
-            root: "/p".into(),
-            env: Vec::new(),
-            settings: Value::Null,
-            language_id: "rust".into(),
-            extensions: Vec::new(),
-            log: PathBuf::new(),
-            timeouts: Timeouts::default(),
-        };
-        let log = Log {
-            file: Mutex::new(None),
-            start: Instant::now(),
-        };
-        let inner = Inner {
-            config,
-            launcher: Launcher::new(),
-            log: Arc::new(log),
-            orders: mpsc::channel().0,
-            diagnostics: mpsc::channel().0,
-            state: Mutex::new(Locked::new()),
-        };
+        let inner = crate::server::test_inner();
         let mut state = State::new("/p".into());
         let start = Instant::now();
         // The count of problems of the file in the set that `lsp` sends at `ms`.

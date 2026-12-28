@@ -53,8 +53,8 @@ The actions are in the Navigate menu, and Show Usages in Edit | Find Usages. The
 1. The action asks the question for the primary caret, in the current snapshot.
 2. After 0.5 s without an answer, a hint at the caret says "Waiting for rust-analyzer…" (language-server.md, Hang).
 3. These cancel the question: ⎋, a caret move or an edit in that view, a new navigation, or the focus going to another view or window. The future is dropped, and `lsp` sends `$/cancelRequest`.
-4. If the answer is "content modified", Verstack asks again once, without a sign [RAdisp].
-5. While the server loads, it answers an empty list at once [RAdisp] (measured in section 8). An empty answer with `complete: false` is not "no target": Verstack keeps the hint and asks again when the state becomes Ready (proposal). A non-empty answer works at once.
+4. If the answer is "content modified", `lsp` asks again once, without a sign [RAdisp]. The second request goes with the texts that the server has at that time. If the asked document changed after the question, or the second answer is also "content modified", the answer is `Outdated`. `app` does not ask again: a hint says "The code changed. Try again."
+5. While the server loads, it answers an empty list at once [RAdisp] (measured in section 8). An empty answer with `complete: false` is not "no target": Verstack keeps the hint and asks again when the state becomes Ready (proposal). `NotReady` after `can` gave `Yes` means the same: the document has edits that wait until the server loads. A non-empty answer works at once.
 6. If the service is stopped, failed, not installed or in Safe Mode, a hint names the state, for example "rust-analyzer is not running." (proposal).
 
 A **hint** is a popup of one line near the caret. The next key, click or scroll closes it (proposal).
@@ -70,7 +70,7 @@ A **hint** is a popup of one line near the caret. The next key, click or scroll 
 
 **On the declaration.** rust-analyzer answers ⌘B on a declaration with that declaration: the target is the asked word [measured]. Rule: if each target is in the same document and its name range holds the asked offset, the person is on the declaration. Show Usages then gives: no usage, the hint "No usages of “‹name›” found."; one usage, go there; more, the chooser with one row per usage [WSN]. ⌥F7 in this chooser runs Find Usages for the same name (proposal). The `fn` keyword also gives itself as the target, so ⌘B on `fn` shows the usages that the server gives for it.
 
-**Rows of the chooser.** The main text is the line of the target, without its indent, with the name range marked. The detail is the path from the project root, or the library name (section 3). The right text is the line number. Rows are in this order: files of the project, then other files; by path; by line (proposal). Typing filters the rows by the line text and the path. 66 implementations of `String` came in one answer of 27 KB [measured]; the chooser draws only the visible rows.
+**Rows of the chooser.** The main text is the line of the target, without its indent, with the name range marked. A line longer than 200 characters shows 100 characters on each side of the name, cut at grapheme boundaries. `app` makes this text, as for the rows of Find (5.2). The detail is the path from the project root, or the library name (section 3). The right text is the line number. Rows are in this order: files of the project, then other files; by path; by line (proposal). Typing filters the rows by the line text and the path. 66 implementations of `String` came in one answer of 27 KB [measured]; the chooser draws only the visible rows.
 
 **Macros** [RAnav] [measured]:
 
@@ -197,7 +197,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains.
 
 **Header.** "Usages of “‹name›”: 10,001 in 101 files". While the search runs: "Searching for usages of “‹name›”…" after 300 ms, as the chooser does, and a Stop button.
 
-**Groups and rows.** As the Problems tool window: one group per file, expanded, with the file name, the folder in grey and the count. Files of the project come first, by path. Then come the files of libraries (section 3); their group shows the library name of B7 in place of the folder (proposal). A result row shows the line number in grey and the line without its indent, with the usage marked. One row per usage. A line longer than 200 characters shows 100 characters on each side of the usage. Rows of a file that is not open read their text from disk in the background, visible groups first; until then a row shows only its line number.
+**Groups and rows.** As the Problems tool window: one group per file, expanded, with the file name, the folder in grey and the count. Files of the project come first, by path. Then come the files of libraries (section 3); their group shows the library name of B7 in place of the folder (proposal). A result row shows the line number in grey and the line without its indent, with the usage marked. One row per usage. A line longer than 200 characters shows 100 characters on each side of the usage, cut at grapheme boundaries. Rows of a file that is not open read their text from disk in the background, visible groups first; until then a row shows only its line number.
 
 **Keys.** ↑ and ↓ select, ← and → collapse and expand a group, ⏎, F4 and a double click open the place by 2.4 and focus the editor. ⎋ focuses the editor, ⇧⎋ hides the window. While the search runs, ⎋ in the window stops it, and the next ⎋ focuses the editor (proposal).
 
@@ -211,7 +211,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains.
 
 **Comments and strings.** rust-analyzer finds only real usages. A comment and a string with the same word gave no results [measured]. A text search in comments and strings comes with Find in Files (stage 3).
 
-**Old results.** Results in an open document move with its edits. A result whose text an edit removed stays, struck through, and opens at the place where the text was. After the first edit in a file of the results, the header adds "The code changed. Rerun ⌘R." (proposal). Results in a file that is not open stay; if the file changes on disk, their lines can be wrong. If a file is deleted, its group goes. "content modified" during the search makes Verstack ask again once [RAdisp].
+**Old results.** Results in an open document move with its edits. A result whose text an edit removed stays, struck through, and opens at the place where the text was. After the first edit in a file of the results, the header adds "The code changed. Rerun ⌘R." (proposal). Results in a file that is not open stay; if the file changes on disk, their lines can be wrong. If a file is deleted, its group goes. "content modified" during the search makes `lsp` ask again once [RAdisp]. If the asked document changes before the answer, the answer is `Outdated`, and the header says "The code changed. Rerun ⌘R." (proposal).
 
 **While the server loads.** An empty list with `complete: false`: the header says "Waiting for rust-analyzer…", and the search runs again when the state is Ready. A list that is not empty shows, and the header adds "rust-analyzer is still loading: the list can be incomplete. Rerun ⌘R." Verstack does not run it again by itself, so rows do not change under the person (proposal).
 
@@ -221,7 +221,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains.
 - Only with one caret and no selection (proposal). Other views of the document show nothing.
 - Read and text ranges get the background `#d2e0ff2f`; write ranges get `#abb2bf26`. Both have a border `#7f848e`. These are the One Dark Pro colours for word highlights [ODP]. They go into the object `verstack` of the theme file ([theme.md](theme.md)). rust-analyzer marks a `let` binding and an assignment as Write, a read as Read, and calls and declarations without a kind [measured].
 - The old ranges stay while the caret is inside one of them. When the caret leaves them, they go at once. An edit removes them at once. Ranges for an old version are dropped.
-- While the server loads the answer is null [measured]. Verstack asks again when the state becomes Ready.
+- While the server loads the answer is null [measured]; `lsp` gives an empty list with `complete: false`. Verstack asks again when the state becomes Ready.
 - On `fn`, `return`, `?`, `break`, loops, `async` and closures, rust-analyzer highlights the exit points, break points, yield points or captures [RAgd]. Verstack shows what it gives.
 - Find matches draw over usage ranges (proposal).
 - **Highlight Usages in File** ⇧⌘F7 keeps the current ranges until ⎋ or an edit. While they stay, ⌘G and ⇧⌘G go to the next and previous range instead of Find Next. **Find Usages in File** ⌘F7 does the same and selects the first range in the file [FHU] [RR].
@@ -233,7 +233,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains.
 |---|---|
 | Server loading | 2.2 step 5, 5.2 and section 6. |
 | Slow answer | "Waiting for rust-analyzer…" after 0.5 s; ⎋ cancels. |
-| Answer for an old text | An edit during a question gives "content modified": ask again once. A target in the same document moves with later edits; elsewhere it is clipped. |
+| Answer for an old text | An edit during a question gives "content modified": `lsp` asks again once. An edit of the asked document gives `Outdated`. A target in the same document moves with later edits; elsewhere it is clipped. |
 | A file of another language | The actions are grey. Stage 4 adds servers. |
 | A target file over 128 MB or binary | B4 of window.md. |
 | Unicode | Positions are UTF-8 bytes (language-server.md). A target on disk has a byte column; Verstack converts it when the file opens. A row of Find cuts the line at grapheme boundaries. |
@@ -273,11 +273,11 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 
 ## Contract
 
-- **`language`**: the questions Declaration, TypeDeclaration and Implementation answer a list of targets. Each target has a `Place` of the name, the range of the whole item, and the range of the asked word in the asked snapshot (for the underline and the rule "on the declaration"). Usages answers a list of `Place`. HighlightUsages answers ranges in the asked snapshot, each with a kind: read, write or text. `Answer::complete` is false while the server loads. A service also tells whether a path is a library source or generated, with the library name.
-- **`lsp`**: declares `linkSupport` for definition, type definition and implementation, and support for `documentHighlight` and `references`. It turns locations into `Place`: `At::Open` with the version of the question for an open document, `At::Disk` with a line and a byte column for other files. It maps "content modified" to `Outdated` and drops cancelled requests. It sends `didSave` after a reload of a library file. The log records each question with its time and the count of results.
+- **`language`**: `targets` answers the questions Declaration, TypeDeclaration and Implementation with `Targets`: a `Place` of each target name, and the range of the asked word in the asked snapshot if the server gives it (for the underline). `Targets::on_declaration` is the rule "on the declaration". `usages` answers a list of `Place`, or none if no symbol is at the offset. `highlight_usages` answers ranges in the asked snapshot, each with an `Access`: read, write or text. `Answer::complete` is false while the server loads. A question with an old snapshot, or an edit of the asked document before the answer, gives `Outdated`. A service also tells whether a path is a library source or generated, with the library name (planned).
+- **`lsp`**: declares `linkSupport` for definition, type definition and implementation, and support for `documentHighlight` and `references`. `can` answers `Yes` for each question whose provider the server declares. It turns locations into `Place`: `At::Open` with the version of the text that the server has for an open document, `At::Disk` with a line and a byte column for other files. It leaves out a place in an open document whose full text waits until the server loads; then `complete` is false, and the log records it. It asks again once after "content modified", then gives `Outdated`. A drop of the future cancels the request, also the second one. It sends `didSave` after a reload of a library file (planned). The log records each question with its method, its time and the count of results, never a text of the code or of the answer.
 - **`editor`** (GPUI): an underline range with a colour and the hand pointer; usage ranges with two backgrounds and a border, moved through patches; ⌘ hover and ⌘ click events with the offset and the modifiers; a caret jump that scrolls a line to the middle or to a given height; the current caret height for the history.
 - **`app`**: the actions, keys and menus of this spec; the hint popup; the use of the chooser; the Find tool window; the opening rules of 2.4; banners B7 and B8 and the read-only views; the history of section 4. The history and the grouping of results have no GPUI types, so a test needs no window.
-- Tests (skill `testing`): the history (jump, Back, Forward, the same-line join, places moved by an edit, a deleted file); the rule "on the declaration"; the path rules of section 3; one ask again after "content modified".
+- Tests (skill `testing`): the history (jump, Back, Forward, the same-line join, places moved by an edit, a deleted file); the rule "on the declaration"; the path rules of section 3; the conversion of answers into places; one ask again after "content modified"; `Outdated` after an edit of the asked document.
 
 ## Done when
 
