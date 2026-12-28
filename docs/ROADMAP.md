@@ -8,8 +8,9 @@
 
 What the next session must know:
 
-- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`.
-- Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`.
+- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts. Done: search and fast large edits in `text`; brackets, context and indent in `syntax`. In work: the commands in `editor`. Next: Find and Replace in `editor` and `app`.
+- Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. The first part is written and reviewed, the second is in work.
+- A researcher writes the specification of step 3, `docs/specs/diagnostics.md`.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
