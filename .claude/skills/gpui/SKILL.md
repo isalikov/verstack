@@ -42,6 +42,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - `gpui_kit::init` sets the light theme, and nothing follows the system. Call `Theme::sync_system_appearance` when you make the window, and again in `cx.observe_window_appearance`.
 - Verstack does not follow the system. `theme::init` loads One Dark Pro and calls `cx.set_window_appearance(Some(WindowAppearance::Dark))`, so the parts that macOS draws (the title bar, questions, menus) are dark too.
 - Actions go up from the focused element. If nothing has focus, `on_action` of your view does not run. Focus a handle of the view.
+- `on_focus_in` and `on_focus_out` tell the truth only in an active window. When the window becomes inactive, `on_focus_out` runs, although `is_focused` stays true. In a window that is never active, as with the driver, neither of them runs. Do not keep important state only by these events.
 - `cx.active_window()` is `None` while the application is not active. Do not use it in the handler of an action.
 - `cx.set_menus` reads the keymap. Bind the keys first, so that the menu shows them.
 - `Window::prompt` on macOS: Return presses the first button, ⎋ presses `Cancel`, and Space presses the last button that is not `Cancel`. Only one prompt can be open in a window.
