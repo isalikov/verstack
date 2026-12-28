@@ -3,13 +3,15 @@
 use std::{
     fmt,
     ops::Range,
-    sync::{
-        LazyLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 
-use regex::{Regex, RegexBuilder};
+use regex_automata::{
+    Anchored, Input, PatternID,
+    meta::{self, Regex},
+    util::syntax,
+};
+use regex_syntax::hir::{Hir, Look};
 
 /// What to find: the text of the find field and its three toggles.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,44 +82,54 @@ const _: () = {
 impl Search {
     /// The error says why the pattern is wrong, in the words of the regex library.
     pub fn new(query: &Query) -> Result<Self, SearchError> {
-        let build = |pattern: &str| {
-            RegexBuilder::new(pattern)
-                .case_insensitive(!query.match_case)
-                .multi_line(true)
-                .build()
-                .map_err(|error| SearchError(error.to_string()))
+        let pattern = if query.regex {
+            query.text.clone()
+        } else {
+            regex_syntax::escape(&query.text)
         };
-        if !query.regex {
-            // A side is checked only if the text has a word character there.
-            let side = |c: Option<char>| query.words && c.is_some_and(is_word);
-            return Ok(Self {
-                regex: build(&regex::escape(&query.text))?,
-                groups: false,
-                sides: (
-                    side(query.text.chars().next()),
-                    side(query.text.chars().next_back()),
-                ),
-            });
+        let config = syntax::Config::new()
+            .case_insensitive(!query.match_case)
+            .multi_line(true);
+        let mut hir = syntax::parse_with(&pattern, &config)
+            .map_err(|error| SearchError(error.to_string()))?;
+        if query.regex && query.words {
+            // Around the parsed pattern, because a comment of `(?x)` in a pattern would hide text added after it.
+            hir = Hir::concat(vec![
+                Hir::look(Look::WordStartHalfUnicode),
+                hir,
+                Hir::look(Look::WordEndHalfUnicode),
+            ]);
         }
-        let mut regex = build(&query.text)?;
-        if query.words {
-            // The pattern is correct on its own, so its `)` cannot close the group around it.
-            regex = build(&format!(
-                r"\b{{start-half}}(?:{})\b{{end-half}}",
-                query.text
-            ))?;
-        }
+        // The limits of the `regex` crate.
+        let regex = Regex::builder()
+            .configure(
+                meta::Config::new()
+                    .nfa_size_limit(Some(10 << 20))
+                    .hybrid_cache_capacity(2 << 20),
+            )
+            .build_from_hir(&hir)
+            .map_err(|error| match error.size_limit() {
+                Some(limit) => SearchError(format!(
+                    "Compiled regex exceeds size limit of {limit} bytes."
+                )),
+                None => SearchError(error.to_string()),
+            })?;
+        // Without Regex, a side is checked only if the text has a word character there.
+        let side = |c: Option<char>| !query.regex && query.words && c.is_some_and(is_word);
         Ok(Self {
             regex,
-            groups: true,
-            sides: (false, false),
+            groups: query.regex,
+            sides: (
+                side(query.text.chars().next()),
+                side(query.text.chars().next_back()),
+            ),
         })
     }
 
     /// The matches in `scope`, at most `limit` of them. `None` if `stop` became true.
     ///
-    /// The search starts at the start of the scope. The text around the scope counts for `^`, `$` and word checks,
-    /// but only matches that end in the scope count. An empty match never starts where the match before it ends.
+    /// A match has only text of the scope, and it is as long as the scope lets it be. The text around the scope
+    /// counts only for `^`, `$` and word checks. An empty match never starts where the match before it ends.
     pub fn find_all(
         &self,
         text: &str,
@@ -126,16 +138,13 @@ impl Search {
         stop: &AtomicBool,
     ) -> Option<Matches> {
         let mut ranges = Vec::new();
-        for range in self.scan(text, scope) {
-            if stop.load(Ordering::Relaxed) {
-                return None;
-            }
+        for range in self.scan(text, scope, stop) {
             if ranges.len() == limit {
                 return Some(Matches { ranges, more: true });
             }
             ranges.push(range);
         }
-        Some(Matches {
+        (!stop.load(Ordering::Relaxed)).then_some(Matches {
             ranges,
             more: false,
         })
@@ -154,9 +163,9 @@ impl Search {
         stop: &AtomicBool,
     ) -> Option<Range<usize>> {
         check(text, offset);
-        self.scan(text, scope)
-            .take_while(|_| !stop.load(Ordering::Relaxed))
+        self.scan(text, scope, stop)
             .find(|range| range.start > offset || (range.start == offset && !range.is_empty()))
+            .filter(|_| !stop.load(Ordering::Relaxed))
     }
 
     /// The last match of [`Search::find_all`] that starts before `offset`. `None` also if `stop` became true.
@@ -168,21 +177,14 @@ impl Search {
         stop: &AtomicBool,
     ) -> Option<Range<usize>> {
         check(text, offset);
-        let mut last = None;
-        for range in self.scan(text, scope) {
-            if stop.load(Ordering::Relaxed) {
-                return None;
-            }
-            if range.start >= offset {
-                break;
-            }
-            last = Some(range);
-        }
-        last
+        self.scan(text, scope, stop)
+            .take_while(|range| range.start < offset)
+            .last()
+            .filter(|_| !stop.load(Ordering::Relaxed))
     }
 
-    /// Checks the text of the replace field. With Regex, `$1`, `${name}`, `$$`, `\n`, `\t` and `\` before a
-    /// character have a meaning. Without Regex, the text is literal.
+    /// Checks the text of the replace field. With Regex, `$1`, `${1}`, `${name}`, `$$`, `\n`, `\t` and `\` before
+    /// a character have a meaning. Without Regex, the text is literal.
     pub fn replacement(&self, text: &str) -> Result<Replacement, SearchError> {
         if !self.groups {
             return Ok(Replacement {
@@ -236,12 +238,26 @@ impl Search {
                             if !closed {
                                 return Err(SearchError(format!("`${{{name}` has no `}}`.")));
                             }
-                            self.regex
-                                .capture_names()
-                                .position(|n| n == Some(name.as_str()))
-                                .ok_or_else(|| {
-                                    SearchError(format!("The pattern has no group `{name}`."))
-                                })?
+                            // A name does not start with a digit, so digits are a number.
+                            let number = name
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|_| name.bytes().all(|b| b.is_ascii_digit()));
+                            match number {
+                                Some(group) if group < groups => group,
+                                Some(group) => {
+                                    return Err(SearchError(format!(
+                                        "The pattern has no group {group}."
+                                    )));
+                                }
+                                None => self
+                                    .regex
+                                    .group_info()
+                                    .to_index(PatternID::ZERO, &name)
+                                    .ok_or_else(|| {
+                                        SearchError(format!("The pattern has no group `{name}`."))
+                                    })?,
+                            }
                         }
                         _ => {
                             return Err(SearchError(
@@ -270,10 +286,10 @@ impl Search {
 
     /// The text for the find field from a selection, when Regex is on: special characters lose their meaning.
     pub fn escape(text: &str) -> String {
-        regex::escape(text)
+        regex_syntax::escape(text)
     }
 
-    fn scan<'a>(&'a self, text: &'a str, scope: Range<usize>) -> Scan<'a> {
+    fn scan<'a>(&'a self, text: &'a str, scope: Range<usize>, stop: &'a AtomicBool) -> Scan<'a> {
         check(text, scope.start);
         check(text, scope.end);
         assert!(
@@ -287,6 +303,7 @@ impl Search {
             at: scope.start,
             end: scope.end,
             last_end: None,
+            stop,
         }
     }
 }
@@ -294,11 +311,17 @@ impl Search {
 impl Replacement {
     /// The new text for `range`, a match of the same search in `text`.
     pub fn text(&self, text: &str, range: Range<usize>) -> String {
+        // A search in the range of the match alone finds the same match: a match that the search prefers at the
+        // same start and that fits in this range would have won in the scope too.
         let captures = self.regex.as_ref().map(|regex| {
-            let captures = regex
-                .captures_at(text, range.start)
-                .filter(|captures| captures.get_match().range() == range);
-            captures.unwrap_or_else(|| panic!("{range:?} is not a match"))
+            let mut captures = regex.create_captures();
+            let input = Input::new(text).span(range.clone()).anchored(Anchored::Yes);
+            regex.search_captures(&input, &mut captures);
+            assert!(
+                captures.get_match().is_some_and(|m| m.range() == range),
+                "{range:?} is not a match"
+            );
+            captures
         });
         let mut out = String::new();
         for part in &self.parts {
@@ -306,7 +329,11 @@ impl Replacement {
                 Part::Text(text) => out.push_str(text),
                 Part::Group(i) => {
                     let captures = captures.as_ref().expect("a group needs captures");
-                    out.push_str(captures.get(*i).map_or("", |group| group.as_str()));
+                    out.push_str(
+                        captures
+                            .get_group(*i)
+                            .map_or("", |group| &text[group.range()]),
+                    );
                 }
             }
         }
@@ -323,6 +350,7 @@ struct Scan<'a> {
     at: usize,
     end: usize,
     last_end: Option<usize>,
+    stop: &'a AtomicBool,
 }
 
 impl Scan<'_> {
@@ -339,16 +367,16 @@ impl Iterator for Scan<'_> {
     type Item = Range<usize>;
 
     fn next(&mut self) -> Option<Range<usize>> {
-        while self.at <= self.end {
-            let found = self.regex.find_at(self.text, self.at)?.range();
+        while self.at <= self.end && !self.stop.load(Ordering::Relaxed) {
+            let input = Input::new(self.text).span(self.at..self.end);
+            let Some(found) = self.regex.find(input).map(|m| m.range()) else {
+                break;
+            };
             // The search goes on after the next byte: it finds no match inside a character.
             if !self.whole_word(&found) {
                 // A match of a literal text is the only one at its start.
                 self.at = found.start + 1;
                 continue;
-            }
-            if found.end > self.end {
-                break;
             }
             if found.is_empty() && Some(found.end) == self.last_end {
                 self.at = found.start + 1;
@@ -365,12 +393,11 @@ impl Iterator for Scan<'_> {
 
 /// A word character is one that `\w` of the regex library matches, so that Words agrees with and without Regex.
 fn is_word(c: char) -> bool {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A\w\z").expect("a correct pattern"));
+    // The library looks up all characters but ASCII letters and digits in a table.
     if c.is_ascii() {
         c.is_ascii_alphanumeric() || c == '_'
     } else {
-        WORD.is_match(c.encode_utf8(&mut [0; 4]))
+        regex_syntax::is_word_character(c)
     }
 }
 

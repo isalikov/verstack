@@ -17,8 +17,10 @@ futures = "0.3.34"
 log = "0.4.35"
 notify = "9.0.1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-# Already a dependency of GPUI Kit. Its search time grows linearly with the text.
-regex = "1.13.2"
+# The engine and the parser of `regex`, a dependency of GPUI Kit, with the features that `regex` gives them. The
+# engine searches a part of a text and sees the text around it, and its search time grows linearly with the text.
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm", "nfa-backtrack", "hybrid", "dfa-onepass", "perf-inline", "perf-literal", "unicode"] }
+regex-syntax = "0.8.12"
 # The same version as in GPUI Kit. See D10 in docs/ARCHITECTURE.md.
 ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_utf16", "simd"] }
 similar = "2.7.0"

@@ -5,7 +5,7 @@ use std::{
 };
 
 use proptest::prelude::*;
-use regex::RegexBuilder;
+use regex_automata::{Input, meta, util::syntax};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::*;
@@ -1027,12 +1027,14 @@ proptest! {
 
     /// Mistakes: the matches differ from those of the regex library, for example an empty match directly after
     /// a match, a lost empty match at the end, or a search that does not move on; Words without Regex differs
-    /// from word boundaries in the pattern; a scope keeps a match that crosses its end; Next or Previous disagree
-    /// with the list, also from an offset inside a match; a limit loses matches or the flag.
+    /// from word boundaries in the pattern; a scope drops a match that crosses its start or its end instead of
+    /// cutting it, or cuts the text around it; Next or Previous disagree with the list, also from an offset
+    /// inside a match; a limit loses matches or the flag.
     #[test]
     fn matches_agree_with_the_regex_library(
         pieces in prop::collection::vec(0..SEARCH_PIECES.len(), 0..30),
         choice in 0..QUERIES.len(),
+        start in any::<usize>(),
         end in any::<usize>(),
         offset in any::<usize>(),
         limit in 0..5usize,
@@ -1048,23 +1050,24 @@ proptest! {
             format!(
                 "(?i){}{}{}",
                 side(pattern.chars().next(), r"\b{start-half}"),
-                regex::escape(pattern),
+                regex_syntax::escape(pattern),
                 side(pattern.chars().next_back(), r"\b{end-half}"),
             )
         };
-        let expected: Vec<Range<usize>> = RegexBuilder::new(&model)
-            .multi_line(true)
-            .build()
-            .unwrap()
-            .find_iter(&text)
-            .map(|m| m.range())
-            .collect();
+        let model = meta::Regex::builder()
+            .syntax(syntax::Config::new().multi_line(true))
+            .build(&model)
+            .unwrap();
+        let find = |scope: Range<usize>| -> Vec<Range<usize>> {
+            model.find_iter(Input::new(&text).span(scope)).map(|m| m.range()).collect()
+        };
         let stop = AtomicBool::new(false);
         let all = 0..text.len();
+        let expected = find(all.clone());
         let b = boundaries(&text);
-        let (end, offset) = (b[end % b.len()], b[offset % b.len()]);
-        let scoped: Vec<Range<usize>> = expected.iter().take_while(|m| m.end <= end).cloned().collect();
-        assert_eq!(search.find_all(&text, 0..end, usize::MAX, &stop).unwrap().ranges, scoped);
+        let (start, end, offset) = (b[start % b.len()], b[end % b.len()], b[offset % b.len()]);
+        let scope = start.min(end)..start.max(end);
+        assert_eq!(search.find_all(&text, scope.clone(), usize::MAX, &stop).unwrap().ranges, find(scope));
         let limited = search.find_all(&text, all.clone(), limit, &stop).unwrap();
         assert_eq!(limited.ranges, expected[..limit.min(expected.len())]);
         assert_eq!(limited.more, expected.len() > limit);
@@ -1078,9 +1081,18 @@ proptest! {
 }
 
 /// Mistakes: the search cuts the text at the scope, so that `^` matches at its start, `$` at its end, and a cut
-/// word counts as a whole word.
+/// word counts as a whole word. Spaces at the end of the last selected line stay, because their match runs into
+/// the next line and crosses the end of the scope.
 #[test]
 fn a_scope_keeps_the_text_around_it() {
+    assert_eq!(
+        found(&query(r"\s+$", true, true, false), "a  \n    \nb", 0..4),
+        ["  "]
+    );
+    assert_eq!(
+        found(&query(r"\w+", true, true, false), "foo bar", 1..6),
+        ["oo", "ba"]
+    );
     let text = "ab cd\nef";
     assert_eq!(
         found(&query(r"^\w+", true, true, false), text, 3..8),
@@ -1098,7 +1110,7 @@ fn a_scope_keeps_the_text_around_it() {
 /// Mistakes: Match Case off does not fold Russian letters, or folds `ß` into `SS`; Words checks a side where the
 /// text has no word character, or misses a whole word inside a part, or behind a shorter match; `.` or `$` take a
 /// single `\r` for a line break; a wrong pattern, also one too large for the library, panics, or becomes correct
-/// with Words.
+/// with Words; a comment of `(?x)` hides the word check.
 #[test]
 fn search_options() {
     let all = |query: &Query, text: &'static str| found(query, text, 0..text.len());
@@ -1122,6 +1134,10 @@ fn search_options() {
         all(&query("ab|abc", true, true, true), "abc ab"),
         ["abc", "ab"]
     );
+    assert_eq!(
+        all(&query("(?x) foo # the word", true, true, true), "foo food"),
+        ["foo"]
+    );
     assert_eq!(all(&query("x.y", true, true, false), "x\ry").len(), 1);
     assert!(all(&query("x$", true, true, false), "x\ry").is_empty());
     assert_eq!(all(&query(r"a\nb", true, true, false), "a\nb").len(), 1);
@@ -1139,9 +1155,9 @@ fn search_options() {
     }
 }
 
-/// Mistakes: a digit after a group number joins it although the longer group does not exist; `$$`, `\$`, `\n` or
-/// `\t` stay as typed; a group that took no part leaves text; a wrong replacement gives text, not an error;
-/// without Regex, `$1` is not literal.
+/// Mistakes: a digit after a group number joins it although the longer group does not exist; `${1}` is a name;
+/// `$$`, `\$`, `\n` or `\t` stay as typed; a group that took no part leaves text; a wrong replacement gives text,
+/// not an error; the groups of a cut match come from the whole match; without Regex, `$1` is not literal.
 #[test]
 fn replacement_rules() {
     let text = "key: value";
@@ -1152,12 +1168,18 @@ fn replacement_rules() {
             .map(|r| r.text(text, 0..text.len()))
     };
     assert_eq!(
-        replace(r"$2=$1$$\$\n\t\q$3${v}$10[$0]").unwrap(),
-        "value=key$$\n\tqvaluekey0[key: value]"
+        replace(r"$2=$1$$\$\n\t\q$3${v}$10${1}0[$0]").unwrap(),
+        "value=key$$\n\tqvaluekey0key0[key: value]"
     );
-    for wrong in ["$", "$x", "$4", "${w}", "${v"] {
+    for wrong in ["$", "$x", "$4", "${4}", "${w}", "${v"] {
         assert!(replace(wrong).is_err(), "{wrong}");
     }
+    // The groups of a match that the end of the scope cuts stay inside the cut.
+    let cut = Search::new(&query(r"(\w+)", true, true, false)).unwrap();
+    assert_eq!(
+        cut.replacement("[$1]").unwrap().text("foo bar", 0..2),
+        "[fo]"
+    );
     let literal = Search::new(&query("key", false, true, false)).unwrap();
     assert_eq!(
         literal.replacement(r"$1\n").unwrap().text(text, 0..3),
