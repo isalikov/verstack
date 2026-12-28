@@ -33,7 +33,8 @@ Verstack takes the first rule that matches:
 | `.gitignore`, `.gitattributes`, `.gitmodules`, `.gitkeep`, `.git-blame-ignore-revs` | `material/git.svg` |
 | `rust-toolchain`; `config` in a folder `.cargo` | `material/toml.svg` |
 | `.babelrc`, `.swcrc` | `material/json.svg` |
-| `.bashrc`, `.zshrc`, `.profile` | `material/console.svg` |
+| `.bashrc`, `.zshrc`, `.profile`, `.envrc` | `material/console.svg` |
+| `.env`; a name that starts with `.env.`, as `.env.example`, `.env.local`, `.env.production.local`; a name that ends with `.env`, as `web.env`. Not a name with an extension of table 2, as `.env.d.ts` or `.env.json` | `material/tune.svg` |
 
 **Table 2. Extensions.**
 
@@ -54,7 +55,10 @@ Verstack takes the first rule that matches:
 | `.go` | `verstack/go.svg` | Go |
 | `.proto` | `material/proto.svg` | protobuf |
 | `.vue` | `verstack/vue.svg` | Vue, stage 4 |
-| `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.heic`, `.bmp`, `.tif`, `.tiff`, `.ico`, `.icns`, `.svg` | `material/image.svg` | none |
+| `.html`, `.htm`, `.xhtml` | `material/html.svg` | HTML |
+| `.svg` | `verstack/svg.svg` | XML |
+| `.xml`, `.xsd`, `.xsl`, `.xslt`, `.plist`, `.rss`, `.atom`, `.csproj`, `.props`, `.targets`, `.xaml`, `.storyboard`, `.xib`, `.iml`, `.wsdl`, `.kml`, `.gpx`, `.xlf`, `.xliff` | `material/xml.svg` | XML |
+| `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.heic`, `.bmp`, `.tif`, `.tiff`, `.ico`, `.icns` | `material/image.svg` | none |
 | `.lock`, for example `yarn.lock`, `uv.lock`, `poetry.lock` | `material/lock.svg` | TOML for the last two |
 | `.sh`, `.bash`, `.zsh`, `.fish` | `material/console.svg` | none |
 | `.txt`, `.text`, `.log` | `material/document.svg` | plain text |
@@ -64,11 +68,12 @@ Verstack takes the first rule that matches:
 - Case does not matter for ASCII letters. `README.MD`, `dockerfile`, `License.txt` and `CARGO.TOML` match. Other letters must be equal.
 - An extension starts after a dot that is not the first character. Verstack tries the longest one first. `app.js.map` matches `.js.map`; `archive.tar.gz` matches nothing and has the default picture.
 - `.eslintrc.json` has the extension `.json`. `.prettierrc` has no extension.
+- `.env.d.ts` and `vite-env.d.ts` have the TypeScript picture. `.env.d.ts` matches the `.env.` pattern of table 1, but its extension `.ts` is in table 2, and the row of table 1 excludes it. The same rule gives their language ([languages-3.md](languages-3.md), section 4).
 - `types.d.ts` has the TypeScript picture, by `.ts`. The set has its own picture for `.d.ts`, an outline of the TypeScript square. We do not take it: the owner of the logo forbids a change of its shape [TS].
 - `main.test.tsx` has our TSX picture, by `.tsx`. A mark for test files is Later.
 - `tsconfig.json` has the JSON picture, by `.json`. Its language is JSON with Comments, by its full name (languages.md, section 4), but table 1 does not have it. The set has a picture for it: Later.
 - The picture never needs the text of the file. `.prettierrc` and a script without an extension have the default picture, even when Verstack finds their language by the first characters. The tree shows thousands of names and does not read files for them.
-- Names that Verstack opens as plain text and does not list here have the default picture: `.less`, `.svelte`, `.astro`, `.mdx`, `.textproto`, `.env`, `Makefile`.
+- Names that Verstack opens as plain text and does not list here have the default picture: `.less`, `.svelte`, `.astro`, `.mdx`, `.textproto`, `Makefile`.
 
 **Folders.** A loading or a failed row has no picture, as now. A picture for each folder name (`src`, `.git`, `node_modules`, `target`) is Later.
 
@@ -93,8 +98,8 @@ Rows of Find Action and of Show Context Actions have no file picture: they are a
 
 ## 3. How Verstack draws them
 
-1. The 28 files go into the program when it builds, as the theme does. Verstack reads no picture from the disk.
-2. At start, before the first window opens, `app` parses each file once. It rasterizes each one at exactly 16 and 32 device pixels with the SVG renderer of GPUI and an exact size [GP]. All 28 files took 1.1 to 1.2 ms on an M2 Pro, 140 KB in memory [M].
+1. The 32 files go into the program when it builds, as the theme does. Verstack reads no picture from the disk.
+2. At start, before the first window opens, `app` parses each file once. It rasterizes each one at exactly 16 and 32 device pixels with the SVG renderer of GPUI and an exact size [GP]. All 32 files took 1.1 ms on an M2 Pro, 160 KB in memory [M].
 3. Each place gives the image element of GPUI, `img()`, the ready image for the scale of its window: 16 px for scale 1, 32 px for scale 2. So the first frame has all pictures, and one pixel of the image falls on one pixel of the screen.
 4. If a window moves to a screen with another scale, its next frame uses the other image. macOS screens have scale 1 or 2. Other scales, for example 1.5 on Linux, are Later: rasterize once at that size when a frame first needs it.
 5. Do not give `img()` a path or the bytes of an SVG. GPUI 0.3.0 then loads the image on a background thread, so the first frames show no picture [GP].
@@ -108,9 +113,9 @@ Rows of Find Action and of Show Context Actions have no file picture: they are a
 
 - A release carries a notices file. It has the text of `assets/file-icons/material/LICENSE` and the credits of the README in `assets/file-icons/`.
 - Today `scripts/bundle` copies no license text into `Verstack.app`. The notices file is part of this row.
-- Our nine pictures in `verstack/` have the license of Verstack, Apache-2.0. They need no notice.
+- Our ten pictures in `verstack/` have the license of Verstack, Apache-2.0. They need no notice.
 
-**Logos that stay.** Eight pictures of the set show or follow a logo. We read the page of each owner on 2026-12-28.
+**Logos that stay.** Nine pictures of the set show or follow a logo. We read the page of each owner on 2026-12-28.
 
 | Picture | Owner | What the owner says | License of the artwork | Our reading |
 |---|---|---|---|---|
@@ -122,10 +127,11 @@ Rows of Find Action and of Show Context Actions have no file picture: they are a
 | Git, `git.svg` | Software Freedom Conservancy; artwork by Jason Long | Factual references to Git with its marks need no permission [GIT]. | CC BY 3.0 | Allowed, with credit. |
 | Markdown, `markdown.svg` | Dustin Curtis | Free to change. The author asks to keep the proportions and one colour [MD]. | CC0 | Allowed. |
 | TOML, `toml.svg` | the TOML project | No rule found [TOML]. | the repository is MIT; it does not name the logo | Not clear. |
+| HTML, `html.svg` | W3C | Free to use and to change [H5]. | CC BY 3.0 | Allowed, with credit. |
 
 The other pictures of the set that we use show no logo. Protocol Buffers has no official logo.
 
-**Our pictures in place of logos.** The owners of these logos do not allow a change or a free use, or their license is non-commercial: Docker [DOCK], Node.js [NODE], React [REACT], Sass [SASS], Go [GO], Vue [VUE]. Our pictures use simple shapes and letters: a container, a parcel box, a tag `<J>` or `<T>`, and letter badges `SCSS`, `GO` and `VUE`. They have no whale, hexagon, atom, script S, gopher, speed lines or double V. Their colours are near the colours that people know. `.jsx` and `.tsx` differ in the letter and in its colour, yellow or blue.
+**Our pictures in place of logos.** The owners of these logos do not allow a change or a free use, or their license is non-commercial: Docker [DOCK], Node.js [NODE], React [REACT], Sass [SASS], Go [GO], Vue [VUE]. The SVG logo of W3C is free, but a changed copy must stay under CC BY-SA 4.0 [SVGL]. The lead does not want that condition in our assets (decision of 2026-12-28). Our pictures use simple shapes and letters: a container, a parcel box, a tag `<J>` or `<T>`, and letter badges `SCSS`, `GO`, `VUE` and `SVG`. They have no whale, hexagon, atom, script S, gopher, speed lines, double V or flower. Their colours are near the colours that people know. `.jsx` and `.tsx` differ in the letter and in its colour, yellow or blue.
 
 ## Edges
 
@@ -140,7 +146,7 @@ The other pictures of the set that we use show no logo. Protocol Buffers has no 
 
 - `app` owns all of it: the two tables, the images, the places of section 2.
 - The choice of a picture takes the name, the name of the parent folder and whether the row is a folder. It has no GPUI types, so a test needs no window.
-- One test guards against a wrong table or a broken file (Proposal). Each file parses, each table entry has a file, and these names get the picture of section 1: `Cargo.toml`, `README.MD`, `types.d.ts`, `main.test.tsx`, `.eslintrc.json`, `LICENSE-MIT`, `Dockerfile.dev`, `app.js.map`, `config` in `.cargo`, `Makefile`.
+- One test guards against a wrong table or a broken file (Proposal). Each file parses, each table entry has a file, and these names get the picture of section 1: `Cargo.toml`, `README.MD`, `types.d.ts`, `main.test.tsx`, `.eslintrc.json`, `LICENSE-MIT`, `Dockerfile.dev`, `app.js.map`, `config` in `.cargo`, `Makefile`, `.env.local`, `.env.d.ts`, `logo.svg`.
 - No other crate knows the pictures.
 
 ## Done when
@@ -151,10 +157,11 @@ Make a sample project:
 mkdir -p /tmp/vsi/{.cargo,api,src,web} && cd /tmp/vsi
 touch api/{api.proto,go.mod,go.sum,server.go} src/main.rs .cargo/config
 touch web/{App.vue,Button.jsx,index.ts,types.d.ts,legacy.styl,main.tsx,main.test.tsx,package.json,package-lock.json,styles.css,theme.scss,tsconfig.json,util.js}
-touch .gitignore build.sh Cargo.lock Cargo.toml ci.yml Dockerfile LICENSE-MIT logo.png notes.txt README.MD rustfmt.toml schema.xyz
+touch web/{index.html,logo.svg,vite-env.d.ts,.env.d.ts}
+touch .env .env.example .env.local .envrc Info.plist .gitignore build.sh Cargo.lock Cargo.toml ci.yml Dockerfile LICENSE-MIT logo.png notes.txt README.MD rustfmt.toml schema.xyz
 ```
 
-1. Run `mise run dev /tmp/vsi` and expand all folders. Each row has the picture of section 1. `README.MD` has the Markdown picture.
+1. Run `mise run dev /tmp/vsi` and expand all folders. Each row has the picture of section 1. `README.MD` has the Markdown picture. `.env.d.ts` and `vite-env.d.ts` have the TypeScript picture, and `.env.local` has the `.env` picture.
 2. The pictures match the proof picture that the owner saw, at 2x.
 3. Open `main.tsx` and `Button.jsx`. Their tabs show different pictures.
 4. Run `chmod 444 Cargo.lock` and open it. The tab shows the picture, the lock and the name, in this order.
@@ -162,7 +169,7 @@ touch .gitignore build.sh Cargo.lock Cargo.toml ci.yml Dockerfile LICENSE-MIT lo
 6. Move the window to a screen with scale 1. The pictures are sharp, with no ragged lines.
 7. Open the repository of Verstack. Run Find Usages ⌥F7 on a name that several Rust files use. Each group shows the Rust picture. The groups of Problems show the picture of their file.
 8. In the same repository, press ⌘B on a declaration with many usages. Each row of the chooser shows the picture of its file.
-9. Run `mise run app`. `Verstack.app` contains the notices file, with the MIT text of Material Extensions and the credits for the Rust and Git logos.
+9. Run `mise run app`. `Verstack.app` contains the notices file, with the MIT text of Material Extensions and the credits for the Rust, Git and HTML5 logos.
 10. The command in the README of `assets/file-icons/` prints nothing.
 
 ## Not found
@@ -176,7 +183,7 @@ touch .gitignore build.sh Cargo.lock Cargo.toml ci.yml Dockerfile LICENSE-MIT lo
 
 - [MAT] Material Icon Theme 5.41.0: the npm package `material-icon-theme@5.41.0`, https://www.npmjs.com/package/material-icon-theme, sha512 `IRjOqhhqX0ELmXCVMvNcnLmvE/ARlSTfTF7OtiFQWQSMcD9F0uZSZY/5og+CphDZaIbifITHpNIOldiev7/NYw==`: `LICENSE`, `icons/`, and `dist/material-icons.json`, which lists its names and extensions. Repository: https://github.com/material-extensions/vscode-material-icon-theme.
 - [GP] gpui 0.3.0: `src/elements/img.rs` (a path or bytes load as a background asset; a ready image draws at once) and `src/svg_renderer.rs` (rasterize at an exact size, or at twice the declared size).
-- [M] our measurement on 2026-12-28: a scratch renderer with resvg 0.49.0, the version of GPUI 0.3.0 and of `Cargo.lock`. Median of 21 runs; it parses and rasterizes the 28 files at 16 and 32 pixels.
+- [M] our measurement on 2026-12-28: a scratch renderer with resvg 0.49.0, the version of GPUI 0.3.0 and of `Cargo.lock`. Median of 21 runs; it parses and rasterizes the 32 files at 16 and 32 pixels.
 - [IJ119701] https://youtrack.jetbrains.com/issue/IJPL-119701: the lock icon on the tab of a read-only file, removed by design in 2022.1.
-- Owners of the logos that stay: [RUST] https://rustfoundation.org/policy/rust-trademark-policy/; [RA] https://github.com/rust-lang/rust-artwork/tree/master/logo; [TS] https://www.typescriptlang.org/branding/; [JS] https://github.com/voodootikigod/logo.js; [CSS] https://github.com/CSS-Next/logo.css; [STY] https://github.com/stylus/stylus; [GIT] https://git-scm.com/about/trademark, https://git-scm.com/community/logos; [MD] https://github.com/dcurtis/markdown-mark; [TOML] https://github.com/toml-lang/toml.
-- Owners of the logos that we replace: [DOCK] https://www.docker.com/legal/trademark-guidelines/; [NODE] https://trademark-policy.openjsf.org/, https://nodejs.org/en/about/branding; [REACT] https://lfprojects.org/policies/trademark-policy/; [SASS] https://sass-lang.com/styleguide/brand/; [GO] https://go.dev/brand; [VUE] https://github.com/vuejs/art.
+- Owners of the logos that stay: [H5] https://www.w3.org/html/logo/; [RUST] https://rustfoundation.org/policy/rust-trademark-policy/; [RA] https://github.com/rust-lang/rust-artwork/tree/master/logo; [TS] https://www.typescriptlang.org/branding/; [JS] https://github.com/voodootikigod/logo.js; [CSS] https://github.com/CSS-Next/logo.css; [STY] https://github.com/stylus/stylus; [GIT] https://git-scm.com/about/trademark, https://git-scm.com/community/logos; [MD] https://github.com/dcurtis/markdown-mark; [TOML] https://github.com/toml-lang/toml.
+- Owners of the logos that we replace: [DOCK] https://www.docker.com/legal/trademark-guidelines/; [NODE] https://trademark-policy.openjsf.org/, https://nodejs.org/en/about/branding; [REACT] https://lfprojects.org/policies/trademark-policy/; [SASS] https://sass-lang.com/styleguide/brand/; [GO] https://go.dev/brand; [VUE] https://github.com/vuejs/art; [SVGL] https://www.w3.org/2009/08/svg-logos.html, section 3.

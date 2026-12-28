@@ -4,7 +4,7 @@ Verstack shows these pictures in the Project tree, the tabs, the groups of Probl
 
 ## `material/`: from Material Icon Theme
 
-19 files from Material Icon Theme 5.41.0, taken unchanged from the npm package `material-icon-theme@5.41.0`. The package matched its sha512 checksum in the npm registry. MIT license, Copyright (c) 2025 Material Extensions: [material/LICENSE](material/LICENSE).
+22 files from Material Icon Theme 5.41.0, taken unchanged from the npm package `material-icon-theme@5.41.0`. The package matched its sha512 checksum in the npm registry. MIT license, Copyright (c) 2025 Material Extensions: [material/LICENSE](material/LICENSE).
 
 | File | For |
 |---|---|
@@ -14,6 +14,7 @@ Verstack shows these pictures in the Project tree, the tabs, the groups of Probl
 | `javascript.svg`, `typescript.svg`, `css.svg`, `stylus.svg`, `proto.svg` | JavaScript, TypeScript, CSS, Stylus, protobuf |
 | `git.svg`, `license.svg`, `lock.svg` | Git files, licence files, lock files |
 | `image.svg`, `console.svg`, `document.svg` | images, shell scripts, plain text |
+| `html.svg`, `xml.svg`, `tune.svg` | HTML, XML, `.env` files |
 
 Some of these pictures show the logo of another owner. Their credits:
 
@@ -21,10 +22,11 @@ Some of these pictures show the logo of another owner. Their credits:
 - `git.svg` is a changed version of the Git logo by Jason Long (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/). Material Icon Theme changed its colour. Git and the Git logo are trademarks of Software Freedom Conservancy.
 - `css.svg` follows the CSS logo of the CSS-Next Community Group, and `markdown.svg` follows the Markdown mark of Dustin Curtis. Both are CC0.
 - `javascript.svg` follows the JS logo of the logo.js project (MIT). `typescript.svg`, `stylus.svg` and `toml.svg` follow the logos of TypeScript, Stylus and TOML.
+- `html.svg` is a changed version of the HTML5 Logo by W3C (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/). Material Icon Theme drew it in one colour.
 
 ## `verstack/`: our own
 
-9 pictures that we drew for Verstack from simple shapes, with letters as paths. They have the license of Verstack, Apache-2.0. They take the place of logos whose owners do not allow a change or a free use, or whose license is non-commercial.
+10 pictures that we drew for Verstack from simple shapes, with letters as paths. They have the license of Verstack, Apache-2.0. They take the place of logos whose owners do not allow a change or a free use, or whose license is non-commercial or share-alike.
 
 | File | For | In place of |
 |---|---|---|
@@ -35,6 +37,7 @@ Some of these pictures show the logo of another owner. Their credits:
 | `sass.svg` | `.scss`, `.sass` | the Sass logo |
 | `go.svg` | `.go`, `go.mod`, `go.work` | the Go logo |
 | `vue.svg` | `.vue` | the Vue logo (CC BY-NC-SA) |
+| `svg.svg` | `.svg` | the SVG logo of W3C (CC BY-SA) |
 | `cargo-toml.svg` | `Cargo.toml` | the TOML picture of the set |
 | `cargo-lock.svg` | `Cargo.lock` | the lock picture of the set |
 

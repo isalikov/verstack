@@ -126,7 +126,7 @@ The owner named this list on 2026-12-28 and added HTML, SVG and `.env` files on 
 | 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf: [languages-2.md](specs/languages-2.md). Verstack knows their files, colours, brackets, indents and keys: ⌘/ with block markers in CSS and JSX, closing tags of JSX, and ⏎ in tags, comments and `case` | between the steps of stage 2, after group 1 |
 | 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
 | 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
-| 5 | HTML, SVG, and `.env` files with each ending: `.env`, `.env.example`, `.env.local`. The code in `<script>` and `<style>` needs one language inside another, so its colours can come with group 3 | between the steps of stage 2: a researcher writes the specification |
+| 5 | HTML, SVG, and `.env` files with each ending: `.env`, `.env.example`, `.env.local`. The code in `<script>` and `<style>` needs one language inside another, so its colours can come with group 3 | between the steps of stage 2. The specification is accepted: [specs/languages-3.md](specs/languages-3.md). It also brings XML files, and a limit of 5 seconds for each parse in all languages |
 
 The grammars of groups 1 and 2 have the MIT license. They are on crates.io, except YAML and Go, which come from git at a fixed commit. A release contains their license texts and the NOTICE file of tree-sitter-scss-modern.
 
