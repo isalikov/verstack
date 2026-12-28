@@ -38,6 +38,7 @@ tree-sitter-json = "0.24.8"
 tree-sitter-rust = "0.24.2"
 tree-sitter-toml-ng = "0.7.0"
 # The fix of two defects of 0.7.2, until a release has it: docs/specs/languages.md, section 1.
+tree-sitter-yaml = { git = "https://github.com/tree-sitter-grammars/tree-sitter-yaml", rev = "a2dfd3c043867b672b0efe2062a714f0366193db" }
 unicode-properties = { version = "0.1.3", default-features = false, features = ["emoji", "general-category"] }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
@@ -81,6 +82,7 @@ tree-sitter = { opt-level = 3 }
 tree-sitter-json = { opt-level = 3 }
 tree-sitter-rust = { opt-level = 3 }
 tree-sitter-toml-ng = { opt-level = 3 }
+tree-sitter-yaml = { opt-level = 3 }
 unicode-segmentation = { opt-level = 3 }
 unicode-width = { opt-level = 3 }
 # The listing of a folder with 50,000 entries for the Project tool window.

@@ -27,6 +27,7 @@ pub enum Language {
     /// JSON that allows comments, as `tsconfig.json`. It has the grammar and the colours of JSON.
     JsonWithComments,
     Toml,
+    Yaml,
 }
 
 /// Makes the syntax of one document. It keeps the last tree, so the next one needs only the changed parts.

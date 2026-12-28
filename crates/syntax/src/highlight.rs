@@ -21,6 +21,7 @@ pub(crate) fn rules(language: Language) -> &'static Rules {
         Language::Rust => &RUST,
         Language::Json | Language::JsonWithComments => &languages::JSON,
         Language::Toml => &languages::TOML,
+        Language::Yaml => &languages::YAML,
     }
 }
 

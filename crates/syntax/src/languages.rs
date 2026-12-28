@@ -11,6 +11,8 @@ pub(crate) static JSON: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(Language::Json, include_str!("json.scm")));
 pub(crate) static TOML: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(Language::Toml, include_str!("toml.scm")));
+pub(crate) static YAML: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(Language::Yaml, include_str!("yaml.scm")));
 
 /// As Finder counts it, so that a file that Finder shows as 20 MB is 20 MB for the limit too.
 const MB: usize = 1_000_000;
@@ -39,12 +41,15 @@ impl Language {
                 Some(JsonWithComments)
             }
             _ if name.ends_with(".js.map") || name.ends_with(".css.map") => Some(Json),
-            // A config of JavaScript tools in JSON with Comments or in YAML. Verstack has no YAML yet.
+            // A config of JavaScript tools in JSON with Comments or in YAML.
             ".prettierrc" | ".eslintrc" | ".stylelintrc" => {
                 let first = (text.chunks(0..text.len()))
                     .flat_map(str::chars)
                     .find(|c| !c.is_whitespace());
-                return matches!(first, Some('{' | '[')).then_some(JsonWithComments);
+                Some(match first {
+                    Some('{' | '[') => JsonWithComments,
+                    _ => Yaml,
+                })
             }
             _ => None,
         };
@@ -53,6 +58,7 @@ impl Language {
             "toml" => Some(Toml),
             "json" | "jsonl" | "ndjson" | "webmanifest" | "har" | "geojson" => Some(Json),
             "jsonc" => Some(JsonWithComments),
+            "yaml" | "yml" => Some(Yaml),
             _ => None,
         })
     }
@@ -61,7 +67,7 @@ impl Language {
     pub fn tokens(self) -> Option<&'static Tokens> {
         match self {
             Language::Rust => Some(&tokens::RUST),
-            Language::Json | Language::JsonWithComments | Language::Toml => None,
+            Language::Json | Language::JsonWithComments | Language::Toml | Language::Yaml => None,
         }
     }
 
@@ -72,6 +78,7 @@ impl Language {
             Language::Rust => 7 * MB,
             Language::Json | Language::JsonWithComments => 20 * MB,
             Language::Toml => 10 * MB,
+            Language::Yaml => 3 * MB / 2,
         }
     }
 
@@ -81,6 +88,7 @@ impl Language {
             // Its grammar accepts comments in each file.
             Language::Json | Language::JsonWithComments => tree_sitter_json::LANGUAGE.into(),
             Language::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            Language::Yaml => tree_sitter_yaml::LANGUAGE.into(),
         }
     }
 }
@@ -102,6 +110,7 @@ mod tests {
             Language::Json,
             Language::JsonWithComments,
             Language::Toml,
+            Language::Yaml,
         ] {
             Parser::new(language);
             highlight::rules(language);
@@ -123,7 +132,7 @@ mod tests {
             ("app.js.map", "", Some(Json)),
             ("app.map", "", None),
             (".prettierrc", "\n  {", Some(JsonWithComments)),
-            (".prettierrc", "semi: false", None),
+            (".prettierrc", "semi: false", Some(Yaml)),
         ];
         for (path, text, language) in cases {
             let snapshot = Document::new(text).snapshot();

@@ -7441,6 +7441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "git+https://github.com/tree-sitter-grammars/tree-sitter-yaml?rev=a2dfd3c043867b672b0efe2062a714f0366193db#a2dfd3c043867b672b0efe2062a714f0366193db"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "triomphe"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7736,6 +7745,7 @@ dependencies = [
  "tree-sitter-json",
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
+ "tree-sitter-yaml",
  "verstack-text",
 ]
 
