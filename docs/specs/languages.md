@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML and YAML (sections 1 to 4). Until section 5 is done, these files edit as plain text. A file above its limit of section 6 opens as plain text, without the banner. Markdown and the rest of sections 5 to 7 are planned.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4). Until section 5 is done, these files edit as plain text. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
 
 ## Purpose
 
@@ -35,12 +35,17 @@ All numbers come from a scratch program on an Apple M2 Pro with 16 GB with tree-
 
 The crate's own parser parses all inline parts again after each edit [MDP]. In a file of 1 MB this took 358 to 1,176 ms per key and 117 MB of trees [M]. That is too slow for typing.
 
-What `syntax` needs (proposal):
+What `syntax` does (items 1 to 3 and the highlights of item 4 work; Extend Selection is planned):
 
 1. The stored tree of a file stays one: the block tree, parsed in the background as Rust is now.
 2. A language can name node kinds whose text an inner grammar parses. Markdown names its inline nodes and table cells.
-3. Inner trees are made on demand for the range that a caller asks for, and kept with that version. One screen of Markdown (2 KB, 52 inline nodes) took 0.8 to 2.5 ms for the parse and the highlights [M]. The next frame of the same version costs nothing.
-4. The answers join both trees: in highlights the inner kind wins; Extend Selection goes from inner nodes to block nodes.
+3. Inner trees are made on demand for the range that a caller asks for, on the UI thread (decision of the lead). The text of the node without its named children is the key of a tree, and spaces take the place of the children, so the offsets stay. All versions of a document share these trees, so after a key only the changed paragraph is parsed again. Limits:
+   - A node over 8 KB keeps only its block colours. The inline grammar takes 0.2 µs per byte in real READMEs and up to 0.6 µs per byte in text that is all links, code and emphasis, so 8 KB takes 1.5 to 5 ms, after each key in it [M]. The largest paragraph in 300 READMEs of crates.io was 6 KB.
+   - One call parses at most 16 KB of new text. The rest of the range keeps its block colours until a later call.
+   - The trees of at most 256 KB of text stay; the oldest go first.
+4. The answers join both trees: in highlights the inner kind wins, also over the quote, and the `>` of a quote inside a paragraph keeps the quote colour. Extend Selection goes from inner nodes to block nodes.
+
+Measured in a dev build with `syntax` at opt-level 3, on a README of 57 KB and on this file, 60 lines in the middle, the lowest of 7 runs [M]: a new screen 1.2 to 1.3 ms, the same screen again 0.45 to 0.48 ms, the screen after a key 0.49 to 0.52 ms, the next page 0.27 to 1.5 ms.
 
 This is also the smallest step for group 3. There a node chooses the inner language: the language name of a fenced code block, a block of a Vue file, a template string. Group 3 measures whether long inner parts, such as a `<script>` of 2,000 lines, need stored trees that parse incrementally.
 

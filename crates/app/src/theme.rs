@@ -20,6 +20,8 @@ pub struct Colors {
     pub error: Hsla,
     pub warning: Hsla,
     pub weak_warning: Hsla,
+    /// A Markdown block quote.
+    pub quote: Hsla,
 }
 
 static COLORS: LazyLock<Colors> = LazyLock::new(|| {
@@ -38,6 +40,7 @@ static COLORS: LazyLock<Colors> = LazyLock::new(|| {
         error: color("error"),
         warning: color("warning"),
         weak_warning: color("weak_warning"),
+        quote: color("quote"),
     }
 });
 

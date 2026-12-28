@@ -218,6 +218,8 @@ impl LineShape {
         let plain = KindStyle {
             color: style.text,
             italic: false,
+            bold: false,
+            underline: false,
         };
         let mut cuts = vec![start, end];
         let ranges = paint.highlights.iter().map(|(range, _)| range);
@@ -246,17 +248,27 @@ impl LineShape {
                         grey: all.grey || look.grey,
                         strikethrough: all.strikethrough || look.strikethrough,
                     });
-                let font = style.font.clone();
+                let mut font = style.font.clone();
+                if kind.italic {
+                    font = font.italic();
+                }
+                if kind.bold {
+                    font = font.bold();
+                }
                 (len > 0).then(|| TextRun {
                     len,
-                    font: if kind.italic { font.italic() } else { font },
+                    font,
                     color: if look.grey {
                         style.weak_warning
                     } else {
                         kind.color
                     },
                     background_color: None,
-                    underline: None,
+                    underline: kind.underline.then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: None,
+                        wavy: false,
+                    }),
                     strikethrough: look.strikethrough.then_some(StrikethroughStyle {
                         thickness: px(1.),
                         color: None,

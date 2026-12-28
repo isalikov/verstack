@@ -35,7 +35,7 @@ pub(crate) struct Rules {
 }
 
 static RUST: LazyLock<Rules> =
-    LazyLock::new(|| Rules::new(Language::Rust, include_str!("rust.scm")));
+    LazyLock::new(|| Rules::new(&Language::Rust.grammar(), include_str!("rust.scm")));
 
 pub(crate) fn rules(language: Language) -> &'static Rules {
     match language {
@@ -43,12 +43,13 @@ pub(crate) fn rules(language: Language) -> &'static Rules {
         Language::Json | Language::JsonWithComments => &languages::JSON,
         Language::Toml => &languages::TOML,
         Language::Yaml => &languages::YAML,
+        Language::Markdown => &languages::MARKDOWN,
     }
 }
 
 impl Rules {
-    pub(crate) fn new(language: Language, source: &str) -> Self {
-        let query = Query::new(&language.grammar(), source).expect("the query fits the grammar");
+    pub(crate) fn new(grammar: &tree_sitter::Language, source: &str) -> Self {
+        let query = Query::new(grammar, source).expect("the query fits the grammar");
         let kinds = query
             .capture_names()
             .iter()
@@ -271,6 +272,14 @@ fn kind(capture: &str) -> Highlight {
         "attribute" => Highlight::Attribute,
         "operator" => Highlight::Operator,
         "punctuation" => Highlight::Punctuation,
+        "heading" => Highlight::Heading,
+        "emphasis" => Highlight::Emphasis,
+        "strong" => Highlight::Strong,
+        "link_text" => Highlight::LinkText,
+        "link_url" => Highlight::LinkUrl,
+        "code" => Highlight::Code,
+        "marker" => Highlight::Marker,
+        "quote" => Highlight::Quote,
         _ => panic!("the query has an unknown capture @{capture}"),
     }
 }

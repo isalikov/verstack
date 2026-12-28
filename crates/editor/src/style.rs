@@ -31,7 +31,7 @@ pub struct EditorStyle {
     pub weak_warning: Hsla,
     /// A kind without a style has the colour of `text`.
     pub highlights: HashMap<Highlight, KindStyle>,
-    /// Use a monospace font with an italic of the same width: the remembered column counts cells.
+    /// Use a monospace font with an italic and a bold of the same width: the remembered column counts cells.
     pub font: Font,
     pub font_size: Pixels,
     pub line_height: Pixels,
@@ -42,4 +42,6 @@ pub struct EditorStyle {
 pub struct KindStyle {
     pub color: Hsla,
     pub italic: bool,
+    pub bold: bool,
+    pub underline: bool,
 }

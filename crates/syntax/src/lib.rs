@@ -5,6 +5,7 @@
 //! uses the old one, moved through the edits, until the new one comes.
 
 mod highlight;
+mod inner;
 mod languages;
 mod parse;
 mod select;
@@ -17,6 +18,8 @@ use std::{ops::Range, sync::Arc};
 
 use verstack_text::{Patch, Snapshot, Version};
 
+use inner::Inner;
+
 pub use tokens::{Context, Tokens};
 
 /// The table of what each language has is in `languages.rs`.
@@ -28,6 +31,7 @@ pub enum Language {
     JsonWithComments,
     Toml,
     Yaml,
+    Markdown,
 }
 
 /// Makes the syntax of one document. It keeps the last tree, so the next one needs only the changed parts.
@@ -35,6 +39,8 @@ pub struct Parser {
     language: Language,
     parser: tree_sitter::Parser,
     last: Option<Syntax>,
+    /// One for all versions, so a version keeps the inner trees of the text that did not change.
+    inner: Option<Arc<Inner>>,
 }
 
 impl Parser {
@@ -47,6 +53,9 @@ impl Parser {
             language,
             parser,
             last: None,
+            inner: language.inner().map(|(kinds, grammar, rules)| {
+                Arc::new(Inner::new(&language.grammar(), kinds, &grammar, rules))
+            }),
         }
     }
 
@@ -77,6 +86,7 @@ impl Parser {
             language: self.language,
             tree,
             snapshot: snapshot.clone(),
+            inner: self.inner.clone(),
         }));
         self.last = Some(syntax.clone());
         syntax
@@ -91,6 +101,7 @@ struct Parsed {
     language: Language,
     tree: tree_sitter::Tree,
     snapshot: Snapshot,
+    inner: Option<Arc<Inner>>,
 }
 
 // The parser works on its own thread. The editor reads the syntax in each frame.
@@ -107,14 +118,17 @@ impl Syntax {
     }
 
     /// The parts of `range` that have a kind, sorted. They do not overlap and do not go outside `range`.
-    /// Fast enough for each frame if `range` is one screen.
+    /// Fast enough for each frame if `range` is one screen. In Markdown it parses the text of the paragraphs in
+    /// `range` that changed since the last call.
     pub fn highlights(&self, range: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
         let end = range.end.min(self.0.snapshot.len());
-        highlight::rules(self.0.language).highlights(
-            &self.0.tree,
-            &self.0.snapshot,
-            range.start.min(end)..end,
-        )
+        let range = range.start.min(end)..end;
+        let (tree, snapshot) = (&self.0.tree, &self.0.snapshot);
+        let outer = highlight::rules(self.0.language).highlights(tree, snapshot, range.clone());
+        match &self.0.inner {
+            Some(inner) => inner.highlights(tree, snapshot, range, outer),
+            None => outer,
+        }
     }
 
     /// What Extend Selection selects, step by step: each range contains `selection` and the range before it, and is
@@ -198,4 +212,20 @@ pub enum Highlight {
     Attribute,
     Operator,
     Punctuation,
+    /// A Markdown heading with its `#` or its underline.
+    Heading,
+    /// Markdown italic text with its signs.
+    Emphasis,
+    /// Markdown bold text with its signs.
+    Strong,
+    /// The text of a Markdown link or image.
+    LinkText,
+    /// The URL of a Markdown link, image or autolink.
+    LinkUrl,
+    /// Markdown inline code without its backticks.
+    Code,
+    /// The backticks of Markdown inline code, and list markers.
+    Marker,
+    /// A Markdown block quote with its `>`.
+    Quote,
 }

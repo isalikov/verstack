@@ -8,11 +8,15 @@ use verstack_text::Snapshot;
 use crate::{Language, Tokens, highlight::Rules, tokens};
 
 pub(crate) static JSON: LazyLock<Rules> =
-    LazyLock::new(|| Rules::new(Language::Json, include_str!("json.scm")));
+    LazyLock::new(|| Rules::new(&Language::Json.grammar(), include_str!("json.scm")));
 pub(crate) static TOML: LazyLock<Rules> =
-    LazyLock::new(|| Rules::new(Language::Toml, include_str!("toml.scm")));
+    LazyLock::new(|| Rules::new(&Language::Toml.grammar(), include_str!("toml.scm")));
 pub(crate) static YAML: LazyLock<Rules> =
-    LazyLock::new(|| Rules::new(Language::Yaml, include_str!("yaml.scm")));
+    LazyLock::new(|| Rules::new(&Language::Yaml.grammar(), include_str!("yaml.scm")));
+pub(crate) static MARKDOWN: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&Language::Markdown.grammar(), include_str!("markdown.scm")));
+static MARKDOWN_INLINE: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&markdown_inline(), include_str!("markdown_inline.scm")));
 
 /// As Finder counts it, so that a file that Finder shows as 20 MB is 20 MB for the limit too.
 const MB: usize = 1_000_000;
@@ -59,6 +63,7 @@ impl Language {
             "json" | "jsonl" | "ndjson" | "webmanifest" | "har" | "geojson" => Some(Json),
             "jsonc" => Some(JsonWithComments),
             "yaml" | "yml" => Some(Yaml),
+            "md" | "markdown" | "mdown" | "mkd" => Some(Markdown),
             _ => None,
         })
     }
@@ -67,7 +72,7 @@ impl Language {
     pub fn tokens(self) -> Option<&'static Tokens> {
         match self {
             Language::Rust => Some(&tokens::RUST),
-            Language::Json | Language::JsonWithComments | Language::Toml | Language::Yaml => None,
+            _ => None,
         }
     }
 
@@ -79,6 +84,7 @@ impl Language {
             Language::Json | Language::JsonWithComments => 20 * MB,
             Language::Toml => 10 * MB,
             Language::Yaml => 3 * MB / 2,
+            Language::Markdown => MB,
         }
     }
 
@@ -89,13 +95,37 @@ impl Language {
             Language::Json | Language::JsonWithComments => tree_sitter_json::LANGUAGE.into(),
             Language::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             Language::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+            // Only the blocks. The text of paragraphs has an inner grammar.
+            Language::Markdown => tree_sitter_md::LANGUAGE.into(),
+        }
+    }
+
+    /// The kinds of nodes whose text an inner grammar parses, the inner grammar and its rules.
+    pub(crate) fn inner(
+        self,
+    ) -> Option<(
+        &'static [&'static str],
+        tree_sitter::Language,
+        &'static Rules,
+    )> {
+        match self {
+            Language::Markdown => Some((
+                &["inline", "pipe_table_cell"],
+                markdown_inline(),
+                &MARKDOWN_INLINE,
+            )),
+            _ => None,
         }
     }
 }
 
+fn markdown_inline() -> tree_sitter::Language {
+    tree_sitter_md::INLINE_LANGUAGE.into()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, sync::LazyLock};
 
     use verstack_text::Document;
 
@@ -111,10 +141,12 @@ mod tests {
             Language::JsonWithComments,
             Language::Toml,
             Language::Yaml,
+            Language::Markdown,
         ] {
             Parser::new(language);
             highlight::rules(language);
         }
+        LazyLock::force(&super::MARKDOWN_INLINE);
     }
 
     #[test]

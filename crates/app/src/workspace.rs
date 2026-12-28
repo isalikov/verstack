@@ -1164,10 +1164,16 @@ fn editor_style(cx: &App) -> EditorStyle {
         Some(KindStyle {
             color: style.color?,
             italic: style.font_style == Some(FontStyle::Italic),
+            bold: style
+                .font_weight
+                .is_some_and(|weight| weight >= FontWeight::SEMIBOLD),
+            // The theme format has no underline, and One Dark Pro underlines only link URLs.
+            underline: false,
         })
     };
-    // The kinds of `docs/specs/theme.md`, section 3, by the names of the theme.
-    let kinds: [(Highlight, &[&str]); 23] = [
+    // The kinds of `docs/specs/theme.md`, section 3, and of `docs/specs/languages.md`, section 3, by the names of
+    // the theme.
+    let kinds: [(Highlight, &[&str]); 30] = [
         (Highlight::Keyword, &["keyword"]),
         (Highlight::String, &["string"]),
         (Highlight::Escape, &["string.escape"]),
@@ -1191,6 +1197,13 @@ fn editor_style(cx: &App) -> EditorStyle {
         (Highlight::Attribute, &["attribute"]),
         (Highlight::Operator, &["operator"]),
         (Highlight::Punctuation, &["punctuation"]),
+        (Highlight::Heading, &["title"]),
+        (Highlight::Emphasis, &["emphasis"]),
+        (Highlight::Strong, &["emphasis.strong"]),
+        (Highlight::LinkText, &["link_text"]),
+        (Highlight::LinkUrl, &["link_uri"]),
+        (Highlight::Code, &["text.literal"]),
+        (Highlight::Marker, &["punctuation.special"]),
     ];
     let font_size = theme.mono_font_size;
     let colors = theme::colors();
@@ -1217,7 +1230,20 @@ fn editor_style(cx: &App) -> EditorStyle {
         weak_warning: colors.weak_warning,
         highlights: kinds
             .into_iter()
-            .filter_map(|(kind, names)| Some((kind, syntax(names)?)))
+            .filter_map(|(kind, names)| {
+                let style = syntax(names)?;
+                let underline = kind == Highlight::LinkUrl;
+                Some((kind, KindStyle { underline, ..style }))
+            })
+            .chain([(
+                Highlight::Quote,
+                KindStyle {
+                    color: colors.quote,
+                    italic: false,
+                    bold: false,
+                    underline: false,
+                },
+            )])
             .collect(),
         font: font(theme.mono_font_family.clone()),
         font_size,

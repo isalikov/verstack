@@ -35,6 +35,7 @@ tempfile = "3.27.0"
 tree-sitter = "0.27.3"
 # The grammars of docs/specs/languages.md, section 1.
 tree-sitter-json = "0.24.8"
+tree-sitter-md = "0.5.4"
 tree-sitter-rust = "0.24.2"
 tree-sitter-toml-ng = "0.7.0"
 # The fix of two defects of 0.7.2, until a release has it: docs/specs/languages.md, section 1.
@@ -80,6 +81,7 @@ tiny-skia = { opt-level = 3 }
 ropey = { opt-level = 3 }
 tree-sitter = { opt-level = 3 }
 tree-sitter-json = { opt-level = 3 }
+tree-sitter-md = { opt-level = 3 }
 tree-sitter-rust = { opt-level = 3 }
 tree-sitter-toml-ng = { opt-level = 3 }
 tree-sitter-yaml = { opt-level = 3 }
