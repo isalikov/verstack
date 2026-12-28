@@ -16,7 +16,7 @@ use crate::{
     buffer::{Change, moved_highlights, unchanged},
     clipboard::{self, Clip},
     columns::{Columns, cluster_width},
-    commands::{self, EditKind, Grouping, Transaction},
+    commands::{self, Code, EditKind, Grouping, Transaction},
     motion::{ExtendChain, Motion, follow_changes, move_carets},
     scroll::Scroll,
 };
@@ -112,7 +112,8 @@ fn undo_steps_follow_the_kind_of_edit() {
     // Backspace at the start of the second line joins the lines; the next one deletes "b".
     for offset in [3, 2] {
         let selections = caret(offset);
-        let (transaction, joins) = commands::backspace(&document.snapshot(), &selections);
+        let (transaction, joins) =
+            commands::backspace(&document.snapshot(), Code::default(), &selections);
         let kind = if joins {
             EditKind::Alone
         } else {
@@ -135,7 +136,7 @@ fn backspace_deletes_a_cluster_or_only_its_last_mark() {
     for (text, after) in [("e\u{301}", "e"), ("🇯🇵", ""), ("👨‍👩‍👧", ""), ("❤\u{fe0f}", "")]
     {
         let snapshot = Document::new(text).snapshot();
-        let (transaction, _) = commands::backspace(&snapshot, &caret(text.len()));
+        let (transaction, _) = commands::backspace(&snapshot, Code::default(), &caret(text.len()));
         let mut document = Document::new(text);
         document.apply(transaction.edits, StepId::new(), None);
         assert_eq!(all_text(&document.snapshot()), after, "{text:?}");
@@ -335,11 +336,16 @@ proptest! {
 
 /// A text with carets: `|` is a caret, `«` the tail and `»` the caret of a selection.
 fn marked(text: &str) -> (Document, Selections) {
+    marked_with(text, '|')
+}
+
+/// [`marked`] with another character for a caret, for code with `|` in it.
+fn marked_with(text: &str, caret: char) -> (Document, Selections) {
     let (mut plain, mut list, mut open) = (String::new(), Vec::new(), None);
     for c in text.chars() {
         let offset = plain.len();
         match (c, open) {
-            ('|', _) => list.push(Selection {
+            (c, _) if c == caret => list.push(Selection {
                 tail: offset,
                 caret: offset,
                 goal: None,
@@ -366,14 +372,15 @@ fn marked(text: &str) -> (Document, Selections) {
 
 /// The reverse of [`marked`].
 fn show(snapshot: &Snapshot, selections: &Selections) -> String {
-    show_composition(snapshot, selections, None)
+    show_composition(snapshot, selections, None, '|')
 }
 
-/// [`show`], with `[` and `]` around the marked text of a composition.
+/// [`show`], with `[` and `]` around the marked text of a composition, and `caret` for a caret.
 fn show_composition(
     snapshot: &Snapshot,
     selections: &Selections,
     composition: Option<Range<usize>>,
+    caret: char,
 ) -> String {
     let mut marks = Vec::new();
     if let Some(composition) = composition {
@@ -382,7 +389,7 @@ fn show_composition(
     }
     for (i, selection) in selections.all().iter().enumerate() {
         if selection.tail == selection.caret {
-            marks.push((selection.caret, i + 1, '|'));
+            marks.push((selection.caret, i + 1, caret));
         } else {
             marks.push((selection.tail, i + 1, '«'));
             marks.push((selection.caret, i + 1, '»'));
@@ -479,8 +486,9 @@ fn tab_and_unindent_use_indent_stops() {
 /// too; ⌥⌫ and ⌥⌦ do not join lines at a line edge.
 #[test]
 fn deletions_go_to_indent_stops_and_word_edges() {
-    let backspace =
-        |snapshot: &Snapshot, selections: &Selections| commands::backspace(snapshot, selections).0;
+    let backspace = |snapshot: &Snapshot, selections: &Selections| {
+        commands::backspace(snapshot, Code::default(), selections).0
+    };
     let word_start = |snapshot: &Snapshot, selections: &Selections| {
         commands::delete_to_word_start(snapshot, selections).0
     };
@@ -526,9 +534,16 @@ fn open<'a>(
     app: &'a mut TestAppContext,
     text: &str,
 ) -> (Entity<Editor>, &'a mut VisualTestContext) {
-    let (document, selections) = marked(text);
+    open_in(app, marked(text), None)
+}
+
+fn open_in(
+    app: &mut TestAppContext,
+    (document, selections): (Document, Selections),
+    language: Option<Language>,
+) -> (Entity<Editor>, &mut VisualTestContext) {
     let (editor, cx) = app.add_window_view(|window, cx| {
-        let buffer = cx.new(|cx| Buffer::new(document, None, cx));
+        let buffer = cx.new(|cx| Buffer::new(document, language, cx));
         Editor::new(buffer, style(), window, cx)
     });
     cx.update(|window, cx| {
@@ -633,7 +648,7 @@ fn paste_reads_text_from_other_apps_by_lines() {
     for (text, metadata, target, expected) in cases {
         let read = Clip::read(text, metadata);
         let pasted = run(target, |snapshot, selections| {
-            clipboard::paste(snapshot, selections, &read)
+            clipboard::paste(snapshot, Code::default(), selections, &read)
         });
         assert_eq!(pasted, expected, "{text:?} {metadata:?} into {target:?}");
     }
@@ -827,7 +842,8 @@ fn input_methods_compose_in_place_and_undo_in_one_step() {
             let utf16 = editor.update(cx, |editor, cx| editor.marked_text_range(window, cx));
             let editor = editor.read(cx);
             let buffer = editor.buffer.read(cx);
-            let shown = show_composition(&buffer.snapshot(), &editor.selections, buffer.marked());
+            let shown =
+                show_composition(&buffer.snapshot(), &editor.selections, buffer.marked(), '|');
             match utf16 {
                 Some(utf16) => format!("{shown} (marked {utf16:?})"),
                 None => shown,
@@ -916,3 +932,5 @@ fn each_transaction_emits_its_text_before_and_after() {
         expected.map(|(a, b, r)| (a.to_owned(), b.to_owned(), r))
     );
 }
+
+mod editing;

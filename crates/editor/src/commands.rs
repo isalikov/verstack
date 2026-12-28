@@ -5,16 +5,99 @@ use std::ops::Range;
 
 use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation as _;
-use verstack_text::{Edit, Selection, Selections, Snapshot, StepId};
+use verstack_syntax::{Language, Syntax, Tokens};
+use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId};
 
 use crate::{
     columns::{Columns, TAB_WIDTH, cluster_width},
+    indent,
     motion::{is_blank, leading_end, primary_index, trailing_start},
+    pairs,
 };
 
 /// One unit of indent. Later it comes from the code style and `.editorconfig`.
 pub(crate) const INDENT: &str = "    ";
 const INDENT_WIDTH: u32 = INDENT.len() as u32;
+
+/// What the commands know about the code of a buffer. Without tokens the file has no language, and the commands of
+/// stage 1 apply. The rules of `docs/specs/editing.md`, section 0.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Code<'a> {
+    pub tokens: Option<&'static Tokens>,
+    /// Only a tree of the current text: an older tree gives offsets of another text.
+    pub syntax: Option<&'a Syntax>,
+}
+
+impl<'a> Code<'a> {
+    pub fn new(
+        language: Option<Language>,
+        syntax: Option<&'a Syntax>,
+        snapshot: &Snapshot,
+    ) -> Self {
+        Self {
+            tokens: language.map(Language::tokens),
+            syntax: syntax.filter(|syntax| syntax.version() == snapshot.version()),
+        }
+    }
+}
+
+/// Moves offsets of the old text through the edits of one command, which are sorted and do not overlap.
+pub(crate) struct Shifts<'a> {
+    edits: &'a [Edit],
+    /// The change of length after each edit, from the start of the text.
+    after: Vec<isize>,
+}
+
+impl<'a> Shifts<'a> {
+    pub fn new(edits: &'a [Edit]) -> Self {
+        let mut shift = 0;
+        let after = edits
+            .iter()
+            .map(|edit| {
+                shift += edit.text.len() as isize - edit.range.len() as isize;
+                shift
+            })
+            .collect();
+        Self { edits, after }
+    }
+
+    /// Where the new text of edit `i` starts.
+    pub fn start(&self, i: usize) -> usize {
+        self.edits[i]
+            .range
+            .start
+            .wrapping_add_signed(self.before(i))
+    }
+
+    /// An offset in a replaced range, also at one of its ends, goes to the start of the new text with
+    /// [`Side::Before`] and to its end with [`Side::After`]. Other offsets keep their text.
+    pub fn offset(&self, offset: usize, side: Side) -> usize {
+        match side {
+            Side::Before => {
+                let i = self.edits.partition_point(|edit| edit.range.end < offset);
+                match self.edits.get(i) {
+                    Some(edit) if edit.range.start <= offset => self.start(i),
+                    _ => offset.wrapping_add_signed(self.before(i)),
+                }
+            }
+            Side::After => {
+                let i = self
+                    .edits
+                    .partition_point(|edit| edit.range.start <= offset);
+                match i.checked_sub(1) {
+                    Some(last) if self.edits[last].range.end >= offset => {
+                        self.start(last) + self.edits[last].text.len()
+                    }
+                    _ => offset.wrapping_add_signed(self.before(i)),
+                }
+            }
+        }
+    }
+
+    fn before(&self, i: usize) -> isize {
+        i.checked_sub(1).map_or(0, |previous| self.after[previous])
+    }
+}
 
 /// Edits for one transaction and the selections after them.
 #[derive(Debug)]
@@ -57,38 +140,41 @@ pub(crate) fn insert(selections: &Selections, text: &str) -> Transaction {
     })
 }
 
-/// Breaks the line at each caret. The new line gets the indent of the line, and one unit more after an opening
+/// Breaks the line at each caret, by the rules of stage 1.
+pub(crate) fn enter(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+    replace(selections, |selection| enter_at(snapshot, selection))
+}
+
+/// Breaks the line at one caret. The new line gets the indent of the line, and one unit more after an opening
 /// bracket: a tab if the indent ends with a tab. Between `{` and `}`, the `}` goes to a line of its own. The
 /// whitespace after the caret goes away, but not in the indent: there the line keeps its indent.
-pub(crate) fn enter(snapshot: &Snapshot, selections: &Selections) -> Transaction {
-    replace(selections, |selection| {
-        let range = range(selection);
-        let line = snapshot.line_range(snapshot.point(range.start).line);
-        let indent_end = leading_end(snapshot, &(line.start..range.start), is_blank);
-        let indent = snapshot.text(line.start..indent_end);
-        let code_end = trailing_start(snapshot, &(line.start..range.start));
-        let last = snapshot.text(snapshot.clip(code_end.saturating_sub(1))..code_end);
-        let end = if indent_end == range.start {
-            range.end
-        } else {
-            let end_line = snapshot.line_range(snapshot.point(range.end).line);
-            leading_end(snapshot, &(range.end..end_line.end), is_blank)
-        };
-        let mut text = format!("\n{indent}");
-        if last.ends_with(['{', '(', '[']) {
-            text.push_str(if indent.ends_with('\t') { "\t" } else { INDENT });
-        }
-        let caret = text.len();
-        if last.ends_with('{') && snapshot.chunk_at(end).starts_with('}') {
-            text.push('\n');
-            text.push_str(&indent);
-        }
-        Replacement {
-            range: range.start..end,
-            text,
-            caret: Caret::InText(caret),
-        }
-    })
+pub(crate) fn enter_at(snapshot: &Snapshot, selection: &Selection) -> Replacement {
+    let range = range(selection);
+    let line = snapshot.line_range(snapshot.point(range.start).line);
+    let indent_end = leading_end(snapshot, &(line.start..range.start), is_blank);
+    let indent = snapshot.text(line.start..indent_end);
+    let code_end = trailing_start(snapshot, &(line.start..range.start));
+    let last = snapshot.text(snapshot.clip(code_end.saturating_sub(1))..code_end);
+    let end = if indent_end == range.start {
+        range.end
+    } else {
+        let end_line = snapshot.line_range(snapshot.point(range.end).line);
+        leading_end(snapshot, &(range.end..end_line.end), is_blank)
+    };
+    let mut text = format!("\n{indent}");
+    if last.ends_with(['{', '(', '[']) {
+        text.push_str(if indent.ends_with('\t') { "\t" } else { INDENT });
+    }
+    let caret = text.len();
+    if last.ends_with('{') && snapshot.chunk_at(end).starts_with('}') {
+        text.push('\n');
+        text.push_str(&indent);
+    }
+    Replacement {
+        range: range.start..end,
+        text,
+        caret: Caret::InText(caret),
+    }
 }
 
 /// ⇥. If a selection has a line break or a character that is not whitespace, indents each touched line by one unit.
@@ -237,7 +323,7 @@ pub(crate) fn unindent(snapshot: &Snapshot, selections: &Selections) -> Transact
 
 /// The lines that a command for lines changes: each line of each selection, but not a last line where the
 /// selection ends at column 0. Sorted, each once.
-fn touched_lines(snapshot: &Snapshot, selections: &Selections) -> Vec<usize> {
+pub(crate) fn touched_lines(snapshot: &Snapshot, selections: &Selections) -> Vec<usize> {
     let mut lines: Vec<usize> = Vec::new();
     for selection in selections.all() {
         let range = range(selection);
@@ -256,7 +342,7 @@ fn touched_lines(snapshot: &Snapshot, selections: &Selections) -> Vec<usize> {
 
 /// Calls `f` with the start and the text of each of `lines`, which are sorted. Lines in a row are read in one
 /// piece: a lookup of each line in the rope costs more than a copy of its text.
-fn for_each_line(snapshot: &Snapshot, lines: &[usize], mut f: impl FnMut(usize, &str)) {
+pub(crate) fn for_each_line(snapshot: &Snapshot, lines: &[usize], mut f: impl FnMut(usize, &str)) {
     let mut first = 0;
     while first < lines.len() {
         let mut end = first + 1;
@@ -275,7 +361,7 @@ fn for_each_line(snapshot: &Snapshot, lines: &[usize], mut f: impl FnMut(usize, 
 }
 
 /// A selection from `start` to `end` in the direction of `selection`.
-fn oriented(selection: &Selection, start: usize, end: usize) -> Selection {
+pub(crate) fn oriented(selection: &Selection, start: usize, end: usize) -> Selection {
     let (tail, caret) = if selection.caret < selection.tail {
         (end, start)
     } else {
@@ -289,15 +375,32 @@ fn oriented(selection: &Selection, start: usize, end: usize) -> Selection {
 }
 
 /// Deletes each selection, or the cluster before each caret. In a letter with combining marks, only the last mark.
-/// If only spaces are before a caret, deletes back to the previous indent stop. Also tells whether a caret joins
-/// two lines: such a Backspace is an undo step of its own.
-pub(crate) fn backspace(snapshot: &Snapshot, selections: &Selections) -> (Transaction, bool) {
+/// If only spaces are before a caret, deletes back to the previous indent stop. In code, an empty pair goes as a
+/// whole, and a line of whitespace goes back to its indent or away. Also tells whether a caret joins two lines:
+/// such a Backspace is an undo step of its own.
+pub(crate) fn backspace(
+    snapshot: &Snapshot,
+    code: Code,
+    selections: &Selections,
+) -> (Transaction, bool) {
     let mut joins = false;
     let transaction = replace(selections, |selection| {
         if selection.tail != selection.caret {
             return Replacement::new(range(selection), "");
         }
         let caret = selection.caret;
+        if let Some(tokens) = code.tokens
+            && pairs::is_empty_pair(snapshot, tokens, caret)
+        {
+            return Replacement::new(caret - 1..caret + 1, "");
+        }
+        if let Some(syntax) = code.syntax
+            && let Some(replacement) = indent::backspace(snapshot, syntax, caret)
+        {
+            joins |=
+                replacement.range.start < snapshot.line_range(snapshot.point(caret).line).start;
+            return replacement;
+        }
         let line_start = snapshot.line_range(snapshot.point(caret).line).start;
         if caret > line_start && leading_end(snapshot, &(line_start..caret), |c| c == ' ') == caret
         {

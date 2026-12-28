@@ -10,9 +10,13 @@ mod buffer;
 mod clipboard;
 mod columns;
 mod commands;
+mod comment;
 mod editor;
 mod element;
+mod indent;
+mod lines;
 mod motion;
+mod pairs;
 mod scroll;
 mod style;
 

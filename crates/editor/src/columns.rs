@@ -40,6 +40,16 @@ pub(crate) fn is_control(byte: u8) -> bool {
     (byte < 0x20 && byte != b'\t' && byte != b'\n') || byte == 0x7f
 }
 
+/// The cells of `text` from column 0.
+pub(crate) fn width(text: &str) -> u32 {
+    advance(text, 0)
+}
+
+/// The cluster boundary of a line of `text` nearest to `column`. After the end of the line, its end.
+pub(crate) fn offset_in(text: &str, column: u32) -> usize {
+    find(text, 0, column).map_or(text.len(), |(offset, _)| offset)
+}
+
 /// The column after `text` if it starts at `column`.
 fn advance(text: &str, column: u32) -> u32 {
     text.graphemes(true).fold(column, |column, cluster| {

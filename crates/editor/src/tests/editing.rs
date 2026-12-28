@@ -1,0 +1,533 @@
+//! The commands of `docs/specs/editing.md`, sections 2 to 6. Carets are `‸` here, because Rust code has `|`.
+
+use super::*;
+use crate::{
+    columns::cluster_start,
+    comment, indent, lines,
+    pairs::{self, Remembered},
+};
+
+const CARET: char = '‸';
+
+/// A Rust file with a tree of the current text, a Rust file without one, or a file without a language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tree {
+    Current,
+    None,
+    Plain,
+}
+
+type Command<'a> = &'a dyn Fn(&Snapshot, Code, &Selections) -> Option<Transaction>;
+
+/// Runs a command on code with carets and shows the result, or `None` if the command does nothing.
+fn run_code(text: &str, tree: Tree, command: Command) -> String {
+    let (mut document, selections) = marked_with(text, CARET);
+    let snapshot = document.snapshot();
+    let syntax = (tree == Tree::Current).then(|| Parser::new(Language::Rust).parse(&snapshot, &[]));
+    let language = (tree != Tree::Plain).then_some(Language::Rust);
+    let code = Code::new(language, syntax.as_ref(), &snapshot);
+    let Some(transaction) = command(&snapshot, code, &selections) else {
+        return "None".to_owned();
+    };
+    document.apply(transaction.edits, StepId::new(), None);
+    show_composition(&document.snapshot(), &transaction.after, None, CARET)
+}
+
+fn check(cases: &[(&str, Command, Tree, &str)]) {
+    for &(text, command, tree, expected) in cases {
+        assert_eq!(run_code(text, tree, command), expected, "{text:?} {tree:?}");
+    }
+}
+
+/// Mistakes: the markers go to column 0 and not to the shared indent; a blank line in a block with code gets a marker
+/// or counts for the decision; a doc comment or `////` counts wrong, so ⌘/ twice does not give the line back; the
+/// caret moves down with the length of the marker added, or by bytes and not cells, or leaves the last line; an empty
+/// line gets no indent; two carets on one line comment it twice; a file without a language gets `//`.
+#[test]
+fn comment_decides_once_and_keeps_the_code_indent() {
+    let toggle = |snapshot: &Snapshot, code: Code, selections: &Selections| {
+        comment::toggle(snapshot, &Columns::default(), code, selections)
+    };
+    let toggle: Command = &toggle;
+    check(&[
+        ("    a‸b\n    cd", toggle, Tree::Plain, "None"),
+        ("    a‸b\n    cd", toggle, Tree::None, "    // ab\n    c‸d"),
+        ("a\nb‸", toggle, Tree::None, "a\n// b‸"),
+        (
+            "«    a\n\n    // b\n»c",
+            toggle,
+            Tree::None,
+            "«    // a\n\n    // // b\n»c",
+        ),
+        (
+            "«    // a\n\n    // // b\n»c",
+            toggle,
+            Tree::None,
+            "«    a\n\n    // b\n»c",
+        ),
+        ("«  a\n    b»", toggle, Tree::None, "«  // a\n  //   b»"),
+        ("«\ta\n\t\tb»", toggle, Tree::None, "«\t// a\n\t// \tb»"),
+        ("/// doc‸", toggle, Tree::None, "// /// doc‸"),
+        ("// /// doc‸", toggle, Tree::None, "/// doc‸"),
+        ("//// x‸", toggle, Tree::None, "// x‸"),
+        (
+            "fn f() {\n‸\n}",
+            toggle,
+            Tree::Current,
+            "fn f() {\n    // ‸\n}",
+        ),
+        ("    a\n‸\nb", toggle, Tree::None, "    a\n    // ‸\nb"),
+        ("a‸b‸\nc", toggle, Tree::None, "// ab\nc‸"),
+        ("日本‸x\nabcdef", toggle, Tree::None, "// 日本x\nabcd‸ef"),
+    ]);
+}
+
+/// Mistakes: two carets on one line copy, delete, move or join it twice [I52386]; a copy on a last line without a
+/// line break glues to it [I37578]; a move breaks a text without a final line break [I33079] or leaves the end of a
+/// selection at column 0 behind; a block at the edge of the text lets the others move; Delete Line puts the caret at
+/// the line start or past the text; Join Lines removes a marker without a tree [O11096] or between comments of two
+/// kinds, keeps whitespace at the join, or puts a space where code has none; Start New Line cuts the line.
+#[test]
+fn line_commands_act_once_on_each_line() {
+    let duplicate = |s: &Snapshot, _: Code, sel: &Selections| Some(lines::duplicate(s, sel));
+    let delete = |s: &Snapshot, _: Code, sel: &Selections| {
+        Some(lines::delete_line(s, &Columns::default(), sel))
+    };
+    let up = |s: &Snapshot, _: Code, sel: &Selections| lines::move_lines(s, sel, false);
+    let down = |s: &Snapshot, _: Code, sel: &Selections| lines::move_lines(s, sel, true);
+    let new_line =
+        |s: &Snapshot, code: Code, sel: &Selections| Some(lines::start_new_line(s, code, sel));
+    let join = |s: &Snapshot, code: Code, sel: &Selections| Some(lines::join_lines(s, code, sel));
+    let (duplicate, delete, up, down): (Command, Command, Command, Command) =
+        (&duplicate, &delete, &up, &down);
+    let (new_line, join): (Command, Command) = (&new_line, &join);
+    check(&[
+        ("a‸b\nc", duplicate, Tree::None, "ab\na‸b\nc"),
+        ("a«b»c", duplicate, Tree::None, "ab«b»c"),
+        ("x\na‸b", duplicate, Tree::None, "x\nab\na‸b"),
+        ("a‸b‸", duplicate, Tree::None, "ab\na‸b‸"),
+        ("«a\n»b", duplicate, Tree::None, "a\n«a\n»b"),
+        ("a\nb‸c\nd", delete, Tree::None, "a\nd‸"),
+        ("a\nb‸", delete, Tree::None, "a‸"),
+        ("on‸ly", delete, Tree::None, "‸"),
+        ("a\n«b\nc»\nd", delete, Tree::None, "a\nd‸"),
+        ("a\nb‸\nc", down, Tree::None, "a\nc\nb‸"),
+        ("a‸\nb", up, Tree::None, "None"),
+        ("a\nb‸\nc", up, Tree::None, "b‸\na\nc"),
+        ("a\nb‸c‸\nd", up, Tree::None, "b‸c‸\na\nd"),
+        ("«a\n»b\nc", down, Tree::None, "b\n«a\n»c"),
+        ("a‸\nb\nc‸\nd", down, Tree::None, "b\na‸\nd\nc‸"),
+        ("a‸\nb\nc‸", down, Tree::None, "None"),
+        (
+            "fn f() {\n    let ‸x = 1;\n}",
+            new_line,
+            Tree::Current,
+            "fn f() {\n    let x = 1;\n    ‸\n}",
+        ),
+        ("a‸b‸", new_line, Tree::Plain, "ab\n‸"),
+        ("foo(‸\n    a,", join, Tree::None, "foo(‸a,"),
+        ("// one‸\n// two", join, Tree::Current, "// one‸ two"),
+        ("// one‸\n// two", join, Tree::None, "// one‸ // two"),
+        ("#123 and‸\n#456", join, Tree::Plain, "#123 and‸ #456"),
+        ("/// a‸\n// b", join, Tree::Current, "/// a‸ // b"),
+        ("a‸  \n   b", join, Tree::None, "a‸ b"),
+        ("  ‸\n  b", join, Tree::None, "‸  b"),
+        ("a‸\n)", join, Tree::None, "a‸)"),
+        ("«a\nb\nc»", join, Tree::None, "a b‸ c"),
+        ("a‸\nb‸\nc", join, Tree::None, "a‸ b‸ c"),
+        ("a‸", join, Tree::None, "a‸"),
+        ("日‸\n本", join, Tree::None, "日‸本"),
+    ]);
+}
+
+/// Mistakes: ⏎ uses the indent of stage 1 with a current tree, or the indent of the tree without one; whitespace in
+/// a string goes or comes; a comment does not go on after ⏎ in its text or at the end of a doc comment; `()` does
+/// not open like `{}`; a typed closer stays at its indent; ⌫ on a blank line does not go back to the indent, or
+/// does not remove the line at it.
+#[test]
+fn enter_closers_and_backspace_take_the_indent_from_the_tree() {
+    let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
+    let backspace =
+        |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
+    let close = |s: &Snapshot, code: Code, sel: &Selections| {
+        pairs::type_char(s, code, &Remembered::default(), sel, '}', None)
+            .map(|typed| typed.transaction)
+    };
+    let (enter, backspace, close): (Command, Command, Command) = (&enter, &backspace, &close);
+    check(&[
+        (
+            "fn f() {\n    foo(a, ‸b)\n}",
+            enter,
+            Tree::Current,
+            "fn f() {\n    foo(a, \n        ‸b)\n}",
+        ),
+        (
+            "fn f() {\n    foo(a, ‸b)\n}",
+            enter,
+            Tree::None,
+            "fn f() {\n    foo(a, \n    ‸b)\n}",
+        ),
+        (
+            "fn f() {\n    foo(‸)\n}",
+            enter,
+            Tree::Current,
+            "fn f() {\n    foo(\n        ‸\n    )\n}",
+        ),
+        (
+            "fn f() {\n    foo(\n        a‸)\n}",
+            enter,
+            Tree::Current,
+            "fn f() {\n    foo(\n        a\n    ‸)\n}",
+        ),
+        (
+            "fn f() {\n    let v = items‸\n}",
+            enter,
+            Tree::Current,
+            "fn f() {\n    let v = items\n        ‸\n}",
+        ),
+        (
+            "fn f() {\n    let v = items\n        .collect();‸\n}",
+            enter,
+            Tree::Current,
+            "fn f() {\n    let v = items\n        .collect();\n    ‸\n}",
+        ),
+        (
+            "let s = \"a‸  b\";",
+            enter,
+            Tree::Current,
+            "let s = \"a\n‸  b\";",
+        ),
+        (
+            "    // one‸ two",
+            enter,
+            Tree::Current,
+            "    // one\n    // ‸two",
+        ),
+        ("/// doc‸", enter, Tree::Current, "/// doc\n/// ‸"),
+        (
+            "fn f() {} // note‸",
+            enter,
+            Tree::Current,
+            "fn f() {} // note\n‸",
+        ),
+        (
+            "fn f() {\n    if x {\n        a();\n        ‸",
+            close,
+            Tree::Current,
+            "fn f() {\n    if x {\n        a();\n    }‸",
+        ),
+        (
+            "fn f() {\n    a();\n        ‸\n}",
+            backspace,
+            Tree::Current,
+            "fn f() {\n    a();\n    ‸\n}",
+        ),
+        (
+            "fn f() {\n    a();\n    ‸\n}",
+            backspace,
+            Tree::Current,
+            "fn f() {\n    a();‸\n}",
+        ),
+        (
+            "fn f() {\n    a();\n    ‸\n}",
+            backspace,
+            Tree::None,
+            "fn f() {\n    a();\n‸\n}",
+        ),
+    ]);
+}
+
+/// Mistakes: a bracket pairs before a word, or not in a file without a tree; a quote pairs in a string, after a
+/// word, without a tree or in a file without a language; a lifetime gets a second `'` [O5105]; a string prefix
+/// stops a pair; a surround loses the selection; ⌫ in an empty pair leaves the closer [O14140]; the highlight takes
+/// a bracket in a string or without a tree, or the opener after the caret wins over the closer before it.
+#[test]
+fn pairs_follow_the_next_character_and_the_context() {
+    let typed = |c: char| {
+        move |s: &Snapshot, code: Code, sel: &Selections| {
+            pairs::type_char(s, code, &Remembered::default(), sel, c, None)
+                .map(|typed| typed.transaction)
+        }
+    };
+    let (open, quote, apostrophe) = (typed('('), typed('"'), typed('\''));
+    let backspace =
+        |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
+    let (open, quote, apostrophe, backspace): (Command, Command, Command, Command) =
+        (&open, &quote, &apostrophe, &backspace);
+    check(&[
+        ("f‸", open, Tree::None, "f(‸)"),
+        ("‸word", open, Tree::None, "(‸word"),
+        ("f‸", open, Tree::Plain, "None"),
+        (
+            "let s = \"ab‸ c\";",
+            quote,
+            Tree::Current,
+            "let s = \"ab\"‸ c\";",
+        ),
+        ("x = ‸", quote, Tree::Current, "x = \"‸\""),
+        ("x = ‸", quote, Tree::None, "x = \"‸"),
+        ("x = r‸", quote, Tree::Current, "x = r\"‸\""),
+        ("x = a‸", quote, Tree::Current, "x = a\"‸"),
+        ("fn f<‸", apostrophe, Tree::Current, "fn f<'‸"),
+        (
+            "fn f<'a>(x: &‸",
+            apostrophe,
+            Tree::Current,
+            "fn f<'a>(x: &'‸",
+        ),
+        ("c == ‸", apostrophe, Tree::Current, "c == '‸'"),
+        ("«name»", quote, Tree::None, "\"«name»\""),
+        ("(‸)", backspace, Tree::None, "‸"),
+        ("\"‸\"", backspace, Tree::None, "‸"),
+        ("(‸)", backspace, Tree::Plain, "‸)"),
+    ]);
+    let matching = |text: &str, tree: Tree| {
+        let (document, selections) = marked_with(text, CARET);
+        let snapshot = document.snapshot();
+        let syntax =
+            (tree == Tree::Current).then(|| Parser::new(Language::Rust).parse(&snapshot, &[]));
+        let code = Code::new(Some(Language::Rust), syntax.as_ref(), &snapshot);
+        pairs::matching(&snapshot, code, selections.primary().caret)
+    };
+    assert_eq!(matching("fn f() {}‸", Tree::Current), Some([8, 7]));
+    assert_eq!(matching("()‸()", Tree::Current), Some([1, 0]));
+    assert_eq!(matching("let s = \"(}‸\";", Tree::Current), None);
+    assert_eq!(matching("fn f() {}‸", Tree::None), None);
+}
+
+/// A focused view of Rust code with `‸` carets, after the first parse.
+fn open_code<'a>(
+    app: &'a mut TestAppContext,
+    text: &str,
+    language: Option<Language>,
+) -> (Entity<Editor>, &'a mut VisualTestContext) {
+    let (editor, cx) = open_in(app, marked_with(text, CARET), language);
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+fn shown_code(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, cx| {
+        let snapshot = editor.buffer.read(cx).snapshot();
+        show_composition(&snapshot, &editor.selections, None, CARET)
+    })
+}
+
+/// Mistakes: a closer that Verstack inserted is typed again and not over; a closer that the person typed is typed
+/// over; a pair stays after the caret left it; a committed composition of one bracket gives no pair [O14410], or of
+/// a quote gives one; a pair or a type over starts an undo step of its own.
+#[test]
+fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
+    #[derive(Clone, Copy, Debug)]
+    enum Key {
+        Type(&'static str),
+        Compose(&'static str),
+        Left,
+        Right,
+    }
+    use Key::*;
+    let cases = [
+        ("fn f‸", vec![Type("("), Type(")")], "fn f()‸", "fn f‸"),
+        (
+            "‸",
+            vec![Type("("), Type("("), Type("a"), Type(")"), Type(")")],
+            "((a))‸",
+            "‸",
+        ),
+        ("f(‸)", vec![Type(")")], "f()‸)", "f(‸)"),
+        ("‸", vec![Type("("), Left, Right, Type(")")], "()‸)", "(‸)"),
+        (
+            "x = ‸",
+            vec![Type("\""), Type("a"), Type("\"")],
+            "x = \"a\"‸",
+            "x = ‸",
+        ),
+        ("‸", vec![Compose("(")], "(‸)", "‸"),
+        ("x = ‸", vec![Compose("\"")], "x = \"‸", "x = ‸"),
+    ];
+    for (text, keys, expected, undone) in cases {
+        let mut app = TestAppContext::single();
+        let (editor, cx) = open_code(&mut app, text, Some(Language::Rust));
+        for key in keys.clone() {
+            match key {
+                Left => cx.dispatch_action(actions::Left),
+                Right => cx.dispatch_action(actions::Right),
+                Type(text) => cx.update(|window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.replace_text_in_range(None, text, window, cx)
+                    })
+                }),
+                Compose(text) => cx.update(|window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+                        editor.replace_text_in_range(None, text, window, cx);
+                    })
+                }),
+            }
+            // The tree is current before each key, as for a person who types.
+            cx.run_until_parked();
+        }
+        assert_eq!(shown_code(&editor, cx), expected, "{text:?} {keys:?}");
+        cx.dispatch_action(actions::Undo);
+        assert_eq!(
+            shown_code(&editor, cx),
+            undone,
+            "undo after {text:?} {keys:?}"
+        );
+    }
+}
+
+/// Mistakes: a whole line keeps its old indent in code; the lines of a block lose their inner shape; text pasted in
+/// the middle of a line moves; a file without a tree changes the indent.
+#[test]
+fn pasted_lines_move_to_the_indent_of_the_place() {
+    let line = "fn f() {\n    if a {\n        b(‸);\n    }\n}";
+    let block = "«    if a {\n        b();\n    }\n»";
+    let rust = Some(Language::Rust);
+    let cases = [
+        (
+            line,
+            "fn g() {\n    ‸c();\n}",
+            rust,
+            "fn g() {\n    b();\n    ‸c();\n}",
+        ),
+        (
+            line,
+            "fn g() {\n    ‸c();\n}",
+            None,
+            "fn g() {\n        b();\n    ‸c();\n}",
+        ),
+        (
+            block,
+            "fn g() {}\n‸",
+            rust,
+            "fn g() {}\nif a {\n    b();\n}\n‸",
+        ),
+        (
+            "«        b();\n»",
+            "fn g() {\n    x‸y\n}",
+            rust,
+            "fn g() {\n    x        b();\n‸y\n}",
+        ),
+    ];
+    for (source, target, language, expected) in cases {
+        let app = TestAppContext::single();
+        let (mut first, mut second) = (app.clone(), app.clone());
+        let (_, cx) = open_code(&mut first, source, None);
+        cx.dispatch_action(actions::Copy);
+        let (editor, cx) = open_code(&mut second, target, language);
+        cx.dispatch_action(actions::Paste);
+        assert_eq!(
+            shown_code(&editor, cx),
+            expected,
+            "{source:?} into {target:?}"
+        );
+    }
+}
+
+fn code_text() -> impl Strategy<Value = String> {
+    "[ab r\t\n(){}\\[\\]\"'/!#,;.|=é日]{0,40}"
+}
+
+/// A line start, a line end or any offset, by an index.
+fn place() -> impl Strategy<Value = (u8, Index)> {
+    (0..3u8, any::<Index>())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Mistakes: a command makes edits that overlap or are out of order, so that the pairs of a view or the
+    /// document go wrong; a caret goes past the text or into a character; an old tree gives offsets of another
+    /// text; undo does not give the old text.
+    #[test]
+    fn each_command_undoes_to_the_old_text_and_carets(
+        older in code_text(),
+        text in code_text(),
+        ends in prop::collection::vec((place(), place(), any::<bool>()), 1..4),
+        tree in 0..4u8,
+        command in 0..16u8,
+    ) {
+        // The tree is of an older text, of this text, or there is none, or the file has no language.
+        let mut document = Document::new(&older);
+        let old_syntax = Parser::new(Language::Rust).parse(&document.snapshot(), &[]);
+        let edits = vec![Edit { range: 0..older.len(), text: text.clone() }];
+        document.apply(edits, StepId::new(), None);
+        let snapshot = document.snapshot();
+        let current = Parser::new(Language::Rust).parse(&snapshot, &[]);
+        let (language, syntax) = match tree {
+            0 => (Some(Language::Rust), Some(&old_syntax)),
+            1 => (Some(Language::Rust), Some(&current)),
+            2 => (Some(Language::Rust), None),
+            _ => (None, None),
+        };
+        // Most edges of the commands are at line starts and ends.
+        let place = |(edge, index): &(u8, Index)| {
+            let line = snapshot.line_range(index.index(snapshot.line_count()));
+            match edge {
+                0 => line.start,
+                1 => line.end,
+                _ => cluster_start(&snapshot, snapshot.clip(index.index(text.len() + 1))),
+            }
+        };
+        let list = ends
+            .iter()
+            .map(|(tail, caret, selects)| {
+                let caret = place(caret);
+                Selection { tail: if *selects { place(tail) } else { caret }, caret, goal: None }
+            })
+            .collect();
+        let before = Selections::new(list, 0);
+        let columns = Columns::default();
+        let whole_line = Clip::read("    x();\n", Some("verstack-pieces 9L"));
+        let plain = Clip::read("a\n  b\n", None);
+        let run = |code: Code| {
+            let typed = |c| pairs::type_char(&snapshot, code, &Remembered::default(), &before, c, None)
+                .map(|typed| typed.transaction);
+            match command {
+            0 => comment::toggle(&snapshot, &columns, code, &before),
+            1 => Some(lines::duplicate(&snapshot, &before)),
+            2 => Some(lines::delete_line(&snapshot, &columns, &before)),
+            3 => lines::move_lines(&snapshot, &before, false),
+            4 => lines::move_lines(&snapshot, &before, true),
+            5 => Some(lines::start_new_line(&snapshot, code, &before)),
+            6 => Some(lines::join_lines(&snapshot, code, &before)),
+            7 => Some(indent::enter(&snapshot, code, &before)),
+            8 => Some(commands::backspace(&snapshot, code, &before).0),
+            9 => typed('('),
+            10 => typed(')'),
+            11 => typed('"'),
+            12 => typed('\''),
+            13 => typed('}'),
+            14 => Some(clipboard::paste(&snapshot, code, &before, &whole_line)),
+            _ => Some(clipboard::paste(&snapshot, code, &before, &plain)),
+            }
+        };
+        let transaction = run(Code::new(language, syntax, &snapshot));
+        if tree == 0 {
+            let without = run(Code::new(language, None, &snapshot));
+            let parts = |t: &Option<Transaction>| t.as_ref().map(|t| (t.edits.clone(), t.after.clone()));
+            prop_assert_eq!(parts(&transaction), parts(&without), "an old tree acts as no tree");
+        }
+        let Some(transaction) = transaction else {
+            return Ok(());
+        };
+        for pair in transaction.edits.windows(2) {
+            prop_assert!(pair[0].range.end <= pair[1].range.start, "{:?}", transaction.edits);
+        }
+        document.apply(transaction.edits, StepId::new(), Some(&before));
+        document.set_selections_after(&transaction.after);
+        let after = document.snapshot();
+        for selection in transaction.after.all() {
+            for end in [selection.tail, selection.caret] {
+                prop_assert!(end <= after.len() && cluster_start(&after, end) == end, "{end} in {:?}", all_text(&after));
+            }
+        }
+        // A transaction that puts back the same text leaves no step.
+        if all_text(&after) != text {
+            let reverted = document.undo().expect("a step to undo");
+            prop_assert_eq!(all_text(&document.snapshot()), text);
+            prop_assert_eq!(reverted.selections, Some(before));
+        }
+    }
+}

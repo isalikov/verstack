@@ -46,11 +46,26 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
+        // Section 3 of `docs/specs/editing.md`, as JetBrains has it.
+        Menu::new("Edit").items([
+            MenuItem::action(
+                "Duplicate Line or Selection",
+                editor::DuplicateLineOrSelection,
+            ),
+            MenuItem::action("Delete Line", editor::DeleteLine),
+            MenuItem::action("Join Lines", editor::JoinLines),
+        ]),
         Menu::new("View")
             .items([MenuItem::submenu(Menu::new("Tool Windows").items([
                 MenuItem::action("Project", ActivateProjectToolWindow),
             ]))]),
         Menu::new("Navigate").items([MenuItem::action("Select In…", SelectIn)]),
+        Menu::new("Code").items([
+            MenuItem::action("Comment with Line Comment", editor::CommentWithLineComment),
+            MenuItem::separator(),
+            MenuItem::action("Move Line Up", editor::MoveLineUp),
+            MenuItem::action("Move Line Down", editor::MoveLineDown),
+        ]),
         Menu::new("Window").items([MenuItem::submenu(Menu::new("Editor Tabs").items([
             MenuItem::action("Split Right", SplitRight),
             MenuItem::action("Split Down", SplitDown),
@@ -151,5 +166,13 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", editor::Undo, context),
         KeyBinding::new("cmd-shift-z", editor::Redo, context),
         KeyBinding::new("ctrl-cmd-space", editor::ShowCharacterPalette, context),
+        // Sections 2 and 3 of `docs/specs/editing.md`.
+        KeyBinding::new("cmd-/", editor::CommentWithLineComment, context),
+        KeyBinding::new("cmd-d", editor::DuplicateLineOrSelection, context),
+        KeyBinding::new("cmd-backspace", editor::DeleteLine, context),
+        KeyBinding::new("alt-shift-up", editor::MoveLineUp, context),
+        KeyBinding::new("alt-shift-down", editor::MoveLineDown, context),
+        KeyBinding::new("shift-enter", editor::StartNewLine, context),
+        KeyBinding::new("ctrl-shift-j", editor::JoinLines, context),
     ]);
 }

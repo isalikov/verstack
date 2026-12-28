@@ -5,7 +5,11 @@ use std::{borrow::Cow, fmt::Write as _, ops::Range};
 
 use verstack_text::{Selection, Selections, Snapshot};
 
-use crate::commands::{Caret, Replacement, Transaction, range, replace};
+use crate::{
+    commands::{Caret, Code, Replacement, Transaction, range, replace},
+    indent,
+    motion::{is_blank, leading_end},
+};
 
 /// The first word of the extra data. Extra data without it is not ours.
 const TAG: &str = "verstack-pieces";
@@ -197,8 +201,14 @@ pub(crate) fn cut(snapshot: &Snapshot, selections: &Selections) -> (Clip, Transa
 }
 
 /// ⌘V. Replaces each selection. If no caret has a selection, a whole line goes above the line of each caret, and
-/// the caret stays with its text.
-pub(crate) fn paste(snapshot: &Snapshot, selections: &Selections, clip: &Clip) -> Transaction {
+/// the caret stays with its text. In code, whole lines and text with a line break at its end, pasted at column 0
+/// or in a blank line, move to the indent of the place.
+pub(crate) fn paste(
+    snapshot: &Snapshot,
+    code: Code,
+    selections: &Selections,
+    clip: &Clip,
+) -> Transaction {
     let mut pieces = clip.for_carets(selections.all().len()).into_iter();
     let above = !has_selection(selections);
     // A text without a line break at its end keeps it so: a whole line put at the end comes without its break.
@@ -208,20 +218,26 @@ pub(crate) fn paste(snapshot: &Snapshot, selections: &Selections, clip: &Clip) -
     replace(selections, |selection| {
         let (text, whole_line) = pieces.next().expect("one piece for each caret");
         if whole_line && above {
-            let start = snapshot
-                .line_range(snapshot.point(selection.caret).line)
-                .start;
+            let number = snapshot.point(selection.caret).line;
+            let start = snapshot.line_range(number).start;
             return Replacement {
                 range: start..start,
-                text: text.to_owned(),
+                text: indent::pasted(snapshot, code, number, text).into_owned(),
                 caret: Caret::Stays(selection.caret),
             };
         }
-        let range = range(selection);
+        let mut range = range(selection);
         let text = match text.strip_suffix('\n') {
             Some(body) if whole_line && open_end && range.end == snapshot.len() => body,
             _ => text,
         };
+        let number = snapshot.point(range.start).line;
+        let line = snapshot.line_range(number);
+        let blank = leading_end(snapshot, &line, is_blank) == line.end && range.end <= line.end;
+        if code.syntax.is_some() && text.ends_with('\n') && (range.start == line.start || blank) {
+            range.start = line.start;
+            return Replacement::new(range, indent::pasted(snapshot, code, number, text));
+        }
         Replacement::new(range, text)
     })
 }

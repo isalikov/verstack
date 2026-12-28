@@ -18,8 +18,11 @@ use crate::{
     clipboard::{self, Clip},
     columns::{Columns, cluster_start},
     commands::{self, EditKind, Grouping, Replacement, Transaction},
+    comment,
     element::{EditorElement, Frame, LineShape},
+    indent, lines,
     motion::{ExtendChain, Motion, follow_changes, move_carets, primary_index},
+    pairs::{self, Remembered},
     scroll::Scroll,
     style::EditorStyle,
 };
@@ -41,6 +44,8 @@ pub struct Editor {
     version: Version,
     grouping: Grouping,
     extended: ExtendChain,
+    /// The pairs of brackets and quotes that this view inserted, for type over.
+    pairs: Remembered,
     pub(crate) scroll: Scroll,
     /// Scroll to the primary caret in the next frame.
     pub(crate) autoscroll: bool,
@@ -111,6 +116,7 @@ impl Editor {
             version,
             grouping: Grouping::default(),
             extended: ExtendChain::default(),
+            pairs: Remembered::default(),
             scroll: Scroll::default(),
             autoscroll: false,
             mouse: None,
@@ -160,6 +166,7 @@ impl Editor {
             .move_through(patches.as_deref().unwrap_or_default(), &snapshot);
         self.version = snapshot.version();
         self.grouping.end();
+        self.pairs.clear();
         self.mouse = None;
     }
 
@@ -183,6 +190,7 @@ impl Editor {
     /// Sets new selections after a command that is not an edit.
     fn select(&mut self, selections: Selections, cx: &mut Context<Self>) {
         self.selections = selections;
+        self.pairs.keep_around(&self.selections);
         self.grouping.end();
         self.mouse = None;
         self.autoscroll = true;
@@ -328,11 +336,17 @@ impl Editor {
         }
     }
 
-    /// Applies one edit command at all carets.
-    fn transact(&mut self, kind: EditKind, transaction: Transaction, cx: &mut Context<Self>) {
+    /// Applies one edit command at all carets. `false` if the view refuses edits.
+    fn transact(
+        &mut self,
+        kind: EditKind,
+        transaction: Transaction,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.buffer.read(cx).is_read_only() {
-            return;
+            return false;
         }
+        self.pairs.edit(&transaction.edits);
         let step = self.grouping.step(kind);
         let before = self.selections.clone();
         let changed = self.buffer.update(cx, |buffer, cx| {
@@ -347,6 +361,7 @@ impl Editor {
             )
         });
         self.selections = transaction.after;
+        self.pairs.keep_around(&self.selections);
         if let Some(changed) = changed {
             let snapshot = self.snapshot(cx);
             self.scroll.move_through(&changed.patches, &snapshot);
@@ -355,6 +370,7 @@ impl Editor {
         self.mouse = None;
         self.autoscroll = true;
         self.restart_blink(cx);
+        true
     }
 
     /// Text from the platform: a typed key, the end of a composition, an accent or an emoji.
@@ -362,9 +378,30 @@ impl Editor {
         let marked = self.marked(cx);
         self.commit_composition(cx);
         let primary = self::range(self.selections.primary());
-        let transaction = match (range, marked) {
-            // The text takes the place of the marked text, and the other carets type it too.
-            (range, Some(marked)) if range.as_ref().is_none_or(|range| *range == marked) => {
+        // The text takes the place of the marked text, and the other carets type it too.
+        let composed = marked.filter(|marked| range.as_ref().is_none_or(|range| range == marked));
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && (composed.is_some() || range.as_ref().is_none_or(|range| *range == primary))
+        {
+            let buffer = self.buffer.read(cx);
+            let typed = pairs::type_char(
+                &buffer.snapshot(),
+                buffer.code(),
+                &self.pairs,
+                &self.selections,
+                c,
+                composed.clone(),
+            );
+            if let Some(typed) = typed {
+                if self.transact(typed.kind, typed.transaction, cx) {
+                    self.pairs.add(typed.pairs);
+                }
+                return;
+            }
+        }
+        let transaction = match (range, composed) {
+            (_, Some(marked)) => {
                 let primary = primary_index(&self.selections);
                 let mut index = 0;
                 commands::replace(&self.selections, |selection| {
@@ -459,12 +496,15 @@ impl Editor {
     }
 
     fn enter(&mut self, cx: &mut Context<Self>) {
-        let transaction = commands::enter(&self.snapshot(cx), &self.selections);
+        let buffer = self.buffer.read(cx);
+        let transaction = indent::enter(&buffer.snapshot(), buffer.code(), &self.selections);
         self.transact(EditKind::Enter, transaction, cx);
     }
 
     fn backspace(&mut self, cx: &mut Context<Self>) {
-        let (transaction, joins) = commands::backspace(&self.snapshot(cx), &self.selections);
+        let buffer = self.buffer.read(cx);
+        let (transaction, joins) =
+            commands::backspace(&buffer.snapshot(), buffer.code(), &self.selections);
         let kind = if joins {
             EditKind::Alone
         } else {
@@ -530,7 +570,50 @@ impl Editor {
             return;
         };
         let clip = Clip::read(&text, item.metadata().map(String::as_str));
-        let transaction = clipboard::paste(&self.snapshot(cx), &self.selections, &clip);
+        let buffer = self.buffer.read(cx);
+        let transaction =
+            clipboard::paste(&buffer.snapshot(), buffer.code(), &self.selections, &clip);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn comment(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx);
+        let snapshot = buffer.snapshot();
+        if let Some(transaction) =
+            comment::toggle(&snapshot, buffer.columns(), buffer.code(), &self.selections)
+        {
+            self.transact(EditKind::Alone, transaction, cx);
+        }
+    }
+
+    fn duplicate(&mut self, cx: &mut Context<Self>) {
+        let transaction = lines::duplicate(&self.snapshot(cx), &self.selections);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn delete_line(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx);
+        let transaction =
+            lines::delete_line(&buffer.snapshot(), buffer.columns(), &self.selections);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn move_lines(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(transaction) = lines::move_lines(&self.snapshot(cx), &self.selections, down) {
+            self.transact(EditKind::Alone, transaction, cx);
+        }
+    }
+
+    fn start_new_line(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx);
+        let transaction =
+            lines::start_new_line(&buffer.snapshot(), buffer.code(), &self.selections);
+        self.transact(EditKind::Alone, transaction, cx);
+    }
+
+    fn join_lines(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx);
+        let transaction = lines::join_lines(&buffer.snapshot(), buffer.code(), &self.selections);
         self.transact(EditKind::Alone, transaction, cx);
     }
 
@@ -572,6 +655,7 @@ impl Editor {
         };
         let snapshot = self.snapshot(cx);
         self.version = snapshot.version();
+        self.pairs.clear();
         let selections = match reverted.selections {
             Some(stored) => stored,
             None => follow_changes(&self.selections, Some(&reverted.patches), &snapshot),
@@ -995,6 +1079,13 @@ impl Render for Editor {
             Paste => |this, cx| this.paste(cx);
             Undo => |this, cx| this.undo(cx);
             Redo => |this, cx| this.revert(Change::Redo, cx);
+            CommentWithLineComment => |this, cx| this.comment(cx);
+            DuplicateLineOrSelection => |this, cx| this.duplicate(cx);
+            DeleteLine => |this, cx| this.delete_line(cx);
+            MoveLineUp => |this, cx| this.move_lines(false, cx);
+            MoveLineDown => |this, cx| this.move_lines(true, cx);
+            StartNewLine => |this, cx| this.start_new_line(cx);
+            JoinLines => |this, cx| this.join_lines(cx);
         )
         .child(EditorElement {
             editor: cx.entity(),

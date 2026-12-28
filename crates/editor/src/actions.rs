@@ -48,6 +48,15 @@ gpui_kit::actions!(
         Paste,
         Undo,
         Redo,
+        /// Comments the touched lines, or uncomments them.
+        CommentWithLineComment,
+        DuplicateLineOrSelection,
+        DeleteLine,
+        MoveLineUp,
+        MoveLineDown,
+        /// A new line below the caret line, which does not change.
+        StartNewLine,
+        JoinLines,
         /// Opens the panel of emoji and symbols of the system.
         ShowCharacterPalette,
     ]

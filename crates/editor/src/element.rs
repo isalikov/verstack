@@ -17,6 +17,7 @@ use verstack_text::Snapshot;
 use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
     editor::Editor,
+    pairs,
     style::EditorStyle,
 };
 
@@ -27,6 +28,7 @@ const MIN_THUMB: f32 = 24.;
 /// Columns that the caret keeps to the left and right edges, and lines to the top and bottom edges.
 const MARGIN_COLUMNS: f32 = 3.;
 const MARGIN_LINES: f64 = 1.;
+const MATCHING_BRACKET_OPACITY: f32 = 0.15;
 
 /// One line as the frame shows it.
 pub(crate) struct LineShape {
@@ -327,6 +329,8 @@ pub(crate) struct Prepaint {
     colors: Colors,
     current_line: Option<Bounds<Pixels>>,
     selections: Vec<Bounds<Pixels>>,
+    /// Behind the bracket at the primary caret and its match.
+    brackets: Vec<Bounds<Pixels>>,
     /// Under the marked text of a composition.
     underlines: Vec<Bounds<Pixels>>,
     carets: Vec<Bounds<Pixels>>,
@@ -341,6 +345,7 @@ struct Colors {
     gutter: Hsla,
     current_line: Hsla,
     selection: Hsla,
+    matching_bracket: Hsla,
     caret: Hsla,
     control: Hsla,
     scrollbar: Hsla,
@@ -595,6 +600,12 @@ fn layout(
         selections.extend(parts(start, end));
     }
 
+    let brackets = pairs::matching(&snapshot, buffer.code(), primary.caret)
+        .into_iter()
+        .flatten()
+        .flat_map(|bracket| parts(bracket, bracket + 1))
+        .collect();
+
     // Only the view that composes shows the marked text: a thin line under it, and a thick one under the part that
     // the input method selects. Other views show plain text.
     let marked = buffer.marked_by(cx.entity_id());
@@ -674,6 +685,9 @@ fn layout(
         gutter: style.gutter,
         current_line: style.current_line,
         selection: style.selection,
+        // The theme of the kit has no colour for it. The caret colour is dark on a light theme and light on a
+        // dark one, and differs from the blue of a selection.
+        matching_bracket: style.caret.opacity(MATCHING_BRACKET_OPACITY),
         caret: style.caret,
         control: style.line_number,
         scrollbar: style.scrollbar,
@@ -688,6 +702,7 @@ fn layout(
         colors,
         current_line,
         selections,
+        brackets,
         underlines,
         carets,
         controls,
@@ -740,6 +755,9 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
     window.with_content_mask(Some(mask), |window| {
         for bounds in &prepaint.selections {
             window.paint_quad(fill(*bounds, colors.selection));
+        }
+        for bounds in &prepaint.brackets {
+            window.paint_quad(fill(*bounds, colors.matching_bracket));
         }
         for shape in &frame.lines {
             let x = frame.line_left()

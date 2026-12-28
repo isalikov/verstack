@@ -7,7 +7,7 @@ use verstack_language::Edited;
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
-use crate::columns::Columns;
+use crate::{columns::Columns, commands::Code};
 
 /// A change of more lines is measured in the background, so that a paste or an undo does not stop the window.
 const MEASURE_NOW: usize = 64;
@@ -17,6 +17,7 @@ const FILL: usize = 256;
 
 pub struct Buffer {
     document: Document,
+    language: Option<Language>,
     columns: Columns,
     /// The cells of the widest line that is known.
     widest: u32,
@@ -57,6 +58,7 @@ impl Buffer {
         let all = 0..snapshot.len();
         let mut buffer = Self {
             document,
+            language,
             columns: Columns::default(),
             widest: 0,
             parser: language.map(Parser::new),
@@ -162,6 +164,15 @@ impl Buffer {
     /// The newest syntax. It can be for an older version.
     pub(crate) fn syntax(&self) -> Option<&Syntax> {
         self.syntax.as_ref()
+    }
+
+    /// What the commands know about the code of the current text.
+    pub(crate) fn code(&self) -> Code<'_> {
+        Code::new(
+            self.language,
+            self.syntax.as_ref(),
+            &self.document.snapshot(),
+        )
     }
 
     /// The highlights in `range` of the current text, sorted. Until a parse ends, the highlights of the last syntax
