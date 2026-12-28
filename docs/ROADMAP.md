@@ -78,3 +78,18 @@ Done when we develop Verstack in Verstack.
 3. Vue, when its tools support TypeScript 7.
 
 Then: links between an API in Go or Rust and its TypeScript client.
+
+## The first public release (planned)
+
+No date, and nothing to buy before it. The owner decides when it comes. Until then, people build Verstack from the source: macOS does not block a program that was built on the same Mac.
+
+macOS stops a downloaded program if it does not know the author, or if Apple did not check this build. So a release needs:
+
+1. An account in the Apple Developer Program, paid each year. The name of the account is in the signature, and each person can read it.
+2. A signature with a Developer ID Application certificate, the Hardened Runtime and a timestamp. Today `mise run app` makes an ad-hoc signature, which names no author. The key never goes into this repository.
+3. The check by Apple: `notarytool` sends the build, and `stapler` attaches the answer, so that Verstack also opens without a network.
+4. A file to download: a disk image from which the person drags Verstack into Applications, or an installer with steps (`.pkg`). An installer needs a second certificate, Developer ID Installer.
+
+The owner must decide: an account of a person or of an organization, and a disk image or an installer.
+
+Done when a person downloads Verstack with a browser on another Mac and opens it without a visit to System Settings.
