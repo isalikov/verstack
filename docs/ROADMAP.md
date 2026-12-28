@@ -19,7 +19,7 @@ What the next session must know:
 Known limits:
 
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
-- When macOS ends Verstack (Quit in the Dock, log out), there are only 200 ms to save.
+- **Lost text:** Quit in the Dock menu, a log out and a shut down end Verstack without a save. ⌘Q and a close of the window save. The repair is in work: Verstack must treat the request of macOS as ⌘Q.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.
 
