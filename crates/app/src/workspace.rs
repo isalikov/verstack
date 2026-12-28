@@ -1639,6 +1639,8 @@ fn editor_style(cx: &App) -> EditorStyle {
         caret: theme.caret,
         matching_bracket: colors.matching_bracket,
         scrollbar: theme.scrollbar_thumb,
+        // With the alpha of the thumb at rest, so that the code under the box stays readable.
+        minimap_box_hover: theme.scrollbar_thumb_hover.alpha(theme.scrollbar_thumb.a),
         border: theme.border,
         find_match: colors.find_match,
         find_current: colors.find_current,

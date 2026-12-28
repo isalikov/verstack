@@ -13,7 +13,7 @@ use gpui_kit::{
 use unicode_segmentation::UnicodeSegmentation;
 use verstack_language::Severity;
 use verstack_syntax::Highlight;
-use verstack_text::Snapshot;
+use verstack_text::{Selection, Snapshot};
 
 use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
@@ -441,9 +441,8 @@ pub(crate) struct Prepaint {
 
 struct MinimapPaint {
     bounds: Bounds<Pixels>,
-    blocks: Vec<(Bounds<Pixels>, Hsla)>,
-    /// The box of the visible lines, while the pointer is over the minimap or drags in it.
-    view_box: Option<Bounds<Pixels>>,
+    /// In the order of paint.
+    quads: Vec<(Bounds<Pixels>, Hsla)>,
 }
 
 /// Find in the visible lines.
@@ -1086,9 +1085,9 @@ fn layout(
         warning: style.warning,
         weak_warning: style.weak_warning,
     };
-    let minimap = frame
-        .minimap
-        .map(|minimap| minimap_paint(editor, minimap, &snapshot, window, cx));
+    let (minimap, minimap_ask) = (frame.minimap)
+        .map(|minimap| minimap_paint(editor, minimap, &snapshot, window, cx))
+        .unzip();
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
     let link_hitbox =
         link_bounds.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal));
@@ -1096,7 +1095,10 @@ fn layout(
         minimap_bounds.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal));
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
-    editor.find_frame(ask.unwrap_or_default(), &snapshot, cx);
+    let mut ask = ask.unwrap_or_default();
+    ask.extend(minimap_ask.into_iter().flatten());
+    ask.sort_by_key(|part| part.start);
+    editor.find_frame(ask, &snapshot, cx);
     if let Some((offset, version)) = editor.visited.take()
         && version == snapshot.version()
     {
@@ -1123,15 +1125,16 @@ fn layout(
     }
 }
 
-/// The blocks of the lines that the minimap shows, from the runs that the buffer has. A line without runs stays
-/// empty until a job makes them.
+/// The quads of the minimap in the order of paint, section 3 of `docs/specs/minimap.md`: the box, caret lines,
+/// selection, blocks, usages, Find matches and problems. A line without runs has no blocks until a job makes them.
+/// Also returns the parts of the text where Find must ask for more matches.
 fn minimap_paint(
     editor: &Editor,
     minimap: MinimapFrame,
     snapshot: &Snapshot,
     window: &Window,
     cx: &mut Context<Editor>,
-) -> MinimapPaint {
+) -> (MinimapPaint, Vec<Range<usize>>) {
     let MinimapFrame { bounds, map, y } = minimap;
     let rows = map.rows(y, snapshot.line_count());
     let view = cx.entity_id();
@@ -1141,44 +1144,163 @@ fn minimap_paint(
     let scale = window.scale_factor();
     let left = bounds.left() + px(PAD);
     let top = bounds.top() - px(map.shift(y) as f32);
+    let row_top = |line: usize| top + px(LINE * line as f32);
     let block_height = px(LINE - 1. / scale);
-    let mut blocks: Vec<(Bounds<Pixels>, Hsla)> = Vec::new();
-    for line in rows {
+    let across = |line: usize, height: Pixels| {
+        Bounds::new(
+            point(bounds.left() + px(1.), row_top(line)),
+            size(bounds.size.width - px(1.), height),
+        )
+    };
+    let cells = |line: usize, cells: Range<u32>| {
+        Bounds::new(
+            point(left + px(cells.start as f32), row_top(line)),
+            size(px((cells.end - cells.start) as f32), block_height),
+        )
+    };
+
+    let box_top = bounds.top() + px(map.painted_box_top(y) as f32);
+    let box_height = px(map.box_height() as f32);
+    let box_color = if editor.minimap_hover || editor.minimap_dragging() {
+        style.minimap_box_hover
+    } else {
+        style.scrollbar
+    };
+    let mut quads = vec![(
+        Bounds::new(
+            point(bounds.left() + px(1.), box_top),
+            size(bounds.size.width - px(1.), box_height),
+        ),
+        box_color,
+    )];
+    if rows.is_empty() {
+        return (MinimapPaint { bounds, quads }, Vec::new());
+    }
+    let selections = editor.selections.all();
+    for line in rows.clone() {
+        let line_range = snapshot.line_range(line);
+        let i = selections.partition_point(|selection| selection.caret < line_range.start);
+        if selections
+            .get(i)
+            .is_some_and(|selection| selection.caret <= line_range.end)
+        {
+            quads.push((across(line, px(LINE)), style.text.alpha(0.16)));
+        }
+    }
+    // Each kind of mark costs at most the first columns of each row, whatever the count of its ranges.
+    let mut marks = minimap::Marks::new(snapshot, rows.clone());
+    let selection_color = style.selection.alpha(1.);
+    let selected = |selection: &Selection| {
+        selection.tail.min(selection.caret)..selection.tail.max(selection.caret)
+    };
+    marks.sorted(|line| {
+        minimap::from_line(selections, selected, line)
+            .iter()
+            .map(|selection| {
+                let range = selected(selection);
+                let color = (!range.is_empty()).then_some(selection_color);
+                (range, color)
+            })
+    });
+    let quads_of = |marks: &mut minimap::Marks<Hsla>, quads: &mut Vec<_>| {
+        quads.extend((marks.marks.drain(..)).map(|(line, span, color)| (cells(line, span), color)));
+    };
+    quads_of(&mut marks, &mut quads);
+
+    // A block outside the box has 70% of its colour, so that the visible part stands out. The middle of its row
+    // decides, so that no block splits.
+    let first_block = quads.len();
+    for line in rows.clone() {
         let Some(runs) = parts.iter().find_map(|runs| runs.line(line)) else {
             continue;
         };
-        let y = top + px(LINE * line as f32);
+        let middle = row_top(line) + px(LINE / 2.);
+        let inside = box_top <= middle && middle < box_top + box_height;
         for run in runs {
             let color = (run.kind.and_then(|kind| style.highlights.get(&kind)))
                 .map_or(style.text, |kind| kind.color);
-            let x = left + px(run.start as f32);
-            let width = px((run.end - run.start) as f32);
-            match blocks.last_mut() {
+            let color = if inside { color } else { color.opacity(0.7) };
+            let block = cells(line, u32::from(run.start)..u32::from(run.end));
+            let after_block = quads.len() > first_block;
+            match quads.last_mut() {
                 // Kinds of one colour make one block.
                 Some((last, last_color))
-                    if *last_color == color && last.top() == y && last.right() == x =>
+                    if after_block
+                        && *last_color == color
+                        && last.top() == block.top()
+                        && last.right() == block.left() =>
                 {
-                    last.size.width += width
+                    last.size.width += block.size.width
                 }
-                _ => blocks.push((Bounds::new(point(x, y), size(width, block_height)), color)),
+                _ => quads.push((block, color)),
             }
         }
     }
-    let shown = editor.minimap_hover || editor.minimap_dragging();
-    let view_box = shown.then(|| {
-        Bounds::new(
-            point(
-                bounds.left() + px(1.),
-                bounds.top() + px(map.painted_box_top(y) as f32),
-            ),
-            size(bounds.size.width - px(1.), px(map.box_height() as f32)),
-        )
-    });
-    MinimapPaint {
-        bounds,
-        blocks,
-        view_box,
+
+    if let Some(usages) = &editor.usages {
+        marks.sorted(|line| {
+            usages.touching(line.clone()).iter().map(|usage| {
+                let color = if usage.write {
+                    style.usage_write_mark
+                } else {
+                    style.usage_read_mark
+                };
+                (usage.range.clone(), Some(color))
+            })
+        });
     }
+    let lines = rows.clone().map(|line| snapshot.line_range(line));
+    let (lists, ask) = editor.find_lists(lines).unzip();
+    if let Some(lists) = lists {
+        // The kept matches and the matches after them make one list, so that their marks on one row join.
+        let found = Some(style.find_match.alpha(0.55));
+        marks.sorted(|line| {
+            let kept = minimap::from_line(lists.kept, |(range, _)| range.clone(), line);
+            let beyond = minimap::from_line(lists.beyond, Range::clone, line);
+            (kept.iter().map(|(range, _)| range))
+                .chain(beyond)
+                .map(|range| (range.clone(), found))
+        });
+        let current = Some(style.find_current.alpha(0.9));
+        marks.sorted(|_| lists.current.clone().map(|range| (range, current)));
+    }
+    // The highest kind on top. Problems can overlap, so the marks of each row are sorted before they join. A set of
+    // problems is short, so each row looks at all problems that touch it.
+    let buffer = editor.buffer.read(cx);
+    for severity in [Severity::WeakWarning, Severity::Warning, Severity::Error] {
+        let color = match severity {
+            Severity::Error => style.error,
+            Severity::Warning => style.warning,
+            Severity::WeakWarning => style.weak_warning,
+        };
+        let mut spans = Vec::new();
+        for line in rows.clone() {
+            let line_range = snapshot.line_range(line);
+            spans.clear();
+            for (range, _) in (buffer.problems().iter())
+                .flat_map(|set| set.touching(line_range.clone()))
+                .filter(|(_, item)| item.severity == severity && problems::counted(item))
+            {
+                let line_cells = marks.cells(line);
+                // The next lines of a problem start after their indent, as its waves do.
+                let a = if range.start < line_range.start {
+                    line_cells.indent()
+                } else {
+                    range.start
+                };
+                let b = range.end.min(line_range.end);
+                if a < b || range.is_empty() {
+                    spans.push(line_cells.cells(a..b.max(a)));
+                }
+            }
+            spans.sort_by_key(|span| span.start);
+            for span in spans.drain(..) {
+                marks.push(line, span, color);
+            }
+        }
+    }
+    quads_of(&mut marks, &mut quads);
+    (MinimapPaint { bounds, quads }, ask.unwrap_or_default())
 }
 
 /// The end of the spaces and tabs at the start of `range`.
@@ -1340,14 +1462,12 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         window.paint_quad(fill(line, colors.border));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // In one layer the quads share one draw order: five times cheaper (section 6 of the specification).
+            // GPUI keeps the order of insertion inside it.
             window.paint_layer(|window| {
-                for &(bounds, color) in &minimap.blocks {
+                for &(bounds, color) in &minimap.quads {
                     window.paint_quad(fill(bounds, color));
                 }
             });
-            if let Some(view_box) = minimap.view_box {
-                window.paint_quad(fill(view_box, colors.scrollbar));
-            }
         });
     }
     // Over the marks, so that a file with many problems still shows where it is.
@@ -1397,7 +1517,7 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
             if !phase.bubble() {
                 return;
             }
-            // A drag that selects text shows no box.
+            // A drag that selects text does not light the box.
             let over = minimap
                 .as_ref()
                 .is_some_and(|minimap| minimap.is_hovered(window))

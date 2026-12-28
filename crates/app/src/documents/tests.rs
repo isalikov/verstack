@@ -70,6 +70,7 @@ fn style() -> EditorStyle {
         caret: Hsla::default(),
         matching_bracket: Hsla::default(),
         scrollbar: Hsla::default(),
+        minimap_box_hover: Hsla::default(),
         border: Hsla::default(),
         find_match: Hsla::default(),
         find_current: Hsla::default(),

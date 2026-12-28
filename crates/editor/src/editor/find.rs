@@ -36,6 +36,9 @@ const OCCURRENCES: usize = 1_000;
 /// a frame shapes, and as much text again after it. Thus on a usual screen the limit stops only a pattern with
 /// matches of one character or less.
 const BEYOND_LIMIT: usize = 10_000;
+/// The bytes at the start of each row of the minimap that it asks the matches for. They are more than its columns in
+/// most text, so that a mark at the edge shows that the row has more matches.
+const MINIMAP_BYTES: usize = 400;
 
 /// What goes into the find field when the bar opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +147,15 @@ pub(super) struct Chain {
     after: Selections,
 }
 
+/// The matches for the minimap: [`Editor::find_lists`].
+pub(crate) struct FindLists<'a> {
+    pub kept: &'a [(Range<usize>, ())],
+    /// The matches after the last kept one that the background found for the shown text.
+    pub beyond: &'a [Range<usize>],
+    /// The primary selection, if it is exactly a match.
+    pub current: Option<Range<usize>>,
+}
+
 /// What a frame draws for Find in its visible lines.
 pub(crate) struct Marks {
     pub matches: Vec<Range<usize>>,
@@ -219,7 +231,12 @@ impl Session {
     fn is_match(&self, selected: &Range<usize>) -> bool {
         exact(self.ranges(), selected).is_some()
             || self.beyond.as_ref().is_some_and(|beyond| {
-                beyond.request == self.request && beyond.matches.contains(selected)
+                beyond.request == self.request
+                    && (beyond.matches)
+                        .binary_search_by(|found| {
+                            (found.start, found.end).cmp(&(selected.start, selected.end))
+                        })
+                        .is_ok()
             })
     }
 }
@@ -244,11 +261,12 @@ fn in_part<'a, T>(
         .cloned()
 }
 
-/// Whether one of `ranges` contains `part`.
+/// Whether one of `ranges`, sorted ranges that do not overlap, contains `part`.
 fn covers(ranges: &[Range<usize>], part: &Range<usize>) -> bool {
+    let i = ranges.partition_point(|range| range.end < part.end);
     ranges
-        .iter()
-        .any(|range| range.start <= part.start && part.end <= range.end)
+        .get(i)
+        .is_some_and(|range| range.start <= part.start && part.end <= range.end)
 }
 
 /// The index of `selected` in the sorted list, if it is exactly a match.
@@ -545,6 +563,46 @@ impl Editor {
             scope: session.scope.clone(),
         };
         Some((marks, ask))
+    }
+
+    /// The matches for the rows of the minimap, without copies: two sorted lists, the kept matches and the matches
+    /// after them, and the current match. Also the parts of `lines`, the ranges of the rows, that the view must ask
+    /// the background for. A row asks only for its first bytes: the minimap shows the first columns, and a mark at
+    /// the edge stands for the rest.
+    pub(crate) fn find_lists(
+        &self,
+        lines: impl Iterator<Item = Range<usize>>,
+    ) -> Option<(FindLists<'_>, Vec<Range<usize>>)> {
+        let primary = range(self.selections.primary());
+        let session = self.find.as_ref()?;
+        let kept = session.ranges();
+        let beyond = (session.beyond.as_ref())
+            .filter(|beyond| beyond.request == session.request)
+            .filter(|_| session.current);
+        let last_end = kept.last().map_or(0, |(last, _)| last.end);
+        let more = session.found.as_ref().is_some_and(|found| found.more) && session.current;
+        let mut ask: Vec<Range<usize>> = Vec::new();
+        for line in lines.filter(|_| more) {
+            let part = last_end.max(line.start)..line.end.min(line.start + MINIMAP_BYTES);
+            if part.start >= part.end || beyond.is_some_and(|beyond| covers(&beyond.ranges, &part))
+            {
+                continue;
+            }
+            match ask.last_mut() {
+                // Short lines next to each other make one part.
+                Some(last) if part.start <= last.end + 1 => last.end = part.end,
+                _ => ask.push(part),
+            }
+        }
+        let lists = FindLists {
+            kept,
+            beyond: beyond.map_or(&[], |beyond| {
+                let first = (beyond.matches).partition_point(|found| found.start < last_end);
+                &beyond.matches[first..]
+            }),
+            current: Some(primary).filter(|primary| session.is_match(primary)),
+        };
+        Some((lists, ask))
     }
 
     /// After a frame: starts a search that waited for the view to show, and asks for the matches after the last kept

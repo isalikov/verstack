@@ -125,7 +125,7 @@ Verstack highlights the usages of the name at the caret and marks them on the sc
 ### Look
 
 - Verstack is always dark, with the colours of One Dark Pro. The title bar and the dialogs of macOS are dark too. There is no light theme.
-- A minimap at the right edge shows the shape of the file. A click or a drag on it scrolls the text. View | Show Minimap turns it on and off.
+- A minimap at the right edge shows the shape of the file in the colours of the code. A box always shows the visible part. Marks show the caret line, the selection, the usages of the name at the caret, Find matches and problems. A click or a drag on it scrolls the text. View | Show Minimap turns it on and off.
 - The last line can scroll up to the top of the view.
 
 ### Safety of files
@@ -170,7 +170,6 @@ The order is that of the [roadmap](docs/ROADMAP.md). There are no dates.
 Stage 2 is done when a full day of work in Rust needs no other editor.
 
 - **Only you save files.** No automatic save. ⌘S saves the current file, ⌥⌘S saves all files, and Verstack asks at a close.
-- **The rest of the minimap.** The box of the visible part always shows, and marks show problems, Find matches and the selection. In work.
 - **Refactoring.** Reformat Code ⌥⌘L with rustfmt, Show Context Actions ⌥⏎ with the quick fixes and assists of rust-analyzer, and Rename ⇧F6 with a preview. A change of many files stays in memory, unsaved, until you save. One ⌘Z takes it back in all files. Save All writes the files of one change together, all or none. Verstack already gets these changes from rust-analyzer. The part that applies them is in work, and the interface is planned.
 - **File icons** in the tree and in the tabs, from Material Icon Theme. Our own pictures replace the logos that their owners do not allow to change.
 - **Git status.** Changed and new files get their own colour in the tree and in the tabs. Marks beside the line numbers show added, changed and deleted lines, also before a save. A click on a mark shows the old text and can put it back.

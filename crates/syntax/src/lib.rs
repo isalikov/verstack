@@ -175,10 +175,21 @@ impl Syntax {
     /// Fast enough for each frame if `range` is one screen. In Markdown it parses the text of the paragraphs in
     /// `range` that changed since the last call.
     pub fn highlights(&self, range: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
+        self.parts(range, true)
+    }
+
+    /// As [`Self::highlights`], but without the inner trees of Markdown: emphasis and links there have no kind.
+    /// For the minimap, which asks for many lines on another thread: it parses nothing and does not push the inner
+    /// trees of the screen out of their cache.
+    pub fn outer_highlights(&self, range: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
+        self.parts(range, false)
+    }
+
+    fn parts(&self, range: Range<usize>, inner: bool) -> Vec<(Range<usize>, Highlight)> {
         let end = range.end.min(self.0.snapshot.len());
         let range = range.start.min(end)..end;
         let Some(older) = &self.0.older else {
-            return self.highlights_of(&self.0.tree, range);
+            return self.highlights_of(&self.0.tree, range, inner);
         };
         // The parts of `range` before and in each range of changed lines, in order.
         let mut all = Vec::new();
@@ -191,11 +202,11 @@ impl Syntax {
             .take_while(|lines| lines.start < range.end)
         {
             let lines = lines.start.max(at)..lines.end.min(range.end);
-            all.extend(self.highlights_of(&older.tree, at..lines.start));
-            all.extend(self.highlights_of(&self.0.tree, lines.clone()));
+            all.extend(self.highlights_of(&older.tree, at..lines.start, inner));
+            all.extend(self.highlights_of(&self.0.tree, lines.clone(), inner));
             at = lines.end;
         }
-        all.extend(self.highlights_of(&older.tree, at..range.end));
+        all.extend(self.highlights_of(&older.tree, at..range.end, inner));
         all
     }
 
@@ -203,6 +214,7 @@ impl Syntax {
         &self,
         tree: &tree_sitter::Tree,
         range: Range<usize>,
+        inner: bool,
     ) -> Vec<(Range<usize>, Highlight)> {
         if range.is_empty() {
             return Vec::new();
@@ -210,8 +222,8 @@ impl Syntax {
         let snapshot = &self.0.snapshot;
         let outer = highlight::rules(self.0.language).highlights(tree, snapshot, range.clone());
         match &self.0.inner {
-            Some(inner) => inner.highlights(tree, snapshot, range, outer),
-            None => outer,
+            Some(trees) if inner => trees.highlights(tree, snapshot, range, outer),
+            _ => outer,
         }
     }
 

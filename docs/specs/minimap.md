@@ -2,7 +2,7 @@
 
 Row E of the [roadmap](../ROADMAP.md), after step 3. At the right edge of each editor, a small picture of the code shows the lines around the view and the box of the visible part. Marks show problems, Find matches, the selection and the caret line. A click or a drag on it scrolls the text. The error stripe and the scrollbar of [diagnostics.md](diagnostics.md), section 2, stay to the right of it.
 
-State: step (a) exists since 2026-12-28: the background job and its runs, the geometry, the blocks, the box, the mouse, the place of the problem sign and Show Minimap. We checked it in the application with the driver: "Measured in the application" in section 6, and "Done when". Step (b), the marks of section 3, is planned.
+State: exists since 2026-12-28. Step (a): the background job and its runs, the geometry, the blocks, the box that always shows, the mouse, the place of the problem sign and Show Minimap. Step (b): the marks of section 3. We checked both in the application with the driver: "Measured in the application" in section 6, and "Done when".
 
 Marks: **Proposal**: our decision, not a fact of another product. The lead accepted all of them on 2026-12-28; the owner can change the look when they see it. **Later**: not in the first step; the table "First step and later" says what the person loses. Codes in square brackets point to "Sources". We read the default files of Sublime Text build 4215 for macOS, its documentation, its issues and its forum. We did not run Sublime Text or VS Code. From VS Code we read the documentation and the default options in its source (MIT). From JetBrains we read the minimap plugin that comes with RustRover 2026.3.3 on this Mac, and YouTrack. We read the source of GPUI 0.3.0 and measured it without a window [M].
 
@@ -68,27 +68,29 @@ Lessons from issues:
 | Part | Colour |
 |---|---|
 | Background | the editor background `#282c34` |
-| Blocks | the colour of the highlight, full: keyword `#c678dd`, function `#61afef`, string `#98c379`, type `#e5c07b`, variable `#e06c75`, constant `#d19a66`, operator `#56b6c2`, comment `#7f848e`, other text `#abb2bf` |
+| Blocks | the colour of the highlight: keyword `#c678dd`, function `#61afef`, string `#98c379`, type `#e5c07b`, variable `#e06c75`, constant `#d19a66`, operator `#56b6c2`, comment `#7f848e`, other text `#abb2bf`. Full inside the box, 70% of it outside (decision of the lead, 2026-12-28): the visible part stands out, and the minimap is quieter than the text. The middle of the row of a block decides, so no block splits. |
 | Line between text and minimap | the border colour `#181a1f`, 1 px |
-| Box | the scrollbar thumb `#4e566680` |
+| Box | the scrollbar thumb `#4e566680`; while the pointer is over the minimap or a drag runs, the hovered thumb `#5a6375` with the same alpha, `#5a637580` |
 
-Before the first syntax result, and in a file above the syntax limit (languages.md, section 6), all blocks have the editor foreground. The minimap has no line numbers, inlay hints, gutter icons or wavy lines.
+Before the first syntax result, and in a file above the syntax limit (languages.md, section 6), all blocks have the editor foreground. In Markdown the minimap shows the colours of the outer tree: headings, lists, quotes and code blocks have their colours, and emphasis and links have the text colour. The inner trees would parse whole paragraphs, and their cache of 256 KB would lose the trees of the screen. The minimap has no line numbers, inlay hints, gutter icons or wavy lines.
 
-**The box** shows while the pointer is over the minimap or a drag runs, as in Sublime Text. It covers the visible lines. It appears and goes at once; a fade is Later.
+**The box** always covers the visible lines, so that the person sees where they are (decision of the owner, 2026-12-28). Sublime Text shows it only while the pointer is over the minimap. Each view shows its own box, also a view without the focus. While the pointer is over the minimap or a drag runs, the box is lighter. In a file shorter than the view, the box covers the visible part: the lines and the space below them, one view high in the scale of the minimap.
 
 ## 3. Marks
 
-Step (b), planned. The marks of the lines in the minimap part, from the bottom up:
+The marks of the lines in the minimap part, from the bottom up:
 
-1. **Caret lines**: a band of the line height across the minimap, the editor foreground at 16%. The active line colour `#2c313c` is too close to the background at 2 pt.
-2. **Selection**: the selection colour `#677696` without its alpha, behind the blocks of the selected cells.
-3. **Blocks.**
-4. **Usages at the caret** (navigation.md, section 6): the quiet colours of their scrollbar marks over their cells, `#61afef66` for a read and `#61afefb3` for a write. They are below Find matches, as in the text, and below problems, as on the stripe (decision of the lead).
-5. **Find matches**, while the Find bar is open: white at 55% over the cells of each match; the current match in `#d19a66` at 90%.
-6. **Problems**: the counted problems of the stripe, in the colour of their kind, over their cells; the highest kind on top. An empty range is 2 columns wide.
-7. **The box.**
+1. **The box.** It lies under the blocks, so the code that the person reads is not dimmed (decision of the lead, 2026-12-28).
+2. **Caret lines**: a band of the line height across the minimap, the editor foreground at 16%. The active line colour `#2c313c` is too close to the background at 2 pt.
+3. **Selection**: the selection colour `#677696` without its alpha, behind the blocks of the selected cells. A line inside the selection is selected from its first cell to its last.
+4. **Blocks.**
+5. **Usages at the caret** (navigation.md, section 6): the quiet colours of their scrollbar marks over their cells, `#61afef66` for a read and `#61afefb3` for a write. They are below Find matches, as in the text, and below problems, as on the stripe (decision of the lead).
+6. **Find matches**, while the Find bar is open: the match colour `#ffffff22` at 55% over the cells of each match; the current match colour `#d19a6644` at 90%. The minimap shows the matches in its part as the text does: those that Find keeps, and after them those that a search in the background finds for the part.
+7. **Problems**: the counted problems of the stripe, in the colour of their kind, over the cells of their text only, not over the whole line; the highest kind on top. On the next lines of a problem the mark starts after the indent, as the wave does. An empty range is 2 columns wide.
 
-A Find match or a problem that starts past column 100 shows as 2 columns at the right end of its line. The minimap shows no tooltips; the stripe has them.
+A mark on the cells of its text counts tabs and wide characters as the blocks do. A Find match or a problem that starts past column 100 shows as 2 columns at the right end of its line. The minimap shows no tooltips; the stripe has them.
+
+Marks of one kind that touch or cover each other on a line are one mark, so that their colour does not add up. All marks of one kind past column 100 of a line are one mark at its right end. The cost of the marks in a frame does not depend on their count: each row walks its first 100 columns once, and each kind finds its first range on the row by a binary search. A row asks the background for the matches after the last kept one only in its first 400 bytes, so a match further on a long line has no mark at the end. Problems are the exception: each row looks at all problems that touch it, because they can overlap, and a file has few of them.
 
 ## 4. One thing at the right edge or two
 
@@ -96,7 +98,7 @@ Proposal: **two**. The minimap stands between the text and the 10 pt track of th
 
 | Choice | The person keeps | The person loses |
 |---|---|---|
-| **Two**: minimap, then stripe and scrollbar | the problems of the whole file and a click to each; the place of the view in the whole file; the hover messages | 10 pt of width, as today. Two position signs side by side: the thumb and, on hover, the box. In a short file the stripe repeats the minimap marks. |
+| **Two**: minimap, then stripe and scrollbar | the problems of the whole file and a click to each; the place of the view in the whole file; the hover messages | 10 pt of width, as today. Two position signs side by side: the thumb and the box. In a short file the stripe repeats the minimap marks. |
 | **One**: the minimap only, marks in it | 10 pt | the problems outside the minimap part, and the place of the view in the whole file. The part is about 330 lines on a 660 pt view. Only F2 and the Problems tool window still find those problems. |
 | **One, merged**: the stripe at the right side of the minimap | a few pt | a mark beside a minimap line is not that line's problem: the stripe maps the whole file and the minimap a part. People will misread it. |
 
@@ -152,7 +154,7 @@ A frame here is layout, prepaint and paint into the scene. We did not measure th
 - The runs belong to the document. Each view keeps its newest runs there: the minimap part and one part above and below it, at most 1,500 lines. A view uses its own runs and the runs of the other views. When a view closes, its runs go.
 - In each frame a view says which lines it shows. If no runs of the current text and the current syntax cover them, and half of the part above and below them, the view asks for a job. So it asks again after each edit, each syntax result, and a scroll that comes near lines without runs. Before the first syntax result, runs have no kind.
 - One job runs at a time for a document. A view that asks while a job runs waits, and its newer question replaces its older one. When the job ends, the next question starts. We changed this from "a new request stops the older one": in a drag each frame would stop the job of the last frame, and no job would end. A job ends in 2–14 ms, so the extra work is small.
-- The job asks highlights in pieces of at most 4 KB. In Markdown each question holds the lock of the inline trees, which a frame also needs.
+- The job asks only for the highlights of the outer tree (`Syntax::outer_highlights`), so it parses nothing and takes no lock.
 - Until the new runs come, the minimap draws the runs it has. Old runs show at their old line numbers, and lines without runs stay empty. The delay is one job.
 
 **Measured in the application** on 2026-12-28, release build, window 1200 × 800 pt at 2×, with the driver of GPUI Kit. Other programs loaded the computer, so we give medians. A frame is the layout and the paint of the editor element.
@@ -164,7 +166,12 @@ A frame here is layout, prepaint and paint into the scene. We did not measure th
 | Wheel scroll in `element.rs`, 1,442 lines | 0.62 ms (2,900 blocks) | 0.33 ms |
 | Drag of the scrollbar thumb by 1 pt per frame in 200,000 lines | 0.67 ms | 0.41 ms |
 | Typing and horizontal scroll on a line of 5 MB | 0.11 ms | 0.17 ms |
+| Typing in Markdown, 1,500 paragraphs of 640 bytes on one line each (970 KB) | 1.56 ms | 1.85 ms |
+| Wheel scroll in that Markdown file | 1.53 ms | 1.57 ms |
 
+- In the Markdown file the minimap took 15–25 µs of the layout. The same text as plain text takes 0.4–0.5 ms for a frame with the minimap. So the rest of the 1.5 ms is the highlights of the Markdown text in each frame, with and without the minimap. A job there took 11–17 ms for 1,155 lines.
+- Marks, in a file of 1,106 lines with 499 warnings and an error: the minimap took 114 µs of the layout and a frame 0.65 ms. With the usages of a name on 100 lines it took 194 µs (frame 0.75 ms), with 499 Find matches and a selection 206 µs (frame 0.69 ms). A selection of all 200,000 lines took 220 µs while the wheel scrolled.
+- Marks on long lines, measured on 2026-12-28 with the driver: in a file with a line of 1.2 MB, Find "a" (a match every 3 bytes) took 742–896 ms for each ⏎ before the limit of the work, and 4–7 ms after it. In 1,500 lines of 3,900 bytes with the same matches, ⏎ took 216–223 ms; the text, not the minimap, takes this time (`LineShape::x` for each match of each visible line).
 - The blocks of the minimap took 50–76 µs of the layout. Their paint in one layer took 90–170 µs.
 - A job took 3.0 ms for 770 lines of `element.rs` and 4–14 ms for 1,155 lines of the file of 200,000 lines, with syntax. Without syntax it took 0.3 ms for 770 lines.
 - A drag of the scrollbar thumb by 1 pt per frame in 200,000 lines moves the view by about 270 lines. All rows of the minimap had blocks in each of 647 frames. Before the view asked near the edge, 60 of 266 frames had empty rows. A drag by 2 or 5 pt per frame moves the view by more than the part above and below it: then about half of the frames have empty rows until the job ends, and the next frame fills them.
@@ -177,7 +184,7 @@ A frame here is layout, prepaint and paint into the scene. We did not measure th
 | Press on the box and drag | The box stays under the pointer, as the scrollbar thumb does. The text follows. |
 | Release without a move | Nothing more. The caret and the selection stay. |
 | Wheel or trackpad over the minimap | Scrolls the text as over the text |
-| Pointer over the minimap | Shows the box; the pointer is an arrow |
+| Pointer over the minimap | The box is lighter; the pointer is an arrow |
 
 The jump has no animation. Sublime Text animates it, and that broke the drag after a click [I996].
 
@@ -202,13 +209,13 @@ The jump has no animation. Sublime Text animates it, and that broke the drag aft
 
 | Part | When | What the person loses until then |
 |---|---|---|
-| Blocks, the box on hover, click and drag, the marks of section 3, Show Minimap | first step of row E | — |
+| Blocks, the box, click and drag, the marks of section 3, Show Minimap | first step of row E | — |
 | The whole file made smaller (Fit to Document) | Later | the shape of a long file at one look |
 | The minimap at the left (Move Minimap) | Later | — |
 | A setting for width and scale [I3222]; remember on and off | Later, with settings | the minimap is on at each start |
 | Git change marks [I2696] | Later, with version control | — |
 | A popup with the code under the pointer, as the JetBrains structure hover | Later | a preview before the jump |
-| The fade of the box; an animated jump | Later | — |
+| An animated jump | Later | — |
 | Find marks of the whole file on the stripe | Later (editing.md) | Find marks outside the minimap part |
 
 ## Contract
@@ -217,12 +224,12 @@ The jump has no animation. Sublime Text animates it, and that broke the drag aft
 
 - the place, the width and the rule for narrow views; `Editor::minimap_width` tells the owner the width of the last frame, and the view draws one more frame when it changes;
 - the map between lines, the minimap and the box, with the scroll range of the scrollbar;
-- the paint of all quads in one layer;
+- the paint of all quads in one layer, in the order of section 3; GPUI keeps the order of insertion inside a layer;
 - the mouse: press, drag, wheel, hover;
 - the runs of each document and their background job, with a stop and a version;
-- the marks from its own state: carets, selections, Find, problems.
+- the marks from its own state: carets, selections, usages at the caret, Find, problems.
 
-**`syntax`** gives the highlights of a range, as now. Its result for one version is cheap to clone and other threads can use it.
+**`syntax`** gives the highlights of a range, and `Syntax::outer_highlights` without the inner trees of Markdown. Its result for one version is cheap to clone and other threads can use it.
 
 **`text`** gives snapshots and line ranges, as now.
 
@@ -238,7 +245,7 @@ The UI thread never computes highlights or runs for the minimap. Its cost per fr
 ## Done when
 
 1. In `crates/editor/src/element.rs`, the minimap shows blocks in syntax colours. Their shape matches the indents of the text. The stripe and the scrollbar stay to the right of it.
-2. The pointer over the minimap shows the box on the visible lines. The pointer away hides it.
+2. The box covers the visible lines in each view, at rest and while the text scrolls; it does not lag behind the text. Over the minimap it is lighter. At rest it is easy to see over empty lines and over dense code, and the blocks under it stay clear.
 3. A click on a block far below the box brings that line to the middle of the view. The caret does not move. A drag after the click continues without a jump.
 4. A drag of the box keeps it under the pointer and reaches both ends of the file. At the end, the last line can reach the top, as with the scrollbar.
 5. In a file of 200,000 lines, drag the scrollbar thumb from top to bottom. Each frame shows blocks near the view, with no stutter and no strobe.
@@ -253,7 +260,7 @@ The UI thread never computes highlights or runs for the minimap. Its cost per fr
 
 1. **Blocks, not letters**, in the full colours of the highlights.
 2. **Two things at the right edge**: the minimap, then the stripe and the scrollbar as now.
-3. **The box on hover only**, in the scrollbar thumb colour.
+3. **The box always shows**, in the scrollbar thumb colour, and lighter on hover and drag. The owner decided it on 2026-12-28: "always show the area where we are". It replaces "the box on hover only".
 4. **A click brings the line to the middle**, the caret stays, the press continues as a drag.
 5. **A part that moves**; the whole file made smaller is Later.
 6. **100 columns, 1 pt per column, 2 pt per line, 108 pt wide**; hide below 540 pt.

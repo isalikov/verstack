@@ -18,6 +18,8 @@ pub struct EditorStyle {
     pub matching_bracket: Hsla,
     /// The scrollbar thumb, and the box of the visible lines in the minimap.
     pub scrollbar: Hsla,
+    /// The box of the minimap while the pointer is over the minimap or drags it.
+    pub minimap_box_hover: Hsla,
     /// The line between the text and the minimap.
     pub border: Hsla,
     /// Behind each match of Find while the bar is open.

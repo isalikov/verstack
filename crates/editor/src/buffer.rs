@@ -353,14 +353,13 @@ impl Buffer {
 
     fn next_runs(&mut self, cx: &mut Context<Self>) {
         let source = self.runs_source();
-        let Some((view, lines)) = (self.minimap).next(source.key(), source.snapshot.line_count())
-        else {
+        let Some(lines) = (self.minimap).next(source.key(), source.snapshot.line_count()) else {
             return;
         };
         let job = cx.spawn(async move |this, cx| {
             let runs = cx.background_spawn(async move { source.runs(lines) }).await;
             this.update(cx, |this, cx| {
-                this.minimap.done(view, runs);
+                this.minimap.done(runs);
                 cx.notify();
                 this.next_runs(cx);
             })
@@ -522,14 +521,23 @@ pub(crate) fn moved_highlights(
     snapshot: &Snapshot,
     range: Range<usize>,
 ) -> Vec<(Range<usize>, Highlight)> {
+    moved(|old| syntax.highlights(old), patches, snapshot, range)
+}
+
+/// As [`moved_highlights`], with the old highlights from `highlights`.
+pub(crate) fn moved(
+    highlights: impl Fn(Range<usize>) -> Vec<(Range<usize>, Highlight)>,
+    patches: &[Arc<Patch>],
+    snapshot: &Snapshot,
+    range: Range<usize>,
+) -> Vec<(Range<usize>, Highlight)> {
     let mut spans = Vec::new();
     let mut position = range.start;
     for (part, old) in unchanged(range.clone(), patches) {
         let first = spans.len();
         let to_now = |offset: usize| offset - old + part.start;
         spans.extend(
-            syntax
-                .highlights(old..old + part.len())
+            highlights(old..old + part.len())
                 .into_iter()
                 .map(|(span, kind)| (to_now(span.start)..to_now(span.end), kind)),
         );
