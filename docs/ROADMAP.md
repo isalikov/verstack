@@ -15,6 +15,7 @@ What the next session must know:
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - Step 4 follows [specs/navigation.md](specs/navigation.md). Done: `language` and `lsp` answer the questions about declarations, implementations and usages, and know which files are library sources or generated. Not done: the whole interface: the keys, ⌘ and the mouse, the chooser, Find, Back and Forward, and the lock of library files. Find Action (row C) is done, and its chooser (`chooser.rs` in `app`) is the base for the choice of a declaration.
 - Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the interface of step 4.
+- Step 6 has its specification, [specs/refactor.md](specs/refactor.md). No code exists yet. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
@@ -63,8 +64,8 @@ Steps:
 | 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
 | 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done |
 | 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | in work |
-| 5 | Completion, Parameter Info | [completion.md](specs/completion.md), specified |
-| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |
+| 5 | Completion, Parameter Info: [completion.md](specs/completion.md) | the part in `language` and `lsp` is done |
+| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files: [refactor.md](specs/refactor.md) | specified |
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 

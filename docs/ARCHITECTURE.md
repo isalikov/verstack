@@ -48,7 +48,7 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D6. Language servers are separate processes.** A server can fail or use much memory, and the IDE continues. rust-analyzer is also available as a library, but its interface changes each week.
 
-**D7. All changes of code use one path.** Rename, quick fixes and formatting make a transaction. `refactor` can show it before it applies.
+**D7. All changes of code use one path.** Rename, quick fixes and formatting make a transaction. `refactor` can show it before it applies. A change in many files writes all of them or none, and one undo takes it back in all of them: [specs/refactor.md](specs/refactor.md).
 
 **D8. The index is ours.** tree-sitter gives symbols for each language, and oxc can add more for JavaScript and TypeScript. redb keeps them on disk. oxc does not check types: that stays with the TypeScript server.
 
