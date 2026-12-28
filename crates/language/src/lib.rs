@@ -30,14 +30,26 @@ pub trait LanguageService: Send + Sync {
     fn name(&self) -> &str;
     fn handles(&self, path: &Path) -> bool;
     fn status(&self) -> Status;
-    /// Wakes when the status changes or a message comes. Many changes can give one wake.
+    /// Wakes when the status changes, a message comes or diagnostics change. Many changes can give one wake.
     fn subscribe(&self) -> futures::channel::mpsc::Receiver<()>;
     /// Takes the messages that came since the last call. Show each one as a notification.
     fn take_messages(&self) -> Vec<Message>;
+    /// The files whose problems changed since the last call.
+    fn take_diagnostics(&self) -> Diagnostics;
     fn can(&self, question: Question) -> Can;
+    /// Quick Documentation at `offset`. An old snapshot gives [`Unavailable::Outdated`]. While the server loads, a
+    /// document with held edits gives [`Unavailable::NotReady`], and an empty answer with `complete: false` means
+    /// "not yet", not "no documentation".
+    fn documentation(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Option<Documentation>>;
 
     // Cheap: they only queue work.
-    fn open(&self, path: &Path, snapshot: &Snapshot);
+    /// `saved` is the text of the last save or reload: cargo reads that one.
+    fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot);
     fn edit(&self, path: &Path, edited: &Edited);
     fn saved(&self, path: &Path, snapshot: &Snapshot);
     fn close(&self, path: &Path);
@@ -179,6 +191,89 @@ pub enum At {
     },
     /// A file that is not open, as it is on disk.
     Disk { range: Range<Point> },
+}
+
+/// The kinds of problems, from low to high: the highest kind is the maximum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    WeakWarning,
+    Warning,
+    Error,
+}
+
+/// A problem in the code. Section 1 of `docs/specs/diagnostics.md` tells how it looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic<P = usize> {
+    /// Bytes in the snapshot of the set's version, or a [`Point`] on disk.
+    pub range: Range<P>,
+    pub severity: Severity,
+    /// Grey text instead of a wave.
+    pub unused: bool,
+    /// Strikethrough instead of a wave.
+    pub deprecated: bool,
+    pub message: Arc<str>,
+    /// The full text of rustc.
+    pub full_text: Option<Arc<str>>,
+    pub code: Option<Code>,
+    /// The places in the project first.
+    pub related: Arc<[Related]>,
+    /// Unique in its service. Step 6 asks for fixes by it.
+    pub id: DiagnosticId,
+}
+
+/// For example E0308, with the page that explains it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Code {
+    pub name: Arc<str>,
+    pub url: Option<Arc<str>>,
+}
+
+/// Another place that a problem names, for example where a value moved. In another open document it has the
+/// version of that document. In a file that is not open, it is [`At::Disk`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Related {
+    pub place: Place,
+    pub message: Arc<str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DiagnosticId(pub u64);
+
+/// All problems of one service in one file, sorted by start. A new one replaces the old one. Empty items clear the
+/// file. An open file without a set has no answer yet.
+#[derive(Clone, Debug)]
+pub enum FileDiagnostics {
+    /// An open document. `version` is the newest one that the service knew when it made the set: move the set
+    /// from there with `patches_since`.
+    Open {
+        path: PathBuf,
+        version: Version,
+        items: Arc<[Diagnostic]>,
+        /// No crate includes the file, so the server does not check it.
+        outside_crates: bool,
+    },
+    /// A file that is not open, as it is on disk.
+    Disk {
+        path: PathBuf,
+        items: Arc<[Diagnostic<Point>]>,
+    },
+}
+
+/// What [`LanguageService::take_diagnostics`] gives.
+#[derive(Clone, Debug, Default)]
+pub struct Diagnostics {
+    pub files: Vec<FileDiagnostics>,
+    /// A cargo check ended since the start of the service. It is false again after Stopped, Failed and Not
+    /// installed, because their sets are gone too.
+    pub checked: bool,
+}
+
+/// The documentation of a name, for Quick Documentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Documentation {
+    pub markdown: Arc<str>,
+    /// The range of the name in the snapshot of the question.
+    pub range: Range<usize>,
 }
 
 /// The services of one project window.

@@ -38,6 +38,9 @@ pub struct OpenFile {
     /// Links resolved, each name in the form that the disk keeps. Two opens of one real path give one file.
     real: PathBuf,
     buffer: Entity<Buffer>,
+    /// The text of the last save or reload. A language service needs it when it opens the file: cargo reads the
+    /// disk.
+    saved: Snapshot,
     /// The state of the file that Verstack saw last. It stays after a deletion, so a file that comes back with it
     /// is case 2 again (case 6). Saves skip a deleted file, so they never create it again with this state. It and
     /// `format` always change together (rule 9).
@@ -203,6 +206,7 @@ impl Documents {
                     return open;
                 }
                 let language = Language::of_path(&path);
+                let saved = document.snapshot();
                 let buffer = cx.new(|cx| {
                     let mut buffer = Buffer::new(document, language, cx);
                     buffer.set_read_only(!may_write, cx);
@@ -235,6 +239,7 @@ impl Documents {
                         cx.notify();
                     }),
                     buffer,
+                    saved,
                     known: file.disk,
                     format: file.format,
                     disk: Disk::Seen,
@@ -250,7 +255,7 @@ impl Documents {
                 // A change after the read had no file to report to.
                 open.update(cx, |open, cx| {
                     let snapshot = open.buffer.read(cx).snapshot();
-                    open.tell(|service, path| service.open(path, &snapshot));
+                    open.tell(|service, path| service.open(path, &snapshot, &open.saved));
                     open.wanted.check = true;
                     open.run(cx);
                 });
@@ -384,7 +389,7 @@ impl Documents {
         for file in &self.files {
             let file = file.read(cx);
             if file.disk != Disk::Deleted && service.handles(&file.real) {
-                service.open(&file.real, &file.buffer.read(cx).snapshot());
+                service.open(&file.real, &file.buffer.read(cx).snapshot(), &file.saved);
             }
         }
         self.languages.borrow_mut().add(service);
@@ -570,12 +575,19 @@ impl OpenFile {
                             Text::Equal => {
                                 self.buffer
                                     .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
+                                self.saved = snapshot.clone();
                                 true
                             }
                             // Rule 7: only at the version of the job.
-                            Text::Edits(edits) => self.buffer.update(cx, |buffer, cx| {
-                                buffer.reload(snapshot.version(), edits, cx)
-                            }),
+                            Text::Edits(edits) => {
+                                let applied = self.buffer.update(cx, |buffer, cx| {
+                                    buffer.reload(snapshot.version(), edits, cx)
+                                });
+                                if applied {
+                                    self.saved = self.buffer.read(cx).snapshot();
+                                }
+                                applied
+                            }
                             Text::Other => false,
                         };
                         let buffer = self.buffer.read(cx);
@@ -603,6 +615,7 @@ impl OpenFile {
                     // Text typed during the write stays unsaved.
                     self.buffer
                         .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
+                    self.saved = snapshot.clone();
                     saved = Some(snapshot);
                 }
                 Err(error) => self.save_error = Some(reason(&error).into()),
@@ -614,7 +627,7 @@ impl OpenFile {
             (false, true) => self.tell(|service, path| service.close(path)),
             (true, false) => {
                 let snapshot = self.buffer.read(cx).snapshot();
-                self.tell(|service, path| service.open(path, &snapshot));
+                self.tell(|service, path| service.open(path, &snapshot, &self.saved));
             }
             _ => {}
         }

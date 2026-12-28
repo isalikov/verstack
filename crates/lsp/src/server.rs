@@ -34,8 +34,8 @@ use gen_lsp_types::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Can, Edited, End, Health, LanguageService, Level, Message, Missing, Progress, Question, State,
-    Status, Unavailable,
+    Ask, Can, Diagnostics, Documentation, Edited, End, Health, LanguageService, Level, Message,
+    Missing, Progress, Question, State, Status, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -1302,11 +1302,19 @@ impl LanguageService for Server {
         mem::take(&mut self.inner.lock().messages)
     }
 
+    fn take_diagnostics(&self) -> Diagnostics {
+        Diagnostics::default()
+    }
+
     fn can(&self, _: Question) -> Can {
         Can::No
     }
 
-    fn open(&self, path: &Path, snapshot: &Snapshot) {
+    fn documentation(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Documentation>> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
+
+    fn open(&self, path: &Path, snapshot: &Snapshot, _saved: &Snapshot) {
         if !self.handles(path) {
             return;
         }
