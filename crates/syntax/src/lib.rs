@@ -10,6 +10,7 @@ mod languages;
 mod layout;
 mod parse;
 mod select;
+mod tags;
 mod tokens;
 
 #[cfg(test)]
@@ -299,6 +300,57 @@ impl Syntax {
     pub fn in_jsx_children(&self, offset: usize) -> bool {
         matches!(self.0.language, Language::JavaScript | Language::Tsx)
             && tokens::in_jsx_children(&self.0.tree, self.clip(offset))
+    }
+
+    /// Whether `offset` is in the text of a template string of JavaScript or TypeScript, where `${` starts code.
+    pub fn in_template(&self, offset: usize) -> bool {
+        matches!(
+            self.0.language,
+            Language::JavaScript | Language::TypeScript | Language::Tsx
+        ) && tokens::in_template(&self.0.tree, self.clip(offset))
+    }
+
+    /// For `/*` at `start`: whether the block comment that it starts has no end of its own. Then ⏎ after it adds the
+    /// end.
+    pub fn comment_unclosed(&self, start: usize) -> bool {
+        let Parsed {
+            language,
+            tree,
+            snapshot,
+            ..
+        } = &*self.0;
+        tokens::comment_unclosed(*language, tree, snapshot, self.clip(start))
+    }
+
+    /// For `>` typed at `offset` in JavaScript or TSX: the name of the open tag that it ends, if the last tree shows
+    /// a new tag without a closing tag. The name is empty for `<>`. The rules are in `docs/specs/languages-2.md`,
+    /// section 5.
+    pub fn tag_to_close(&self, offset: usize) -> Option<String> {
+        self.jsx()?;
+        tags::tag_to_close(&self.0.tree, &self.0.snapshot, self.clip(offset))
+    }
+
+    /// For `/` typed at `offset` right after `<` in JavaScript or TSX: the name of the nearest open tag without a
+    /// closing tag, and the start of that tag. The name is empty for `<>`.
+    pub fn tag_to_end(&self, offset: usize) -> Option<(String, usize)> {
+        self.jsx()?;
+        let open = tags::tag_to_end(&self.0.tree, self.clip(offset))?;
+        let name = open
+            .child_by_field_name("name")
+            .map_or_else(String::new, |name| {
+                self.0.snapshot.text(name.byte_range()).into_owned()
+            });
+        Some((name, open.start_byte()))
+    }
+
+    /// For a closing tag of JSX that starts at `offset`: the start of the open tag of its element.
+    pub fn opening_tag(&self, offset: usize) -> Option<usize> {
+        self.jsx()?;
+        tags::opening_of(&self.0.tree, self.clip(offset))
+    }
+
+    fn jsx(&self) -> Option<()> {
+        matches!(self.0.language, Language::JavaScript | Language::Tsx).then_some(())
     }
 
     /// The innermost list item of YAML or Markdown whose marker is on the line of `offset` and starts before it.

@@ -12,20 +12,24 @@ use crate::{
 };
 
 /// The pairs that a view inserted, as the offsets of the opener and the closer in the current text. A closer typed
-/// right before a remembered closer moves over it.
+/// right before a remembered closer moves over it. Also the runs of text that a view inserted after a caret, as the
+/// name and `>` after `</`: a typed character that is the next one of the run moves over it.
 #[derive(Default)]
-pub(crate) struct Remembered(Vec<(usize, usize)>);
+pub(crate) struct Remembered {
+    pairs: Vec<(usize, usize)>,
+    runs: Vec<Range<usize>>,
+}
 
 impl Remembered {
-    /// Moves the pairs through the edits of one transaction of the view. A pair goes if an edit removes either
-    /// character. The edits are sorted.
+    /// Moves the pairs and the runs through the edits of one transaction of the view. A pair goes if an edit removes
+    /// either character, and a run goes if an edit changes text in it or at its ends. The edits are sorted.
     pub fn edit(&mut self, edits: &[Edit]) {
         let shifts = Shifts::new(edits);
         let removes = |offset: usize| {
             let i = edits.partition_point(|edit| edit.range.end <= offset);
             edits.get(i).is_some_and(|edit| edit.range.start <= offset)
         };
-        self.0.retain_mut(|(opener, closer)| {
+        self.pairs.retain_mut(|(opener, closer)| {
             if removes(*opener) || removes(*closer) {
                 return false;
             }
@@ -33,28 +37,52 @@ impl Remembered {
             *closer = shifts.offset(*closer, Side::After);
             true
         });
+        self.runs.retain_mut(|run| {
+            let touches = edits.iter().any(|edit| {
+                !(edit.range.is_empty() && edit.text.is_empty())
+                    && edit.range.start <= run.end
+                    && run.start <= edit.range.end
+            });
+            *run = shifts.offset(run.start, Side::After)..shifts.offset(run.end, Side::After);
+            !touches
+        });
     }
 
     pub fn add(&mut self, pairs: Vec<(usize, usize)>) {
-        self.0.extend(pairs);
+        self.pairs.extend(pairs);
     }
 
-    /// Forgets the pairs that have no caret between the opener and the closer.
+    pub fn add_runs(&mut self, runs: Vec<Range<usize>>) {
+        self.runs.extend(runs);
+    }
+
+    /// Forgets the pairs that have no caret between the opener and the closer, and the runs that have no caret in
+    /// them. A run starts at its caret: the text before the caret is typed over.
     pub fn keep_around(&mut self, selections: &Selections) {
-        self.0.retain(|&(opener, closer)| {
-            selections
-                .all()
-                .iter()
-                .any(|selection| opener < selection.caret && selection.caret <= closer)
+        let carets = || selections.all().iter().map(|selection| selection.caret);
+        self.pairs
+            .retain(|&(opener, closer)| carets().any(|caret| opener < caret && caret <= closer));
+        self.runs.retain_mut(|run| {
+            let Some(caret) = carets().find(|caret| run.contains(caret)) else {
+                return false;
+            };
+            run.start = caret;
+            true
         });
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.pairs.clear();
+        self.runs.clear();
     }
 
     fn has_closer(&self, offset: usize) -> bool {
-        self.0.iter().any(|&(_, closer)| closer == offset)
+        self.pairs.iter().any(|&(_, closer)| closer == offset)
+    }
+
+    /// Whether a run of inserted text starts at `offset`.
+    pub fn has_run(&self, offset: usize) -> bool {
+        self.runs.iter().any(|run| run.start == offset)
     }
 }
 
@@ -64,6 +92,8 @@ pub(crate) struct Typed {
     pub kind: EditKind,
     /// The new pairs, in the new text.
     pub pairs: Vec<(usize, usize)>,
+    /// The new runs of inserted text after a caret, in the new text.
+    pub runs: Vec<Range<usize>>,
 }
 
 /// Types `c`, a bracket, a quote or a character that surrounds, at each caret of a file with a language: a pair, a
@@ -154,20 +184,21 @@ pub(crate) fn type_char(
         },
         kind,
         pairs,
+        runs: Vec::new(),
     })
 }
 
 /// Edits in the order of their places, each after the one before.
 #[derive(Default)]
-struct Edits {
-    list: Vec<Edit>,
+pub(crate) struct Edits {
+    pub list: Vec<Edit>,
     /// The change of length by the edits so far.
     shift: isize,
 }
 
 impl Edits {
     /// Adds an edit and gives the start of its new text.
-    fn push(&mut self, range: Range<usize>, text: String) -> usize {
+    pub fn push(&mut self, range: Range<usize>, text: String) -> usize {
         let start = range.start.wrapping_add_signed(self.shift);
         self.shift += text.len() as isize - range.len() as isize;
         self.list.push(Edit { range, text });
@@ -202,6 +233,16 @@ fn pairs_at(
     composed: bool,
 ) -> bool {
     let next = snapshot.chunk_at(range.end).chars().next();
+    // `${` in a template string starts code, so `{` pairs also before the closing backtick or a `/`.
+    if c == '{'
+        && let Some(syntax) = code.syntax
+        && range.start > 0
+        && snapshot.clip(range.start - 1) == range.start - 1
+        && snapshot.chunk_at(range.start - 1).starts_with('$')
+        && syntax.in_template(range.start)
+    {
+        return next.is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '$')));
+    }
     let free =
         next.is_none_or(|next| next.is_whitespace() || matches!(next, ')' | ']' | '}' | ',' | ';'));
     if !free {
@@ -213,7 +254,8 @@ fn pairs_at(
     let Some(syntax) = code.syntax.filter(|_| !composed) else {
         return false;
     };
-    if syntax.context(range.start) != Context::Code {
+    // In the text between JSX tags a quote is only text, as in `Don't`.
+    if syntax.context(range.start) != Context::Code || syntax.in_jsx_children(range.start) {
         return false;
     }
     let caret = range.start;

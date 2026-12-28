@@ -20,6 +20,7 @@ mod pairs;
 mod problems;
 mod scroll;
 mod style;
+mod tags;
 
 #[cfg(test)]
 mod tests;

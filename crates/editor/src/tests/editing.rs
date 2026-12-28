@@ -7,6 +7,7 @@ use crate::{
     columns::cluster_start,
     comment, indent, lines,
     pairs::{self, Remembered},
+    tags,
 };
 
 const CARET: char = '‸';
@@ -456,19 +457,49 @@ fn shown_code(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Key {
+    Type(&'static str),
+    Compose(&'static str),
+    Left,
+    Right,
+    Enter,
+}
+
+/// Presses `keys` in a view of `text` with a current tree before each key, as for a person who types. Gives the
+/// text after the keys and after one ⌘Z.
+fn press(language: Language, text: &str, keys: &[Key]) -> (String, String) {
+    let mut app = TestAppContext::single();
+    let (editor, cx) = open_code(&mut app, text, Some(language));
+    for &key in keys {
+        match key {
+            Key::Left => cx.dispatch_action(actions::Left),
+            Key::Right => cx.dispatch_action(actions::Right),
+            Key::Enter => cx.dispatch_action(actions::Enter),
+            Key::Type(text) => cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(None, text, window, cx)
+                })
+            }),
+            Key::Compose(text) => cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+                    editor.replace_text_in_range(None, text, window, cx);
+                })
+            }),
+        }
+        cx.run_until_parked();
+    }
+    let typed = shown_code(&editor, cx);
+    cx.dispatch_action(actions::Undo);
+    (typed, shown_code(&editor, cx))
+}
+
 /// Mistakes: a closer that Verstack inserted is typed again and not over; a closer that the person typed is typed
 /// over; a pair stays after the caret left it; a committed composition of one bracket gives no pair [O14410], or of
 /// a quote gives one; a pair or a type over starts an undo step of its own.
 #[test]
 fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
-    #[derive(Clone, Copy, Debug)]
-    enum Key {
-        Type(&'static str),
-        Compose(&'static str),
-        Left,
-        Right,
-        Enter,
-    }
     use Key::*;
     let cases = [
         ("fn f‸", vec![Type("("), Type(")")], "fn f()‸", "fn f‸"),
@@ -503,35 +534,249 @@ fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
         ),
     ];
     for (text, keys, expected, undone) in cases {
-        let mut app = TestAppContext::single();
-        let (editor, cx) = open_code(&mut app, text, Some(Language::Rust));
-        for key in keys.clone() {
-            match key {
-                Left => cx.dispatch_action(actions::Left),
-                Right => cx.dispatch_action(actions::Right),
-                Enter => cx.dispatch_action(actions::Enter),
-                Type(text) => cx.update(|window, cx| {
-                    editor.update(cx, |editor, cx| {
-                        editor.replace_text_in_range(None, text, window, cx)
-                    })
-                }),
-                Compose(text) => cx.update(|window, cx| {
-                    editor.update(cx, |editor, cx| {
-                        editor.replace_and_mark_text_in_range(None, text, None, window, cx);
-                        editor.replace_text_in_range(None, text, window, cx);
-                    })
-                }),
-            }
-            // The tree is current before each key, as for a person who types.
-            cx.run_until_parked();
+        let (typed, after_undo) = press(Language::Rust, text, &keys);
+        assert_eq!(typed, expected, "{text:?} {keys:?}");
+        assert_eq!(after_undo, undone, "undo after {text:?} {keys:?}");
+    }
+}
+
+/// Mistakes of the keys of group 2: CSS gets `//` or nothing; a JSX child gets `//`, which is text there, or a line
+/// of attributes or the outer tag gets `{/* */}`; ⌘/ twice does not give the line back; a quote pairs in JSX text;
+/// `${` gives no pair before the closing backtick, or a pair before a word; `>` of an arrow, a comparison, type
+/// arguments, a self-closing tag or a tag that has its closing tag gets a closing tag, or `>` of a new tag gets none,
+/// or `>` in a name stops Verstack;
+/// a `.ts` file gets tags; `</` gives a name that is closed already or none, or keeps the deeper indent; one caret
+/// decides for another; ⏎ between tags or in a block comment keeps the stage 1 rule, or adds ` */` to a comment
+/// that has its end; Rust gets ` * `; the line after `case x:` does not go deeper, or the line after `break;` goes
+/// back.
+#[test]
+fn keys_of_group_2_follow_comments_tags_and_clauses() {
+    let toggle = |s: &Snapshot, code: Code, sel: &Selections| {
+        comment::toggle(s, &Columns::default(), code, sel)
+    };
+    let typed = |c: char| {
+        move |s: &Snapshot, code: Code, sel: &Selections| {
+            tags::type_char(s, code, &Remembered::default(), sel, c, false)
+                .or_else(|| pairs::type_char(s, code, &Remembered::default(), sel, c, None))
+                .map(|typed| typed.transaction)
         }
-        assert_eq!(shown_code(&editor, cx), expected, "{text:?} {keys:?}");
-        cx.dispatch_action(actions::Undo);
-        assert_eq!(
-            shown_code(&editor, cx),
-            undone,
-            "undo after {text:?} {keys:?}"
-        );
+    };
+    let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
+    let (gt, slash, quote, brace) = (typed('>'), typed('/'), typed('"'), typed('{'));
+    let (toggle, enter, gt, slash, quote, brace): (
+        Command,
+        Command,
+        Command,
+        Command,
+        Command,
+        Command,
+    ) = (&toggle, &enter, &gt, &slash, &quote, &brace);
+    let (js, tsx, ts) = (
+        Tree::In(Language::JavaScript),
+        Tree::In(Language::Tsx),
+        Tree::In(Language::TypeScript),
+    );
+    let (css, go) = (Tree::In(Language::Css), Tree::In(Language::Go));
+    let element = "const a = (\n  <div>\n    «<span />»\n  </div>\n);";
+    let commented = "const a = (\n  <div>\n    «{/* <span /> */}»\n  </div>\n);";
+    let function = "function A() {\n  return (\n    <div>\n      text\n      ";
+    check(&[
+        (
+            "a {\n  «color: red;»\n}",
+            toggle,
+            css,
+            "a {\n  «/* color: red; */»\n}",
+        ),
+        (
+            "a {\n  «/* color: red; */»\n}",
+            toggle,
+            css,
+            "a {\n  «color: red;»\n}",
+        ),
+        (element, toggle, js, commented),
+        (commented, toggle, js, element),
+        (
+            "const a = (\n  <div\n    «id=\"x\"»\n  />\n);",
+            toggle,
+            js,
+            "const a = (\n  <div\n    «// id=\"x\"»\n  />\n);",
+        ),
+        (
+            "const a = (\n  «<div>»\n  </div>\n);",
+            toggle,
+            tsx,
+            "const a = (\n  «// <div>»\n  </div>\n);",
+        ),
+        (
+            "const a = <p>say ‸ hi</p>;",
+            quote,
+            js,
+            "const a = <p>say \"‸ hi</p>;",
+        ),
+        (
+            "const a = <p id=‸ />;",
+            quote,
+            js,
+            "const a = <p id=\"‸\" />;",
+        ),
+        ("const s = `a $‸`;", brace, js, "const s = `a ${‸}`;"),
+        ("const s = `$‸/path`;", brace, ts, "const s = `${‸}/path`;"),
+        ("const s = `$‸name`;", brace, js, "const s = `${‸name`;"),
+        ("const s = \"$‸\";", brace, js, "const s = \"${‸\";"),
+        (
+            "function A() {\n  return <div className=\"a\"‸\n}",
+            gt,
+            js,
+            "function A() {\n  return <div className=\"a\">‸</div>\n}",
+        ),
+        ("return <‸", gt, js, "return <>‸</>"),
+        // The tree takes `</div>` into the new tag.
+        (
+            "function A() {\nreturn <div>\n  <b id=\"x\"‸\n</div>;\n}",
+            gt,
+            js,
+            "function A() {\nreturn <div>\n  <b id=\"x\">‸</b>\n</div>;\n}",
+        ),
+        // `<p>` can be a child of an old tag whose `>` comes again.
+        (
+            "const a = (\n  <div>\n    <b id=\"x\"‸\n    <p>x</p>\n  </div>\n);",
+            gt,
+            js,
+            "None",
+        ),
+        // The tag has its own closing tag, which the tree takes in because `<div>` has none.
+        (
+            "function A() {\n  return <div>\n    <b id=\"x\"‸</b>\n  ;\n}",
+            gt,
+            js,
+            "None",
+        ),
+        ("return < ‸", gt, js, "None"),
+        ("const r = { f: (<node: Element‸) => 1 };", gt, js, "None"),
+        (
+            "const a = (\n  <div>\n    <bu<‸tton style={s} />\n  </div>\n);",
+            gt,
+            js,
+            "None",
+        ),
+        ("const f = a =‸", gt, js, "None"),
+        ("const f = <T,‸(x: T) => x;", gt, tsx, "None"),
+        ("foo<T‸();", gt, tsx, "None"),
+        ("let a: Array<Foo‸", gt, tsx, "None"),
+        ("const el = <br /‸", gt, js, "None"),
+        ("const x = <p title=\"a‸\"", gt, js, "None"),
+        ("const a = b‸c;", gt, js, "None"),
+        ("const x = <div‸</div>;", gt, js, "None"),
+        ("const x = <div‸;", gt, ts, "None"),
+        (
+            "const x = <a‸;\nif (p < q‸) {}",
+            gt,
+            tsx,
+            "const x = <a>‸</a>;\nif (p < q>‸) {}",
+        ),
+        (
+            &format!("{function}<‸\n  );\n}}"),
+            slash,
+            js,
+            "function A() {\n  return (\n    <div>\n      text\n    </‸div>\n  );\n}",
+        ),
+        ("const x = (<p>a<‸", slash, js, "const x = (<p>a</‸p>"),
+        ("x = a <‸", slash, js, "None"),
+        (
+            "const x = (\n  <div>\n    <input\n    <‸div>",
+            slash,
+            js,
+            "None",
+        ),
+        (
+            "const x = (\n  <div>\n    <‸\n  </div>\n);",
+            slash,
+            js,
+            "None",
+        ),
+        (
+            "const x = [\n  <div>\n    <‸\n    text\n  </div>,",
+            slash,
+            js,
+            "None",
+        ),
+        (
+            "const a = <div>‸</div>;",
+            enter,
+            js,
+            "const a = <div>\n  ‸\n</div>;",
+        ),
+        ("const a = <>‸</>;", enter, tsx, "const a = <>\n  ‸\n</>;"),
+        (
+            &format!("{function}<br />‸"),
+            enter,
+            js,
+            &format!("{function}<br />\n      ‸"),
+        ),
+        ("/**‸", enter, js, "/**\n * ‸\n */"),
+        ("/**\n * a‸\n */", enter, js, "/**\n * a\n * ‸\n */"),
+        ("/**‸\n * a\n */", enter, js, "/**\n * ‸\n * a\n */"),
+        (
+            "/**‸\nfunction f() {}\n/** b */",
+            enter,
+            js,
+            "/**\n * ‸\n */\nfunction f() {}\n/** b */",
+        ),
+        ("a {\n  /*‸\n}", enter, css, "a {\n  /*\n   * ‸\n   */\n}"),
+        ("/*‸\n*/", enter, Tree::Current, "/*\n‸\n*/"),
+        (
+            "switch (x) {\n  case 1:‸\n}",
+            enter,
+            js,
+            "switch (x) {\n  case 1:\n    ‸\n}",
+        ),
+        (
+            "switch (x) {\n  case 1:\n    break;‸\n}",
+            enter,
+            ts,
+            "switch (x) {\n  case 1:\n    break;\n    ‸\n}",
+        ),
+        (
+            "func f() {\n\tswitch x {\n\tcase 1:‸\n\t}\n}",
+            enter,
+            go,
+            "func f() {\n\tswitch x {\n\tcase 1:\n\t\t‸\n\t}\n}",
+        ),
+    ]);
+}
+
+/// Mistakes: the closing tag of `>` or the ` */` of ⏎ is an undo step of its own; a typed name goes before the name
+/// that `</` inserted and not over it, so the tag has the name two times.
+#[test]
+fn tags_and_comment_ends_undo_with_their_key_and_are_typed_over() {
+    use Key::*;
+    let cases = [
+        (
+            Language::JavaScript,
+            "const a = <div‸;",
+            vec![Type(">")],
+            "const a = <div>‸</div>;",
+            "const a = <div‸;",
+        ),
+        (
+            Language::Tsx,
+            "const a = (\n  <div>\n    <‸\n);",
+            vec![Type("/"), Type("d"), Type("i"), Type("v"), Type(">")],
+            "const a = (\n  <div>\n  </div>‸\n);",
+            "const a = (\n  <div>\n    <‸\n);",
+        ),
+        (
+            Language::Go,
+            "package a\n\n/*‸",
+            vec![Enter],
+            "package a\n\n/*\n * ‸\n */",
+            "package a\n\n/*‸",
+        ),
+    ];
+    for (language, text, keys, expected, undone) in cases {
+        let (typed, after_undo) = press(language, text, &keys);
+        assert_eq!(typed, expected, "{text:?} {keys:?}");
+        assert_eq!(after_undo, undone, "undo after {text:?} {keys:?}");
     }
 }
 

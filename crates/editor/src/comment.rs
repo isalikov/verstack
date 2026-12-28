@@ -1,4 +1,5 @@
-//! Comment with Line Comment: section 2 of `docs/specs/editing.md`. No window: the function reads a snapshot.
+//! Comment with Line Comment: section 2 of `docs/specs/editing.md`, and for CSS and JSX section 5 of
+//! `docs/specs/languages-2.md`. No window: the function reads a snapshot.
 
 use verstack_syntax::Tokens;
 use verstack_text::{Edit, Selection, Selections, Side, Snapshot};
@@ -14,12 +15,33 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Blank,
-    /// It starts with a comment marker that is not a doc comment. `remove` bytes go on uncomment: the marker and
-    /// one space.
+    /// It starts with a comment marker that is not a doc comment, and with a block marker it also ends with the end
+    /// marker. On uncomment `remove` bytes go at the start, the marker and one space, and `remove_end` bytes at the
+    /// end of the text, one space and the end marker.
     Commented {
         remove: usize,
+        remove_end: usize,
     },
     Code,
+}
+
+/// The markers that comment one line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Markers {
+    Line(&'static str),
+    /// The start and the end of a block comment around the text of the line: CSS has no line comment, and JSX
+    /// children have none.
+    Block(&'static str, &'static str),
+}
+
+impl Markers {
+    /// The texts that go before and after the text of the line.
+    fn texts(self) -> (String, String) {
+        match self {
+            Markers::Line(marker) => (format!("{marker} "), String::new()),
+            Markers::Block(open, close) => (format!("{open} "), format!(" {close}")),
+        }
+    }
 }
 
 struct Line {
@@ -27,8 +49,11 @@ struct Line {
     start: usize,
     /// The bytes of the whitespace at its start.
     indent: usize,
+    /// The bytes up to the whitespace at its end.
+    text_end: usize,
     len: usize,
     kind: Kind,
+    markers: Markers,
 }
 
 /// ⌘/: comments the touched lines of all carets, or uncomments them if all that are not blank are commented. `None`
@@ -40,7 +65,12 @@ pub(crate) fn toggle(
     selections: &Selections,
 ) -> Option<Transaction> {
     let tokens = code.tokens?;
-    let line_comment = tokens.line_comment?;
+    let markers = match (tokens.line_comment, tokens.block_comment) {
+        (Some(marker), _) => Markers::Line(marker),
+        (None, Some((open, close))) => Markers::Block(open, close),
+        (None, None) => return None,
+    };
+    let jsx = tokens.jsx_comment.zip(code.syntax);
     let numbers = touched_lines(snapshot, selections);
     let mut lines = Vec::with_capacity(numbers.len());
     // The common whitespace of the lines that are not blank, for each block of lines that follow one another.
@@ -49,7 +79,13 @@ pub(crate) fn toggle(
     for_each_line(snapshot, &numbers, |start, text| {
         let number = *numbers_iter.next().expect("one call for each line");
         let indent = text.len() - text.trim_start_matches(is_blank).len();
-        let kind = kind(&text[indent..], line_comment, tokens);
+        let markers = match jsx {
+            Some(((open, close), syntax)) if syntax.in_jsx_children(start + indent) => {
+                Markers::Block(open, close)
+            }
+            _ => markers,
+        };
+        let kind = kind(&text[indent..], markers, tokens);
         if lines
             .last()
             .is_none_or(|last: &Line| last.number + 1 != number)
@@ -68,8 +104,10 @@ pub(crate) fn toggle(
             number,
             start,
             indent,
+            text_end: text.trim_end_matches(is_blank).len(),
             len: text.len(),
             kind,
+            markers,
         });
     });
     let all_blank = lines.iter().all(|line| line.kind == Kind::Blank);
@@ -77,19 +115,23 @@ pub(crate) fn toggle(
         && lines
             .iter()
             .all(|line| matches!(line.kind, Kind::Blank | Kind::Commented { .. }));
-    let marker = format!("{line_comment} ");
     let mut edits = Vec::new();
+    let mut edit = |range: std::ops::Range<usize>, text: String| {
+        if !(range.is_empty() && text.is_empty()) {
+            edits.push(Edit { range, text });
+        }
+    };
     for (b, &(first, ref common)) in blocks.iter().enumerate() {
         let end = blocks.get(b + 1).map_or(lines.len(), |&(next, _)| next);
         let block = &lines[first..end];
         for line in block {
+            let (before, after) = line.markers.texts();
             match line.kind {
-                Kind::Commented { remove } if uncomment => {
+                Kind::Commented { remove, remove_end } if uncomment => {
                     let at = line.start + line.indent;
-                    edits.push(Edit {
-                        range: at..at + remove,
-                        text: String::new(),
-                    });
+                    edit(at..at + remove, String::new());
+                    let end = line.start + line.text_end;
+                    edit(end - remove_end..end, String::new());
                 }
                 _ if uncomment => {}
                 // A blank line in a block with code stays as it is.
@@ -101,17 +143,13 @@ pub(crate) fn toggle(
                         String::new()
                     };
                     let at = line.start + line.len;
-                    edits.push(Edit {
-                        range: at..at,
-                        text: indent + &marker,
-                    });
+                    edit(at..at, indent + &before + &after);
                 }
                 _ => {
                     let at = line.start + common.as_ref().map_or(0, String::len);
-                    edits.push(Edit {
-                        range: at..at,
-                        text: marker.clone(),
-                    });
+                    edit(at..at, before);
+                    let end = line.start + line.text_end;
+                    edit(end..end, after);
                 }
             }
         }
@@ -132,13 +170,16 @@ pub(crate) fn toggle(
             }
             let line = snapshot.point(selection.caret).line;
             if all_blank || line == last_line {
-                // On a blank line the marker goes to the end of the whitespace, and the caret after it.
-                let at = if all_blank {
-                    snapshot.line_range(line).end
+                // On a blank line the marker goes to the end of the whitespace, and the caret after it: before the
+                // end marker of a block comment.
+                let (at, end_marker) = if all_blank {
+                    let markers = (lines.iter().find(|touched| touched.number == line))
+                        .map_or(markers, |touched| touched.markers);
+                    (snapshot.line_range(line).end, markers.texts().1.len())
                 } else {
-                    selection.caret
+                    (selection.caret, 0)
                 };
-                let caret = shifts.offset(at, Side::After);
+                let caret = shifts.offset(at, Side::After) - end_marker;
                 return Selection {
                     tail: caret,
                     caret,
@@ -165,17 +206,35 @@ pub(crate) fn toggle(
     })
 }
 
-/// The kind of a line from its first character that is not whitespace.
-fn kind(text: &str, marker: &str, tokens: &Tokens) -> Kind {
+/// The kind of a line from its text after the whitespace at its start.
+fn kind(text: &str, markers: Markers, tokens: &Tokens) -> Kind {
     if text.is_empty() {
         return Kind::Blank;
     }
-    if !text.starts_with(marker) || is_doc_comment(text, tokens) {
-        return Kind::Code;
-    }
-    let space = usize::from(text[marker.len()..].starts_with(' '));
-    Kind::Commented {
-        remove: marker.len() + space,
+    match markers {
+        Markers::Line(marker) => {
+            if !text.starts_with(marker) || is_doc_comment(text, tokens) {
+                return Kind::Code;
+            }
+            let space = usize::from(text[marker.len()..].starts_with(' '));
+            Kind::Commented {
+                remove: marker.len() + space,
+                remove_end: 0,
+            }
+        }
+        Markers::Block(open, close) => {
+            let text = text.trim_end_matches(is_blank);
+            let Some(inner) = (text.strip_prefix(open)).and_then(|rest| rest.strip_suffix(close))
+            else {
+                return Kind::Code;
+            };
+            let space = usize::from(inner.starts_with(' '));
+            let space_end = usize::from(inner.len() > space && inner.ends_with(' '));
+            Kind::Commented {
+                remove: open.len() + space,
+                remove_end: close.len() + space_end,
+            }
+        }
     }
 }
 

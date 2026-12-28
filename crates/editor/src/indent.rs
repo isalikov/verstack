@@ -2,9 +2,9 @@
 //! for other languages section 5 of `docs/specs/languages.md`. Each function needs a tree of the current text;
 //! without one the rules of stage 1 apply.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
-use verstack_syntax::{Context, Language, Syntax};
+use verstack_syntax::{Context, Language, Syntax, Tokens};
 use verstack_text::{Selections, Snapshot};
 
 use crate::{
@@ -44,7 +44,19 @@ pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) ->
             let indent_end = leading_end(snapshot, &line, is_blank);
             snapshot.text(line.start..indent_end).into_owned()
         };
-        match syntax.context(range.start) {
+        let context = syntax.context(range.start);
+        if let Some(replacement) = comment_line(
+            snapshot,
+            syntax,
+            tokens,
+            context,
+            range.start..end,
+            &line,
+            end == end_line.end,
+        ) {
+            return replacement;
+        }
+        match context {
             // A YAML scalar goes on at the indent of its line: a line with less indent ends a block scalar.
             Context::String if code.language == Some(Language::Yaml) => {
                 return Replacement::new(range, format!("\n{}", line_whitespace()));
@@ -84,9 +96,13 @@ pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) ->
             .chars()
             .next()
             .filter(|_| end < end_line.end);
-        // The closer of an opener on the caret line goes to a line of its own, as in `{|}`.
-        if let Some(')' | ']' | '}') = first
-            && let Some(opener) = syntax.matching(end)
+        // The closer of an opener on the caret line goes to a line of its own, as in `{|}` and `<div>|</div>`.
+        let opener = match first {
+            Some(')' | ']' | '}') => syntax.matching(end),
+            Some('<') => syntax.opening_tag(end),
+            _ => None,
+        };
+        if let Some(opener) = opener
             && line.contains(&opener)
         {
             let whitespace = line_whitespace();
@@ -107,6 +123,44 @@ pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) ->
             format!("\n{}", syntax.indent(range.start, first)),
         )
     })
+}
+
+/// ⏎ in a block comment of a language with block comments other than Rust, by `docs/specs/languages-2.md`,
+/// section 5. On the line of `/*` the new line starts with ` * `, and on a line that starts with `*` it starts with
+/// `* ` at the same column. If the comment has no end of its own and the caret is at the end of the line, the end
+/// comes on the line below. `range` goes: the selection and the whitespace after it. `None`: the rule does not
+/// apply.
+fn comment_line(
+    snapshot: &Snapshot,
+    syntax: &Syntax,
+    tokens: &Tokens,
+    context: Context,
+    range: Range<usize>,
+    line: &Range<usize>,
+    at_end: bool,
+) -> Option<Replacement> {
+    tokens.block_comment?;
+    let code = leading_end(snapshot, &(line.start..range.start), is_blank);
+    let whitespace = snapshot.text(line.start..code);
+    let before = snapshot.text(code..range.start);
+    if before.starts_with("/*") {
+        let unclosed = at_end && syntax.comment_unclosed(code);
+        if context != Context::BlockComment && !unclosed {
+            return None;
+        }
+        let mut text = format!("\n{whitespace} * ");
+        let caret = text.len();
+        if unclosed {
+            text.push_str(&format!("\n{whitespace} */"));
+        }
+        return Some(Replacement {
+            range,
+            text,
+            caret: Caret::InText(caret),
+        });
+    }
+    (context == Context::BlockComment && before.starts_with('*') && !before.starts_with("*/"))
+        .then(|| Replacement::new(range, format!("\n{whitespace}* ")))
 }
 
 /// ⌫ at the end of a line of whitespace in code: back to the indent of the line, or, at that indent or left of

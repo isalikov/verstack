@@ -1,6 +1,6 @@
 # Colours and editing for JavaScript, TypeScript, CSS, SCSS, Go and protobuf
 
-State: in progress. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Done: the repair of the slow query of section 6, which group 1 had too, and the part of `syntax` in the contract: the files of section 4, the grammars, the queries of section 3, the tables of section 5 and the limits of section 6. Planned: the keys of section 5 in `editor`. Analysis with language servers is stage 4.
+State: done, with one rule in work. The lead accepted the proposals on 2026-12-28. This is group 2 of "Languages and formats" in `docs/ROADMAP.md`. Done: the repair of the slow query of section 6, which group 1 had too, the part of `syntax` in the contract (the files of section 4, the grammars, the queries of section 3, the tables of section 5 and the limits of section 6), and the keys of section 5 in `editor`. In work: `>` closes a new tag also before another child of the same parent (section 5). The items marked Later are not done. Analysis with language servers is stage 4.
 
 ## Purpose
 
@@ -222,13 +222,13 @@ The rules of editing.md and of languages.md, section 5, apply. This table adds t
 
 **⌘/ in CSS.** CSS has no line comment, so each line gets `/* ` and ` */` (proposal). This changes editing.md, section 2, where a language without a line comment does nothing. JSON stays as it is.
 
-**Quotes.** The backtick pairs by the rule of `"` in editing.md, section 4: outside strings and comments, with the rule for the next character. In Go it also starts a raw string. Inside a template string, `{` after `$` pairs by the rule for brackets, so `${` gives `${}`. `'` pairs in all these languages by the rule of `"`, not by the rule for Rust lifetimes. In JSX text no quote pairs, because there a quote is only text: `Don't`. `<` never pairs, because it is also a comparison and starts type arguments.
+**Quotes.** The backtick pairs by the rule of `"` in editing.md, section 4: outside strings and comments, with the rule for the next character. In Go it also starts a raw string. Inside a template string, `{` directly after `$` pairs, except when the next character belongs to a word: a letter, a digit, `_` or `$` (decision of the lead, 2026-12-28). Thus `` `${|}` `` and `` `${|}/path` `` get the pair, and `` `${|name` `` gets none. The rule for brackets would give no pair before the closing backtick. `'` pairs in all these languages by the rule of `"`, not by the rule for Rust lifetimes. In JSX text no quote pairs, because there a quote is only text: `Don't`. `<` never pairs, because it is also a comparison and starts type arguments.
 
 **Closing a JSX tag by itself** (in JavaScript and TSX files, not in `.ts`). JetBrains documents a closing tag after the completion of a tag and on `</` [JSK]. The steps are a proposal:
 
-1. Typing `>` that ends an opening tag, `<div className="a">`, inserts `</div>` after the caret. `<>` gets `</>`.
-2. Typing `</` inserts the name of the nearest open tag and `>`.
-3. Nothing happens after a self-closing tag `/>`, and nothing when `<` follows a name or `)`: `a < b`, `foo<T>()`. The last tree decides whether the place is JSX.
+1. Typing `>` that ends an opening tag, `<div className="a">`, inserts `</div>` after the caret. `<>` gets `</>`; `>` must come right after `<` there. The closing tag is in the undo step of the typing.
+2. Typing `</` inserts the name of the nearest open tag and `>`. A person who types that name and `>` goes over them, as over a closer of section 4. If only whitespace is before `<` on its line, the line gets the whitespace of the line of the open tag, as a typed `}` does. If a name follows the caret, as in `<|div>`, nothing is inserted: the person makes a closing tag of that tag (proposal).
+3. Nothing happens after a self-closing tag `/>`, and nothing when `<` follows a name or `)`: `a < b`, `foo<T>()`, `Array<Foo>`. The last tree decides whether the place is JSX. If it does not show a new tag or an open tag without a closing tag for sure, nothing happens: a closing tag at a wrong place costs more than a missing one. The tag of an element that has its closing tag already, and a tag in an error region of more than 256 nodes, count as not sure. The tree can take the next closing tag into the new tag, as `<span className="x" </div>`. A closing tag of another name directly after the caret shows that the new tag has none, so `>` closes it. An element directly after the caret, as `<p>` after `<b id="x"|`, counts as not sure: it can be a child of an old tag whose `>` the person types again (proposal).
 4. A change of the name in the opening tag that also changes the closing tag is Later.
 
 **⏎ after a tag.**
@@ -238,11 +238,11 @@ The rules of editing.md and of languages.md, section 5, apply. This table adds t
 
 **⏎ in a block comment** (all languages of group 2):
 
-- After `/**` at the end of a line: a new line ` * ` and, below it, ` */`, if the comment has no end yet. After `/*` the same with ` * ` too. JetBrains closes a block comment on ⏎ by default [ISK].
+- After `/**` at the end of a line: a new line ` * ` and, below it, ` */`, if the comment has no end yet. After `/*` the same with ` * ` too. JetBrains closes a block comment on ⏎ by default [ISK]. A comment has no end of its own if the tree has no comment there, or if the comment ends with the `*/` of a later comment. The new lines are one undo step with the ⏎. Rust keeps the rule of editing.md.
 - On a line of the comment that starts with `*`: the new line gets ` * ` at the same column.
 - JetBrains also fills a JSDoc comment with `@param` lines for each parameter [JDOC]. The tree gives the names of the parameters, so this is possible, but it is Later.
 
-**⏎ after `case` and `default`.** In JavaScript, TypeScript and Go, a line that ends with the `:` of `case x:` or `default:` gives one unit deeper. Go puts `case` at the level of `switch`, as gofmt does.
+**⏎ after `case` and `default`.** In JavaScript, TypeScript and Go, a line that ends with the `:` of `case x:` or `default:` gives one unit deeper. Go puts `case` at the level of `switch`, as gofmt does. All lines of the clause get this level: after `break;` or `return x;` the line keeps it. The nearest place wins: a bracket inside the clause gives its own level, and the same is true for the children of a JSX element inside a bracket.
 
 **⏎ in code** (proposal of the engineer, 2026-12-28). The opener rules of editing.md, section 5, without the continuation steps 5 and 6, as in JSON and TOML (languages.md, section 5). A line of JavaScript or TypeScript often ends without `;`, and a line of Go always does, so step 6 would add a unit after most lines. Outside brackets a line keeps the indent of the line above. The rules for tags, block comments and `case` above come with the keys in `editor`.
 

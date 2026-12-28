@@ -33,6 +33,7 @@ use crate::{
     problems::{self, StripeKey, StripeMark},
     scroll::Scroll,
     style::EditorStyle,
+    tags,
 };
 
 const BLINK: Duration = Duration::from_millis(500);
@@ -479,17 +480,29 @@ impl Editor {
             && (composed.is_some() || range.as_ref().is_none_or(|range| *range == primary))
         {
             let buffer = self.buffer.read(cx);
-            let typed = pairs::type_char(
-                &buffer.snapshot(),
-                buffer.code(),
+            let (snapshot, code) = (buffer.snapshot(), buffer.code());
+            let typed = tags::type_char(
+                &snapshot,
+                code,
                 &self.pairs,
                 &self.selections,
                 c,
-                composed.clone(),
-            );
+                composed.is_some(),
+            )
+            .or_else(|| {
+                pairs::type_char(
+                    &snapshot,
+                    code,
+                    &self.pairs,
+                    &self.selections,
+                    c,
+                    composed.clone(),
+                )
+            });
             if let Some(typed) = typed {
                 if self.transact(typed.kind, typed.transaction, cx) {
                     self.pairs.add(typed.pairs);
+                    self.pairs.add_runs(typed.runs);
                 }
                 return;
             }

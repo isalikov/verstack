@@ -10,7 +10,7 @@ use std::{collections::VecDeque, ops::Range};
 use tree_sitter::{Node, Tree};
 use verstack_text::Snapshot;
 
-use crate::{Language, highlight::is_wide, select};
+use crate::{Language, highlight::is_wide, select, tags};
 
 /// The tokens of a language that the editor needs without a tree. The table is in `docs/specs/languages.md`,
 /// section 5.
@@ -127,7 +127,7 @@ pub enum Context {
 
 /// Error regions further from the offset than this many nodes do not count for the opener. A scan of so many
 /// nodes takes about 0.1 ms.
-const SCAN: usize = 1_000;
+pub(crate) const SCAN: usize = 1_000;
 
 /// The bytes before an offset that the first walk forward through a wide node reads: 4 KiB of brackets take about
 /// 0.1 ms.
@@ -226,6 +226,38 @@ pub(crate) fn in_jsx_children(tree: &Tree, offset: usize) -> bool {
             && tag(parent, "open_tag") != Some(node)
             && tag(parent, "close_tag") != Some(node)
     })
+}
+
+/// Whether `offset` is in the text of a template string, not in a `${…}` of it.
+pub(crate) fn in_template(tree: &Tree, offset: usize) -> bool {
+    let path = select::path(tree, &(offset.saturating_sub(1)..offset));
+    for node in path.iter().rev().take(3) {
+        match node.kind() {
+            "template_string" => return node.start_byte() < offset && offset < node.end_byte(),
+            "template_substitution" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// For `/*` at `start`: whether the block comment that it starts has no end of its own. Then the tree has no comment
+/// there, or the comment takes the `*/` of a later comment.
+pub(crate) fn comment_unclosed(
+    language: Language,
+    tree: &Tree,
+    snapshot: &Snapshot,
+    start: usize,
+) -> bool {
+    if snapshot.text(start..snapshot.clip(start + 2)) != "/*" {
+        return false;
+    }
+    match tree.root_node().descendant_for_byte_range(start, start + 2) {
+        Some(comment) if comment.kind() == "comment" && comment.start_byte() == start => {
+            snapshot.text(start + 2..comment.end_byte()).contains("/*")
+        }
+        _ => context(language, tree, snapshot, start) == Context::Code,
+    }
 }
 
 fn marker(comment: Node) -> &'static str {
@@ -358,7 +390,11 @@ fn scan<'t>(
 /// step back to a child on another line counts all children before it, so there walks go forward: one from
 /// [`WINDOW`] bytes before `offset`, and if more children are necessary, one from the first child to the first child
 /// of the walk before.
-fn before<'t>(node: Node<'t>, offset: usize, count: usize) -> impl Iterator<Item = Node<'t>> {
+pub(crate) fn before<'t>(
+    node: Node<'t>,
+    offset: usize,
+    count: usize,
+) -> impl Iterator<Item = Node<'t>> {
     let wide = is_wide(node);
     let mut cursor = node.walk();
     let mut more = !wide
@@ -599,11 +635,72 @@ pub(crate) fn bracket_indent(
     first: Option<char>,
     unit: &'static str,
 ) -> String {
+    // The nearest place wins: a bracket in a clause, or a clause in a bracket.
+    if let Some((start, closes)) = clause(language, tree, snapshot, offset, first)
+        && opener(tree, offset).is_none_or(|open| open.start_byte() < start)
+    {
+        let whitespace = whitespace(snapshot, start);
+        if closes {
+            return whitespace;
+        }
+        let unit = if whitespace.ends_with('\t') {
+            "\t"
+        } else {
+            unit
+        };
+        return whitespace + unit;
+    }
     match inside(tree, snapshot, offset, first, unit) {
         Some(Inside::Closer(whitespace) | Inside::Line(whitespace, _)) => whitespace,
         None if matches!(language, Language::Json | Language::JsonWithComments) => String::new(),
         None => line_whitespace(snapshot, offset),
     }
+}
+
+/// For a new line at `offset` after the `:` of a `case` clause, or in the children of a JSX element: the start of
+/// the clause or of the open tag of the element. The new line goes one unit deeper than its line. If it starts with
+/// the closing tag of the element (`true`), it goes to the level of the open tag.
+fn clause(
+    language: Language,
+    tree: &Tree,
+    snapshot: &Snapshot,
+    offset: usize,
+    first: Option<char>,
+) -> Option<(usize, bool)> {
+    use Language::*;
+    let cases: &[&str] = match language {
+        JavaScript | TypeScript | Tsx => &["switch_case", "switch_default"],
+        Go => &[
+            "expression_case",
+            "default_case",
+            "type_case",
+            "communication_case",
+        ],
+        _ => return None,
+    };
+    let path = select::path(tree, &(offset.saturating_sub(1)..offset));
+    let case = path.iter().rev().find(|node| {
+        let mut cursor = node.walk();
+        cases.contains(&node.kind())
+            && (node.children(&mut cursor))
+                .any(|child| child.kind() == ":" && child.end_byte() <= offset)
+    });
+    let case = case.map(|case| (case.start_byte(), false));
+    let tag = matches!(language, JavaScript | Tsx)
+        .then(|| tags::open_tag(&path, offset))
+        .flatten()
+        .map(|(open, _)| {
+            let next = (snapshot.chunks(offset..snapshot.len()))
+                .flat_map(str::chars)
+                .skip_while(|c| c.is_whitespace())
+                .take(2);
+            let closes = first == Some('<') && next.eq("</".chars());
+            (open.start_byte(), closes)
+        });
+    [case, tag]
+        .into_iter()
+        .flatten()
+        .max_by_key(|&(start, _)| start)
 }
 
 /// The whitespace at the start of the line of `offset`, but not after `offset`.
