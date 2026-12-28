@@ -13,8 +13,9 @@ use gpui_kit::*;
 
 use crate::close;
 use crate::layout::{Side, Split, SplitId};
+use crate::names;
 use crate::tab::Tab;
-use crate::workspace::Workspace;
+use crate::workspace::{CloseAllTabs, CloseOtherTabs, CloseTab, SplitDown, SplitRight, Workspace};
 
 /// A tab that the person drags: to another place in a row, into another split, or to an edge of a split.
 #[derive(Clone)]
@@ -230,12 +231,13 @@ fn tab_row(
                             .ok();
                     })
                 };
-                menu.item(item("Close", vec![tabs[ix].clone()]))
-                    .item(item("Close Other Tabs", others))
-                    .item(item("Close All Tabs", tabs.clone()))
+                // The names of the actions: the items act on this tab, the actions on the active one.
+                menu.item(item(names::of(&CloseTab), vec![tabs[ix].clone()]))
+                    .item(item(names::of(&CloseOtherTabs), others))
+                    .item(item(names::of(&CloseAllTabs), tabs.clone()))
                     .separator()
-                    .item(split("Split Right", Side::Right))
-                    .item(split("Split Down", Side::Bottom))
+                    .item(split(names::of(&SplitRight), Side::Right))
+                    .item(split(names::of(&SplitDown), Side::Bottom))
             }
         })
         // The tabs that do not fit are in this menu (section 3).

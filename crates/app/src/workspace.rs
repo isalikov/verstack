@@ -25,6 +25,7 @@ use verstack_project::Change;
 
 use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenError, OpenFile, Reason, Unsaved, reason};
+use crate::find_action::{self, FindAction};
 use crate::find_bar;
 use crate::layout::{Layout, Node, Side, SplitId};
 use crate::new_file::{self, Kind};
@@ -41,6 +42,8 @@ gpui_kit::actions!(
     [
         Quit,
         CloseTab,
+        CloseOtherTabs,
+        CloseAllTabs,
         CloseWindow,
         SelectNextTab,
         SelectPreviousTab,
@@ -1140,6 +1143,17 @@ impl Workspace {
         }
     }
 
+    /// Close Other Tabs and Close All Tabs: the tabs of the active split, as the tab menu does for its tab.
+    fn close_in_split(&mut self, others: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let split = self.layout.active_split();
+        let active = split.active();
+        let tabs: Vec<_> = (split.tabs.iter())
+            .filter(|&tab| !others || Some(tab) != active)
+            .cloned()
+            .collect();
+        close::close_tabs(self, tabs, window, cx);
+    }
+
     /// ⌃→ and ⌃←: the next tab in the row of the active split, around the end.
     fn select_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let split = self.layout.active_split();
@@ -1314,7 +1328,7 @@ impl Workspace {
     }
 
     /// The view of the active tab, or the window if no tab has a view.
-    fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         let focused = self
             .active()
             .cloned()
@@ -1584,32 +1598,58 @@ fn folders(paths: &[&Path], root: Option<&Path>) -> Vec<Option<String>> {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Section 2.5 of `docs/specs/actions.md`: a handler only while its action can run, so that the menu and Find
+        // Action show it grey. A key before the next frame still finds the old handler, so each one checks again.
+        let split = self.layout.active_split();
+        let has_tab = split.active().is_some();
+        let tabs = split.tabs.len();
+        let splits = self.layout.splits().len();
         let root = v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)))
+            .when(has_tab, |root| {
+                root.on_action(
+                    cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                    this.close_in_split(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                    this.split_active(Side::Right, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                    this.split_active(Side::Bottom, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SelectIn, window, cx| this.select_in(window, cx)))
+            })
+            .when(tabs > 1, |root| {
+                root.on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                    this.close_in_split(true, window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &SelectNextTab, window, cx| {
+                        this.select_tab(1, window, cx)
+                    }),
+                )
+                .on_action(cx.listener(
+                    |this, _: &SelectPreviousTab, window, cx| this.select_tab(-1, window, cx),
+                ))
+            })
+            .when(splits > 1, |root| {
+                root.on_action(cx.listener(|this, _: &NextSplitter, window, cx| {
+                    this.select_split(1, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
+                ))
+            })
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 close::close_window(this, Ending::Window, window, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &SelectNextTab, window, cx| this.select_tab(1, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SelectPreviousTab, window, cx| {
-                this.select_tab(-1, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
-            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split_active(Side::Right, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                this.split_active(Side::Bottom, window, cx)
-            }))
             .on_action(
-                cx.listener(|this, _: &NextSplitter, window, cx| this.select_split(1, window, cx)),
+                cx.listener(|this, _: &FindAction, window, cx| find_action::open(this, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &PreviousSplitter, window, cx| {
-                this.select_split(-1, window, cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
                     this.activate_tool(Tool::Project, window, cx)
@@ -1634,7 +1674,6 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
             .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
-            .on_action(cx.listener(|this, _: &SelectIn, window, cx| this.select_in(window, cx)))
             // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
             .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
                 this.changed(Change::Everything, cx)

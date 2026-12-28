@@ -1,19 +1,22 @@
 //! The keys and the menus. The keys come from the macOS keymap of JetBrains IDEs: `docs/specs/editor.md`
-//! and `docs/specs/window.md`.
+//! and `docs/specs/window.md`. The menus come from the table of names in `names.rs`.
 
 use gpui_kit::component::input;
 use gpui_kit::*;
 use verstack_editor::actions as editor;
 
+use crate::chooser;
+use crate::find_action::FindAction;
 use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
+use crate::names;
 use crate::new_file;
 use crate::problems_window::{self, KEY_CONTEXT as PROBLEMS};
-use crate::services::{CompareTextWithRustAnalyzer, TrustProject};
+use crate::services::CompareTextWithRustAnalyzer;
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
     ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor,
-    HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter, Open, PreviousSplitter, Quit,
-    ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
+    HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter, PreviousSplitter, Quit,
+    ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -22,10 +25,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
-        KeyBinding::new("ctrl-right", SelectNextTab, None),
+        // The main JetBrains key comes first: the menu and Find Action show the first one (section 2.5 of
+        // `docs/specs/actions.md`).
         KeyBinding::new("cmd-shift-]", SelectNextTab, None),
-        KeyBinding::new("ctrl-left", SelectPreviousTab, None),
+        KeyBinding::new("ctrl-right", SelectNextTab, None),
         KeyBinding::new("cmd-shift-[", SelectPreviousTab, None),
+        KeyBinding::new("ctrl-left", SelectPreviousTab, None),
         KeyBinding::new("cmd-s", SaveAll, None),
         KeyBinding::new("alt-tab", NextSplitter, None),
         KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
@@ -34,6 +39,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f12", JumpToLastToolWindow, None),
         KeyBinding::new("alt-f1", SelectIn, None),
         KeyBinding::new("alt-cmd-y", ReloadAllFromDisk, None),
+        KeyBinding::new("cmd-shift-a", FindAction, None),
+        KeyBinding::new("cmd-shift-p", FindAction, None),
         // Hidden: no menu shows it. A check for a desync with the server.
         KeyBinding::new("ctrl-alt-shift-r", CompareTextWithRustAnalyzer, None),
     ]);
@@ -42,85 +49,8 @@ pub fn init(cx: &mut App) {
     bind_new_keys(cx);
     bind_editor_keys(cx);
     bind_find_keys(cx);
-    cx.set_menus([
-        Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
-        // Open… has no key: ⌘O is Go to Class in the JetBrains keymap (decision 2).
-        Menu::new("File").items([
-            MenuItem::action("New…", New),
-            MenuItem::action("Open…", Open),
-            MenuItem::separator(),
-            MenuItem::action("Save All", SaveAll),
-            MenuItem::action("Reload All from Disk", ReloadAllFromDisk),
-            MenuItem::separator(),
-            MenuItem::action("Trust Project…", TrustProject),
-            MenuItem::separator(),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Close Window", CloseWindow),
-        ]),
-        // The usual items of macOS, then sections 1 and 3 of `docs/specs/editing.md`, as JetBrains has them. In a
-        // text field the first six act on the field: `edit_in_field`.
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", editor::Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", editor::Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
-            MenuItem::separator(),
-            MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
-            MenuItem::separator(),
-            MenuItem::submenu(Menu::new("Find").items([
-                MenuItem::action("Find…", find_bar::Find),
-                MenuItem::action("Replace…", find_bar::Replace),
-                MenuItem::action("Find Next", find_bar::FindNext),
-                MenuItem::action("Find Previous", find_bar::FindPrevious),
-                MenuItem::separator(),
-                MenuItem::action(
-                    "Add Selection for Next Occurrence",
-                    editor::AddSelectionForNextOccurrence,
-                ),
-                MenuItem::action("Select All Occurrences", editor::SelectAllOccurrences),
-            ])),
-            MenuItem::separator(),
-            MenuItem::action(
-                "Duplicate Line or Selection",
-                editor::DuplicateLineOrSelection,
-            ),
-            MenuItem::action("Delete Line", editor::DeleteLine),
-            MenuItem::action("Join Lines", editor::JoinLines),
-        ]),
-        Menu::new("View").items([
-            MenuItem::submenu(Menu::new("Tool Windows").items([
-                MenuItem::action("Project", ActivateProjectToolWindow),
-                MenuItem::action("Problems", ActivateProblemsToolWindow),
-            ])),
-            MenuItem::separator(),
-            MenuItem::action("Quick Documentation", editor::QuickDocumentation),
-            MenuItem::action("Error Description", editor::ErrorDescription),
-        ]),
-        Menu::new("Navigate").items([
-            MenuItem::action("Select In…", SelectIn),
-            MenuItem::separator(),
-            MenuItem::action("Next Highlighted Error", editor::NextHighlightedError),
-            MenuItem::action(
-                "Previous Highlighted Error",
-                editor::PreviousHighlightedError,
-            ),
-        ]),
-        Menu::new("Code").items([
-            MenuItem::action("Comment with Line Comment", editor::CommentWithLineComment),
-            MenuItem::separator(),
-            MenuItem::action("Move Line Up", editor::MoveLineUp),
-            MenuItem::action("Move Line Down", editor::MoveLineDown),
-        ]),
-        Menu::new("Window").items([MenuItem::submenu(Menu::new("Editor Tabs").items([
-            MenuItem::action("Split Right", SplitRight),
-            MenuItem::action("Split Down", SplitDown),
-            MenuItem::separator(),
-            MenuItem::action("Goto Next Splitter", NextSplitter),
-            MenuItem::action("Goto Previous Splitter", PreviousSplitter),
-        ]))]),
-    ]);
+    bind_chooser_keys(cx);
+    cx.set_menus(names::menus());
 }
 
 /// The Edit menu sends the actions of the editor. Below `element`, in a text field of the kit, they become the
@@ -289,5 +219,18 @@ fn bind_find_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-c", find_bar::ToggleMatchCase, bar),
         KeyBinding::new("ctrl-alt-w", find_bar::ToggleWords, bar),
         KeyBinding::new("ctrl-alt-x", find_bar::ToggleRegex, bar),
+    ]);
+}
+
+/// Section 2.1 of `docs/specs/actions.md`. Bound below the input of the kit, so that they win over its own keys.
+fn bind_chooser_keys(cx: &mut App) {
+    let field = Some("Chooser > Input");
+    cx.bind_keys([
+        KeyBinding::new("up", chooser::SelectPrevious, field),
+        KeyBinding::new("down", chooser::SelectNext, field),
+        KeyBinding::new("pageup", chooser::PageUp, field),
+        KeyBinding::new("pagedown", chooser::PageDown, field),
+        KeyBinding::new("enter", chooser::Choose, field),
+        KeyBinding::new("escape", chooser::Dismiss, field),
     ]);
 }

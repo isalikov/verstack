@@ -12,7 +12,7 @@ use gpui_kit::*;
 use verstack_language::Place;
 use verstack_text::Version;
 
-use crate::documents::{Documents, OpenFile, ProblemRow, Sign};
+use crate::documents::{Documents, OUTSIDE_CRATES, OpenFile, ProblemRow, Sign};
 use crate::services::Services;
 use crate::tab::OpenPlace;
 use crate::theme;
@@ -269,6 +269,9 @@ impl ProblemsWindow {
                     return "No file is open.".into();
                 };
                 let file = file.read(cx);
+                if file.state(cx).outside_crates {
+                    return OUTSIDE_CRATES.into();
+                }
                 let name = file.name();
                 match file.sign(cx) {
                     None => not_running.map_or_else(

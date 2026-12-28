@@ -133,6 +133,10 @@ pub struct OpenFile {
     _edits: Subscription,
 }
 
+/// The text of banner B6 (section 7 of `docs/specs/diagnostics.md`). The File tab of the Problems window says it too.
+pub const OUTSIDE_CRATES: &str =
+    "This file is not part of any crate. rust-analyzer does not check it.";
+
 /// What the tab mark and the banner show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileState {
@@ -699,8 +703,12 @@ impl OpenFile {
         Some(service.documentation(&self.real, &snapshot, offset))
     }
 
-    /// `None` if no service answers for the file.
+    /// `None` if no service answers for the file, and while banner B6 shows: nobody checks the file, so a tick would
+    /// tell a lie.
     pub fn sign(&self, cx: &App) -> Option<Sign> {
+        if self.outside_crates {
+            return None;
+        }
         let buffer = self.buffer.read(cx);
         let languages = self.languages.borrow();
         let answering = self.answering.borrow();

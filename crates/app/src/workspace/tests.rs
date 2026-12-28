@@ -16,7 +16,7 @@ use gpui_kit::{
     base,
 };
 
-use verstack_editor::actions::{QuickDocumentation, TextEnd};
+use verstack_editor::actions::{QuickDocumentation, SelectLineEnd, TextEnd};
 use verstack_language::{
     Access, Ask, Can, CompletionItem, Diagnostics, Documentation, Edited, End, LanguageService,
     Message, Origin, Place, Question, Signature, State, Status, Targets, Token, Trigger,
@@ -25,6 +25,8 @@ use verstack_language::{
 use verstack_text::Snapshot;
 
 use super::{CloseTab, CloseWindow, SplitRight, Start, Workspace, close};
+use crate::chooser::Choose;
+use crate::find_action::FindAction;
 use crate::services::{Paths, READ_TIME, Rust, Trust, TrustProject};
 use crate::trust;
 
@@ -764,4 +766,35 @@ fn a_quit_waits_for_the_trust_question_and_then_asks_about_lost_changes() {
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(app.windows().is_empty());
     assert_eq!(fs::read(&note).unwrap(), b"n\n");
+}
+
+/// Section 2.1 of `docs/specs/actions.md`. The mistakes: the action runs on the list and not on the element that had
+/// focus (JetBrains issues IJPL-42650 and IJPL-125044), or it runs while the list is still there (IJPL-137392).
+#[test]
+fn find_action_runs_on_the_element_that_had_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "one\n").unwrap();
+    let (app, workspace, window) = window(&a);
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    let tab = workspace.update_in(cx, |workspace, window, cx| {
+        let tab = workspace.active().unwrap().clone();
+        tab.update(cx, |tab, cx| tab.focus(window, cx));
+        tab
+    });
+    cx.dispatch_action(SelectLineEnd);
+    cx.dispatch_action(FindAction);
+    cx.run_until_parked();
+    cx.simulate_input("dup");
+    cx.dispatch_action(Choose);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx), "the list is still open");
+        assert!(
+            tab.read(cx).has_focus(window, cx),
+            "the editor lost the focus"
+        );
+        let snapshot = (tab.read(cx).file().unwrap().read(cx).buffer().read(cx)).snapshot();
+        assert_eq!(snapshot.text(0..snapshot.len()), "oneone\n");
+    });
 }

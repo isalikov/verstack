@@ -1,4 +1,5 @@
-//! The text of one file in memory: versions, edits, undo, anchors and selections.
+//! The text of one file in memory: versions, edits, undo, anchors and selections. Also the match of a typed text
+//! with names, for lists that filter as the person types.
 //!
 //! - A position is an offset in UTF-8 bytes, always between two characters (`char`).
 //! - The only line break is `\n`. A `\r` is an ordinary character: `project` converts the line ends of files.
@@ -11,6 +12,7 @@ mod change;
 mod clusters;
 mod diff;
 mod document;
+mod matcher;
 mod patch;
 mod reader;
 mod search;
@@ -22,6 +24,7 @@ mod tests;
 
 pub use anchors::Anchors;
 pub use document::{Document, NextUndo, Reverted, StepId, Version};
+pub use matcher::{Matcher, Way};
 pub use patch::{Edit, Hunk, Patch, Side};
 pub use search::{Matches, Query, Replacement, Search, SearchError};
 pub use selections::{Selection, Selections};

@@ -192,7 +192,7 @@ Measured with rust-analyzer 1.101.0, 5 keys per second, with the rules of 6.2:
 | cargo check runs | The status bar shows it (language-server.md). Cargo problems change as pushes come. |
 | Cargo cannot start (broken `Cargo.toml`) | rust-analyzer removes the cargo problems [RAcmd]. Native problems stay. The status bar icon has the warning colour, and its popup gives the message of the server. |
 | Workspace fails to load | Health error "Failed to load workspaces." [RAreload]; files can show banner B6. |
-| A file outside all crates | Banner B6: "This file is not part of any crate. rust-analyzer does not check it." No buttons in step 3: the fix that adds `mod` comes with Context Actions (⌥⏎) in step 6. The grey look over the whole file that rust-analyzer asks for does not show [RAide]. B6 has the style of the banners of window.md. |
+| A file outside all crates | Banner B6: "This file is not part of any crate. rust-analyzer does not check it." No buttons in step 3: the fix that adds `mod` comes with Context Actions (⌥⏎) in step 6. The grey look over the whole file that rust-analyzer asks for does not show [RAide]. B6 has the style of the banners of window.md. While B6 shows, the sign at the top right does not show, and the File tab of Problems says the text of B6. |
 | Macro not expanded | The problems of rust-analyzer show as they come; the status bar shows its health warnings. |
 | A file in `target` or outside the root | Its problems are in the Project tab with the full path, and it opens like other files. |
 | 5,000 problems in one file | Section 8 rules. The sign shows 5000. |

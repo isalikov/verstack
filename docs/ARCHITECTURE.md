@@ -14,7 +14,7 @@ language    what the IDE asks about code; lsp is one answer       line
 index       files and symbols of the project, on disk
 syntax      parsing, highlighting, folding, structure
 project     folders, files, saving, changes on disk
-text        document, versions, edits, undo, anchors, selections
+text        document, versions, edits, undo, anchors, selections, the match of names
 ```
 
 A layer uses only the layers below it. `text` depends on nothing of ours. Only `editor` and `app` know GPUI.

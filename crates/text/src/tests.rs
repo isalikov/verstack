@@ -1194,3 +1194,72 @@ fn replacement_rules() {
         r"$1\n"
     );
 }
+
+/// Section 2.4 of `docs/specs/actions.md` and section 4 of `docs/specs/completion.md`. The mistakes: a greedy search
+/// of word starts, which does not find "abc" in "Ab Bc"; a search without a bound, which takes exponential time on
+/// many equal words; case folding for ASCII only; marks that are not byte ranges at character borders.
+#[test]
+fn a_typed_text_matches_names_by_the_rules() {
+    use Way::*;
+    let many_words = format!("{}b", "a_".repeat(40));
+    let many_letters = format!("{}c", "a".repeat(20));
+    // The marks are pairs of byte offsets: start and end.
+    type Case<'a> = (&'a str, &'a str, Option<Way>, &'a [(usize, usize)]);
+    let cases: [Case; 19] = [
+        ("Save", "Save", Some(Exact), &[(0, 4)]),
+        ("save", "Save", Some(Prefix), &[(0, 4)]),
+        ("sa", "Save All", Some(Prefix), &[(0, 2)]),
+        (
+            "dup",
+            "Duplicate Line or Selection",
+            Some(Prefix),
+            &[(0, 3)],
+        ),
+        (
+            "line",
+            "Duplicate Line or Selection",
+            Some(WordStart),
+            &[(10, 14)],
+        ),
+        ("savall", "Save All", Some(WordStarts), &[(0, 3), (5, 8)]),
+        (
+            "clc",
+            "Comment with Line Comment",
+            Some(WordStarts),
+            &[(0, 1), (13, 14), (18, 19)],
+        ),
+        ("abc", "Ab Bc", Some(WordStarts), &[(0, 1), (3, 5)]),
+        ("plic", "Duplicate Line or Selection", Some(Part), &[(2, 6)]),
+        ("dpl", "Duplicate Line or Selection", None, &[]),
+        (
+            "gsf",
+            "get_some_field",
+            Some(WordStarts),
+            &[(0, 1), (4, 5), (9, 10)],
+        ),
+        (
+            "g_s_f",
+            "get_some_field",
+            Some(WordStarts),
+            &[(0, 1), (4, 5), (9, 10)],
+        ),
+        (
+            "gSF",
+            "getSomeField",
+            Some(WordStarts),
+            &[(0, 1), (3, 4), (7, 8)],
+        ),
+        ("ield", "get_some_field", Some(Part), &[(10, 14)]),
+        ("gtsmf", "get_some_field", None, &[]),
+        ("aaaaaaaaaaac", "a_a_a_a_a_a_a_a_a_a_a_a_b", None, &[]),
+        (&many_letters, &many_words, None, &[]),
+        ("пр", "Мой_Проект", Some(WordStart), &[(7, 11)]),
+        ("ÖL", "öl", Some(Prefix), &[(0, 3)]),
+    ];
+    for (text, name, way, marks) in cases {
+        let matcher = Matcher::new(text);
+        assert_eq!(matcher.way(name), way, "{text} in {name}");
+        let marks: Vec<_> = marks.iter().map(|&(start, end)| start..end).collect();
+        assert_eq!(matcher.marks(name), marks, "{text} in {name}");
+    }
+}

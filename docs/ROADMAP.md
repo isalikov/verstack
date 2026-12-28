@@ -13,7 +13,7 @@ What the next session must know:
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
-- Step 4 follows [specs/navigation.md](specs/navigation.md). Done: `language` and `lsp` answer the questions about declarations, implementations and usages, and know which files are library sources or generated. Not done: the whole interface: the keys, ⌘ and the mouse, the chooser, Find, Back and Forward, and the lock of library files. Find Action (row C) comes before the interface.
+- Step 4 follows [specs/navigation.md](specs/navigation.md). Done: `language` and `lsp` answer the questions about declarations, implementations and usages, and know which files are library sources or generated. Not done: the whole interface: the keys, ⌘ and the mouse, the chooser, Find, Back and Forward, and the lock of library files. Find Action (row C) is done, and its chooser (`chooser.rs` in `app`) is the base for the choice of a declaration.
 - Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the interface of step 4.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
@@ -68,7 +68,7 @@ Steps:
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 
-### Comfort from Sublime Text (A and B are done)
+### Comfort from Sublime Text (A, B and C are done)
 
 The owner asked for these on 2026-12-28. The steps above stay first, and these come between them, one at a time. The order is a proposal of the lead.
 
@@ -76,7 +76,7 @@ The owner asked for these on 2026-12-28. The steps above stay first, and these c
 |---|---|---|
 | A | Space below the last line: the last line can scroll up to the top of the view | done |
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
-| C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | before step 4, which needs such a list too |
+| C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | done |
 | D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. Our own pictures, or pictures with a free license. The owner chooses from three sets, which are ready | with step 4 |
 | E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | after step 3, which makes the marks of the errors |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |

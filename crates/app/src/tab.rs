@@ -19,7 +19,7 @@ use verstack_language::{Diagnostic, Place};
 use verstack_text::StepId;
 
 use crate::close::Questions;
-use crate::documents::{Disk, Documents, FileState, OpenFile, Sign};
+use crate::documents::{Disk, Documents, FileState, OUTSIDE_CRATES, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
 use crate::theme;
 use crate::workspace::{ShowFileProblems, Workspace};
@@ -437,12 +437,7 @@ impl Tab {
         }
         // B6 of `docs/specs/diagnostics.md`, section 7. The fix that adds `mod` comes with the context actions.
         if state.outside_crates {
-            banners.push(banner(
-                Level::Info,
-                "This file is not part of any crate. rust-analyzer does not check it.".into(),
-                Vec::new(),
-                cx,
-            ));
+            banners.push(banner(Level::Info, OUTSIDE_CRATES.into(), Vec::new(), cx));
         }
         // B9 of `docs/specs/languages.md`, section 6. The limits are in bytes: 1 MB is 1,000,000.
         if let Some(limit) = state.over_limit {

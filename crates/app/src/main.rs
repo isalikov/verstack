@@ -1,9 +1,12 @@
+mod chooser;
 mod close;
 mod documents;
+mod find_action;
 mod find_bar;
 mod keymap;
 mod layout;
 mod macos;
+mod names;
 mod new_file;
 mod problems_window;
 mod services;

@@ -1,6 +1,6 @@
 # Find Action
 
-Item C of stage 2 in the [roadmap](../ROADMAP.md), planned. The crate `app` owns it. Keys are from the macOS keymap of JetBrains [KM]. We did not run a JetBrains IDE, Sublime Text or Zed for this spec.
+Item C of stage 2 in the [roadmap](../ROADMAP.md), done. The crate `app` owns it; the match is `Matcher` in `text`. Not checked: ⇧⌘A with the Russian input source, ⏎ during a composition, and the grey items of the macOS menus (the driver does not show the menu bar). Keys are from the macOS keymap of JetBrains [KM]. We did not run a JetBrains IDE, Sublime Text or Zed for this spec.
 
 Marks: **Proposal**: our decision, not a fact of another product. **Later**: not in item C. Codes in square brackets point to "Sources".
 
@@ -77,7 +77,7 @@ Proposal. The match ignores case.
    3. a part of a word: "plic".
 3. There is no other fuzzy match: "dpl" finds nothing. Completion uses the same code (completion.md, section 4). Fewer wrong rows come, and the same rule later serves Search Everywhere with many thousands of names.
 4. **Order.** First the names that start with the whole text. Then by the worst way of all terms: start of a word, then starts of words, then a part. Then the actions that the person ran from the list, the last one first [I131568] [ZS]. Then by name. Grey rows last.
-5. **Empty text.** First "Recent", the last 5 actions that ran from the list, the last one first. Then all other actions by name. The history lasts until Verstack quits; a history that stays after a quit is Later.
+5. **Empty text.** First "Recent", the last 5 actions that ran from the list, the last one first. Then all other actions by name, under "Other actions": the List of the kit gives each section the height of the first heading. The history lasts until Verstack quits; a history that stays after a quit is Later.
 6. **Marks.** The matched letters of the name have the highlight colour of lists in the theme. If a term matched only a search word, the row shows that word in the muted colour after the name, with its marks.
 7. **Search words** are other names of an action that people type. They are the names of Sublime Text, so that the owner finds the JetBrains name: "Toggle Comment" finds Comment with Line Comment, "Swap Line Up" finds Move Line Up, "Quick Add Next" finds Add Selection for Next Occurrence. A row always shows the JetBrains name.
 
@@ -107,7 +107,7 @@ Proposal. The list stands at the top centre of the window, 80 px below the top o
 
 ## 3. The common list for later features
 
-Find Action, the choice of a declaration (step 4) and Search Everywhere (stage 3) use one part of `app`, the **chooser**:
+Find Action, the choice of a declaration (step 4) and Search Everywhere (stage 3) use one part of `app`, the **chooser** (`chooser.rs`). It has two layers. `Rows` are the rows with their selection, keys, marks, grey rows and mouse, without a field and a frame: completion can take them, with the editor as the field. `Chooser` puts a field above them. Each use puts it into its frame: Find Action into the dialog of the kit, whose layer is not inside the window view, so that the other keys of 2.1 find no handler. Today the chooser has only what Find Action uses: no results that come later, no place at the caret.
 
 | The chooser gives | Each use gives |
 |---|---|
@@ -127,7 +127,7 @@ Find Action, the choice of a declaration (step 4) and Search Everywhere (stage 3
   - it looks up the key in its own focus, not in the element behind it, and shows the last binding;
   - it sends the action to its own focus;
   - its ⎋ first clears the text.
-- **List** with a delegate (`gpui-component-1.1.0/src/list/`) has a search field, a search that can be a background task, sections, rows of one height drawn when visible, disabled rows that the keys skip, views for empty, loading and the first state, and confirm and cancel. Its ⏎ confirms the first row of the newest search, and its ⎋ cancels at once. Proposal: build the chooser on it.
+- **List** with a delegate (`gpui-component-1.1.0/src/list/`) has a search field, a search that can be a background task, sections, rows of one height drawn when visible, disabled rows that the keys skip, views for empty, loading and the first state, and confirm and cancel. Its ⏎ confirms the first row of the newest search, and its ⎋ cancels at once. The chooser uses it without its search field: a searchable List shows a spinner in the field after each key, and completion needs the rows without a field. Our own field above the List has the keys of 2.1.
 - We also take the popup frame (the dialog of the kit), the input field, `Kbd` to draw a key, and the theme colour `list_highlight_foreground` for the marks.
 - We write: the table of names, the match, the order and the marks, the rows, the focus and the run, the block of other keys, the history.
 
