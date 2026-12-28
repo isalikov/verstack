@@ -1,4 +1,5 @@
-//! What the shape of code tells without a language server: highlighting and Extend Selection.
+//! What the shape of code tells without a language server: highlighting, Extend Selection, the context of an
+//! offset, brackets and the indent.
 //!
 //! A [`Parser`] works on a background thread. It makes a [`Syntax`] for one version of the text. The receiver
 //! uses the old one, moved through the edits, until the new one comes.
@@ -6,6 +7,7 @@
 mod highlight;
 mod parse;
 mod select;
+mod tokens;
 
 #[cfg(test)]
 mod tests;
@@ -13,6 +15,8 @@ mod tests;
 use std::{ops::Range, path::Path, sync::Arc};
 
 use verstack_text::{Patch, Snapshot, Version};
+
+pub use tokens::{Context, Tokens};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -25,6 +29,12 @@ impl Language {
         match path.extension()?.to_str()? {
             "rs" => Some(Language::Rust),
             _ => None,
+        }
+    }
+
+    pub fn tokens(self) -> &'static Tokens {
+        match self {
+            Language::Rust => &tokens::RUST,
         }
     }
 
@@ -126,6 +136,40 @@ impl Syntax {
     /// larger. The last one is the whole text. The rules are in `docs/specs/editor.md`, "Extend Selection".
     pub fn selection_steps(&self, selection: Range<usize>) -> Vec<Range<usize>> {
         select::steps(&self.0.tree, &self.0.snapshot, selection)
+    }
+
+    /// The kind of text at `offset`. The start and the end of a literal or a block comment are in code. The end of
+    /// the line of a line comment is in the comment.
+    pub fn context(&self, offset: usize) -> Context {
+        tokens::context(&self.0.tree, &self.0.snapshot, self.clip(offset))
+    }
+
+    /// The offset of the innermost `{`, `(` or `[` before `offset` that has no closer between them.
+    pub fn opener(&self, offset: usize) -> Option<usize> {
+        tokens::opener(&self.0.tree, self.clip(offset)).map(|open| open.start_byte())
+    }
+
+    /// For a bracket token at `offset`: the offset of its pair, if it has one.
+    pub fn matching(&self, offset: usize) -> Option<usize> {
+        tokens::matching(&self.0.tree, self.clip(offset)).map(|other| other.start_byte())
+    }
+
+    /// The range of the last token that starts before the end of `range` and ends after its start. Comments do not
+    /// count, and a string literal is one token.
+    pub fn last_token(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let end = self.clip(range.end);
+        tokens::last_token(&self.0.tree, range.start.min(end)..end).map(|token| token.byte_range())
+    }
+
+    /// The whitespace for a new line at `offset`. `first` is the first character of the new line after its
+    /// whitespace: the closer of the opener gives the whitespace of the line of the opener. The rules are in
+    /// `docs/specs/editing.md`, section 5.
+    pub fn indent(&self, offset: usize, first: Option<char>) -> String {
+        tokens::indent(&self.0.tree, &self.0.snapshot, self.clip(offset), first)
+    }
+
+    fn clip(&self, offset: usize) -> usize {
+        self.0.snapshot.clip(offset)
     }
 }
 

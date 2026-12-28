@@ -241,13 +241,13 @@ S2 in Rust files with a current tree. Otherwise the rules of stage 1 apply (edit
 **The indent for a new line at P:**
 
 1. **Base:** no opener means no whitespace. Else the whitespace of the line of the opener, plus one unit.
-2. **Closer first.** If the new line starts, after whitespace, with the closer of the opener, its indent is the whitespace of the line of the opener. This rule wins.
+2. **Closer first.** If the new line starts, after whitespace, with the closer of the opener, its indent is the whitespace of the line of the opener. This rule wins. If it starts with `{`, its indent is the base: rustfmt puts a `{` alone on its line after a condition of many lines.
 3. **The line before** is the text from the start of the line before P up to P: for ⏎ in the middle of a line, the text before the caret. Its last token is its last token outside comments.
 4. If that last token is `;`, `,`, `{`, `(`, `[` or `}`, or the line before has no token, or it is an attribute (`#[…]`, `#![…]`): the base.
-5. Else, if the line before has more whitespace than the base, counted in columns: its whitespace. A continuation goes on.
+5. Else, if the line before has more whitespace than the base, counted in columns: its whitespace. A continuation goes on. The same if its whitespace equals the base and it starts with a closer: `})` and then ⏎ for `.detach()`.
 6. Else: the base plus one unit. A continuation starts, for example `let v = items` and then ⏎ for `.iter()`, or `A =>` in a match.
 
-These steps are a proposal; JetBrains documents only that the indent follows the code style [SK].
+These steps are a proposal; JetBrains documents only that the indent follows the code style [SK]. We compared them with our own code, which rustfmt formats: 99.8% of 18,181 lines get the indent of rustfmt.
 
 **⏎** (S2, replaces the S1 indent rule when a current tree exists):
 

@@ -3,7 +3,7 @@ use std::ops::Range;
 use proptest::{collection::vec, prelude::*};
 use verstack_text::{Document, Edit, Snapshot, StepId};
 
-use crate::{Highlight, Language, Parser, Syntax, plain_selection_steps};
+use crate::{Context, Highlight, Language, Parser, Syntax, plain_selection_steps};
 
 const CODE: &str = r###"//! Модуль 😀
 /// Документация
@@ -314,4 +314,132 @@ fn f(x: char) -> char {
         part.iter()
             .all(|(span, _)| range.start <= span.start && span.end <= range.end)
     );
+}
+
+/// The syntax of `text` without `‸`, and the offset of `‸`.
+fn at(text: &str) -> (Syntax, usize) {
+    let offset = text.find('‸').expect("the case marks the offset");
+    (parse(&text.replace('‸', "")), offset)
+}
+
+// Each row is a case that a person meets while typing Rust, with `‸` at the offset. Guards against literals and
+// comments whose ends count as inside, a doc comment line break, lifetimes taken for characters, brackets in
+// strings and comments, missing tokens taken for closers, error nodes, token trees of macros, and each rule of
+// section 5 of docs/specs/editing.md.
+#[test]
+fn context_brackets_and_indent_follow_the_code() {
+    let contexts = [
+        ("let s = \"a‸b\";", Context::String),
+        ("let s = \"‸ab\";", Context::String),
+        ("let s = ‸\"ab\";", Context::Code),
+        ("let s = \"ab\"‸;", Context::Code),
+        ("let s = r#\"a \"‸\" b\"#;", Context::String),
+        ("let s = b\"a‸\";", Context::String),
+        ("let s = \"// no comment‸\";", Context::String),
+        ("println!(\"{}‸\", x);", Context::String),
+        ("let c = '‸x';", Context::Char),
+        ("let s: &'a‸ str;", Context::Code),
+        ("x(); // note‸\nfn f() {}", Context::LineComment("//")),
+        ("/// Doc‸\nfn f() {}", Context::LineComment("///")),
+        ("/// Doc\n‸fn f() {}", Context::Code),
+        ("//! Module‸", Context::LineComment("//!")),
+        ("//// Not doc‸", Context::LineComment("//")),
+        ("‸// note", Context::Code),
+        ("/* a /* b */ c‸ */", Context::BlockComment),
+        ("/* a */‸ x", Context::Code),
+    ];
+    for (text, expected) in contexts {
+        let (syntax, offset) = at(text);
+        assert_eq!(syntax.context(offset), expected, "{text}");
+    }
+
+    // The text from the pair to the end, if there is a pair.
+    let matches = [
+        ("fn f() ‸{ g(a) }", Some("}")),
+        ("fn f() { g(a) ‸}", Some("{ g(a) }")),
+        ("fn f() { g‸(a, }", None),
+        ("fn f() ‸{ g(a, }", Some("}")),
+        ("fn f‸() {\n    g(a, ", Some(") {\n    g(a, ")),
+        ("fn f() {\n    g‸(a, ", None),
+        ("let s = \"‸(\";", None),
+        ("let v = vec!‸[1, 2];", Some("];")),
+    ];
+    for (text, expected) in matches {
+        let (syntax, offset) = at(text);
+        let text = text.replace('‸', "");
+        let found = syntax.matching(offset).map(|other| &text[other..]);
+        let expected = expected.map(|rest| &text[text.len() - rest.len()..]);
+        assert_eq!(found, expected, "{text}");
+    }
+
+    // The first character of the new line, and its indent in spaces.
+    let indents = [
+        ("‸", None, 0),
+        ("fn f() {‸}", None, 4),
+        ("fn f() {‸}", Some('}'), 0),
+        ("fn f() {\n    let x = 1;‸\n}", None, 4),
+        ("fn f() {\n    let x = 1; // done\n‸}", Some('}'), 0),
+        ("fn f() {\n    // A note.‸\n}", None, 4),
+        ("fn f() {\n    x(); /* done */‸\n}", None, 4),
+        ("fn f() {\n    let v = items‸\n}", None, 8),
+        ("fn f() {\n    let v = items\n        .iter()‸\n}", None, 8),
+        (
+            "fn f() {\n    let v = items\n        .iter()\n        .count();‸\n}",
+            None,
+            4,
+        ),
+        ("fn f() {\n    match x {\n        A =>‸\n    }\n}", None, 12),
+        (
+            "fn f() {\n    match x {\n        A => 1,‸\n    }\n}",
+            None,
+            8,
+        ),
+        (
+            "fn f() {\n    match x {\n        A => {‸}\n    }\n}",
+            Some('}'),
+            8,
+        ),
+        (
+            "fn f() {\n    if a {\n        b();\n    } else {‸\n}",
+            None,
+            8,
+        ),
+        ("fn f() {\n    if a {\n        b();\n    }‸\n}", None, 4),
+        ("fn f() {\n    g(|x| {‸});\n}", None, 8),
+        ("fn f() {\n    g(|x| {‸});\n}", Some('}'), 4),
+        ("fn f() {\n    let s = S {‸\n}", None, 8),
+        (
+            "fn f() {\n    let s = S {\n        a: 1,‸\n    };\n}",
+            None,
+            8,
+        ),
+        ("fn f() {\n    g(‸)\n}", Some(')'), 4),
+        ("fn f() {\n    g(‸)\n}", Some('}'), 8),
+        ("fn f<T>(t: T)\nwhere‸", None, 4),
+        ("#[derive(Debug)]‸\nstruct S;", None, 0),
+        ("impl S {\n    #[inline]‸\n}", None, 4),
+        ("fn f() {\n    let v = vec![‸];\n}", None, 8),
+        (
+            "fn f() {\n    let v = vec![\n        1, 2,‸\n    ];\n}",
+            None,
+            8,
+        ),
+        ("fn f() {\n    println!(\"{}\",‸\n}", None, 8),
+        ("macro_rules! m {\n    ($x:expr) => {‸\n}", None, 8),
+        ("fn f() {\n    g(a,‸", None, 8),
+        ("fn f() {\n    g(a,\n    h();‸\n}", None, 8),
+        ("fn f() {\n    let s = \"(\";‸\n}", None, 4),
+        ("fn f() {\n}‸", None, 0),
+        ("fn f() {\n    g(\n        a,\n    )‸\n}", None, 4),
+        ("fn f() {\n    g(|| {\n        x();\n    })‸\n}", None, 4),
+        ("fn f() {\n    if a\n        && b‸\n}", None, 8),
+        ("fn f() {\n    if a\n        && b‸\n}", Some('{'), 4),
+    ];
+    for (text, first, expected) in indents {
+        let (syntax, offset) = at(text);
+        assert_eq!(syntax.indent(offset, first), " ".repeat(expected), "{text}");
+    }
+    let (syntax, offset) = at("fn f() {\n\tif a {‸}\n}");
+    assert_eq!(syntax.indent(offset, None), "\t\t");
+    assert_eq!(syntax.indent(offset, Some('}')), "\t");
 }
