@@ -266,7 +266,7 @@ A check compares the file with the disk state that Verstack saw last, on a backg
 | 9 | The last view of a document with unsaved changes closes | Save it. If it still has unsaved changes after that, for any reason (cases 4, 6, 7, 8, 13), ask question Q2. The tab closes only after the save or the answer. | Q2, or nothing. |
 | 10 | The window closes | Wait for running saves. Save all documents of the window. If a document still has unsaved changes after that, for any reason, ask Q3. | Q3, or nothing. |
 | 11 | Verstack quits with ⌘Q | The same as case 10, for one window after another. A Cancel stops the quit. The windows that closed before it stay closed. | Q3 for quit, or nothing. |
-| 12 | macOS ends Verstack without asking it: Quit in the Dock menu, log out, shut down | Verstack can only try to save in 200 ms (GPUI). Documents in cases 4, 6, 7, 8 and 13 lose their changes. Copies of unsaved text for recovery are Later. | Nothing. |
+| 12 | Quit in the Dock menu, log out, shut down | macOS sends the event "quit". Verstack answers it as ⌘Q: it saves, and asks if text would be lost. A log out waits for the answer. If macOS or the person stops the process without this event, the text since the last save is lost. Copies of unsaved text for recovery are Later. | Q3, if text would be lost. |
 | 13 | The file exists but Verstack cannot read it now: not UTF-8 text, too large, no permission to read | Keep the text and the tab. Saves skip it. A later check that can read the file continues with case 3 or 4. | A warning mark on the tab, banner B5. |
 
 #### 5.5 Questions and messages
@@ -402,7 +402,7 @@ From [editor.md](editor.md), section 5:
 | Messages N1, N2 | Kit notifications: a type, a title, a message, one action, a click handler, auto hide on or off, an id to replace or remove one [KN] | all | |
 | Name field for New File | Kit Input inside a dialog or a popover | all | |
 | Open… | GPUI: the native panel to choose folders or files [GP] | all | |
-| Close and quit | GPUI: a window can refuse to close. A handler on quit cannot stop the quit and gets 200 ms. The macOS part of GPUI does not ask the app before macOS ends it [GP] | Q3 for a window and for ⌘Q | No question when macOS ends Verstack (case 12) |
+| Close and quit | GPUI: a window can refuse to close. A handler on quit cannot stop the quit and gets 200 ms. The macOS part of GPUI does not ask the app before macOS ends it [GP] | Q3 for a window and for ⌘Q; our own handler of the event "quit" of macOS | Case 12: the event quits as ⌘Q |
 | Window state | GPUI: the title, the "edited" dot, the file path of the window, an event when the window becomes active or not [GP] | section 1, the checks of 5.2 | |
 | Compare | Kit Diff: a read-only view of a patch | | Compare is Later |
 

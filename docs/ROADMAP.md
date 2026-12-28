@@ -13,6 +13,7 @@ What the next session must know:
 - The owner does not want a light theme. Verstack becomes always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md). This work comes after Find and Replace.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It starts after step 2.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
+- Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 - `rust-toolchain.toml` installs rust-analyzer. In a project without this component, the program `rust-analyzer` in the path is only a link of rustup, and it fails.
@@ -20,7 +21,6 @@ What the next session must know:
 Known limits:
 
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
-- **Lost text:** Quit in the Dock menu, a log out and a shut down end Verstack without a save. ⌘Q and a close of the window save. The repair is in work: Verstack must treat the request of macOS as ⌘Q.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.
 

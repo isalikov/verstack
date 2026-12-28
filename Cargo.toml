@@ -18,6 +18,8 @@ futures = "0.3.34"
 gen-lsp-types = "=0.11.0"
 log = "0.4.35"
 notify = "9.0.1"
+# Already a dependency of GPUI. `app` takes the Apple event of a quit from the Dock with it.
+objc2 = "0.6.5"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The engine and the parser of `regex`, a dependency of GPUI Kit, with the features that `regex` gives them. The
 # engine searches a part of a text and sees the text around it, and its search time grows linearly with the text.

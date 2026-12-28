@@ -2,6 +2,7 @@ mod close;
 mod documents;
 mod keymap;
 mod layout;
+mod macos;
 mod new_file;
 mod split;
 mod tab;
@@ -45,6 +46,8 @@ fn main() {
         // The windows close one after another, and each asks about its unsaved text. Verstack
         // quits when the last window closes.
         cx.on_action(|_: &Quit, cx| close::quit(cx));
+        // Quit in the Dock menu, a log out and a shut down do the same.
+        macos::take_quit_event(close::quit, cx);
         keymap::init(cx);
 
         cx.on_window_closed(|cx, _| {

@@ -7650,6 +7650,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "log",
+ "objc2 0.6.5",
  "tempfile",
  "verstack-editor",
  "verstack-project",
