@@ -29,6 +29,7 @@ const MIN_THUMB: f32 = 24.;
 const MARGIN_COLUMNS: f32 = 3.;
 const MARGIN_LINES: f64 = 1.;
 const MATCHING_BRACKET_OPACITY: f32 = 0.15;
+const EMPTY_MATCH_WIDTH: f32 = 2.;
 
 /// One line as the frame shows it.
 pub(crate) struct LineShape {
@@ -328,6 +329,7 @@ pub(crate) struct Prepaint {
     frame: Rc<Frame>,
     colors: Colors,
     current_line: Option<Bounds<Pixels>>,
+    find: FindMarks,
     selections: Vec<Bounds<Pixels>>,
     /// Behind the bracket at the primary caret and its match.
     brackets: Vec<Bounds<Pixels>>,
@@ -338,6 +340,15 @@ pub(crate) struct Prepaint {
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
+/// Find in the visible lines.
+#[derive(Default)]
+struct FindMarks {
+    scope: Vec<Bounds<Pixels>>,
+    matches: Vec<Bounds<Pixels>>,
+    /// The border of the current match.
+    current: Vec<Bounds<Pixels>>,
+}
+
 #[derive(Clone, Copy)]
 struct Colors {
     background: Hsla,
@@ -346,6 +357,9 @@ struct Colors {
     current_line: Hsla,
     selection: Hsla,
     matching_bracket: Hsla,
+    find_match: Hsla,
+    find_current: Hsla,
+    find_scope: Hsla,
     caret: Hsla,
     control: Hsla,
     scrollbar: Hsla,
@@ -448,9 +462,16 @@ fn layout(
     let primary_line = snapshot.point(primary.caret).line;
     let mut y = editor.scroll.y(&snapshot, height);
     if editor.autoscroll {
-        let top = (primary_line as f64 - MARGIN_LINES) * height as f64;
-        let bottom = (primary_line as f64 + 1. + MARGIN_LINES) * height as f64 - view_height as f64;
-        y = y.max(bottom).min(top.max(0.));
+        let line_top = primary_line as f64 * height as f64;
+        let hidden = line_top < y || line_top + height as f64 > y + view_height as f64;
+        if editor.center && hidden {
+            y = line_top + (height - view_height) as f64 / 2.;
+        } else {
+            let top = (primary_line as f64 - MARGIN_LINES) * height as f64;
+            let bottom =
+                (primary_line as f64 + 1. + MARGIN_LINES) * height as f64 - view_height as f64;
+            y = y.max(bottom).min(top.max(0.));
+        }
     }
     editor.scroll.set_y(y, &snapshot, height, view_height);
     let first_line = editor.scroll.top_line(&snapshot);
@@ -472,6 +493,7 @@ fn layout(
             .min((x - margin).max(px(0.)));
         editor.scroll.left = f32::from(left);
         editor.autoscroll = false;
+        editor.center = false;
     }
     let widest = cell * buffer.widest() as f32;
     let max_left = (widest + cell * MARGIN_COLUMNS - view_width).max(px(0.));
@@ -600,6 +622,37 @@ fn layout(
         selections.extend(parts(start, end));
     }
 
+    // A bar 2 px wide at an offset of a visible line, as for an empty match.
+    let bar = |offset: usize| {
+        (visible_range.start <= offset && offset <= visible_range.end).then(|| {
+            let shape = frame
+                .shape(snapshot.point(offset).line)
+                .expect("a visible line");
+            let x = frame.line_left() + shape.x(offset, &snapshot, columns, cell);
+            Bounds::new(
+                point(x, frame.line_top(shape.line)),
+                size(px(EMPTY_MATCH_WIDTH), line_height),
+            )
+        })
+    };
+    let marked_range = |range: &Range<usize>| {
+        if range.is_empty() {
+            bar(range.start).into_iter().collect()
+        } else {
+            parts(range.start, range.end)
+        }
+    };
+    let (marks, ask) = editor.find_marks(visible_range.clone()).unzip();
+    let mut find = FindMarks::default();
+    if let Some(marks) = &marks {
+        find.scope = marks
+            .scope
+            .as_ref()
+            .map_or_else(Vec::new, |scope| parts(scope.start, scope.end));
+        find.matches = marks.matches.iter().flat_map(marked_range).collect();
+        find.current = marks.current.as_ref().map_or_else(Vec::new, marked_range);
+    }
+
     let brackets = pairs::matching(&snapshot, buffer.code(), primary.caret)
         .into_iter()
         .flatten()
@@ -688,6 +741,9 @@ fn layout(
         // The theme of the kit has no colour for it. The caret colour is dark on a light theme and light on a
         // dark one, and differs from the blue of a selection.
         matching_bracket: style.caret.opacity(MATCHING_BRACKET_OPACITY),
+        find_match: style.find_match,
+        find_current: style.find_current,
+        find_scope: style.find_scope,
         caret: style.caret,
         control: style.line_number,
         scrollbar: style.scrollbar,
@@ -695,12 +751,14 @@ fn layout(
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
+    editor.find_frame(ask.flatten(), &snapshot, cx);
     Prepaint {
         hitbox,
         text_hitbox,
         frame,
         colors,
         current_line,
+        find,
         selections,
         brackets,
         underlines,
@@ -753,6 +811,12 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         bounds: frame.text_bounds,
     };
     window.with_content_mask(Some(mask), |window| {
+        for bounds in &prepaint.find.scope {
+            window.paint_quad(fill(*bounds, colors.find_scope));
+        }
+        for bounds in &prepaint.find.matches {
+            window.paint_quad(fill(*bounds, colors.find_match));
+        }
         for bounds in &prepaint.selections {
             window.paint_quad(fill(*bounds, colors.selection));
         }
@@ -775,6 +839,9 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         }
         for bounds in &prepaint.underlines {
             window.paint_quad(fill(*bounds, colors.text));
+        }
+        for bounds in &prepaint.find.current {
+            window.paint_quad(outline(*bounds, colors.find_current, BorderStyle::Solid));
         }
         for bounds in &prepaint.carets {
             window.paint_quad(fill(*bounds, colors.caret));

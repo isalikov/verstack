@@ -11,6 +11,10 @@ use gpui_kit::{
 use verstack_syntax::plain_selection_steps;
 use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId, Version};
 
+mod find;
+
+pub use find::{CloseFind, FindState, Notice, Seed};
+
 use crate::{
     KEY_CONTEXT,
     actions::*,
@@ -49,6 +53,14 @@ pub struct Editor {
     pub(crate) scroll: Scroll,
     /// Scroll to the primary caret in the next frame.
     pub(crate) autoscroll: bool,
+    /// With `autoscroll`: if the primary caret is not visible, scroll its line to the middle.
+    pub(crate) center: bool,
+    /// The search of the find bar, while the bar is open.
+    find: Option<find::Session>,
+    /// The occurrences that ⌃G added.
+    chain: Option<find::Chain>,
+    /// A search that selects when it ends: ⌃G, ⌘⌃G, ⌘G with the bar closed.
+    pick: Option<find::Job>,
     mouse: Option<MouseSelection>,
     scrollbar_drag: Option<Pixels>,
     /// The geometry of the last frame.
@@ -119,6 +131,10 @@ impl Editor {
             pairs: Remembered::default(),
             scroll: Scroll::default(),
             autoscroll: false,
+            center: false,
+            find: None,
+            chain: None,
+            pick: None,
             mouse: None,
             scrollbar_drag: None,
             frame: None,
@@ -168,6 +184,7 @@ impl Editor {
         self.grouping.end();
         self.pairs.clear();
         self.mouse = None;
+        self.follow_find(cx);
     }
 
     fn snapshot(&self, cx: &App) -> Snapshot {
@@ -194,6 +211,7 @@ impl Editor {
         self.grouping.end();
         self.mouse = None;
         self.autoscroll = true;
+        self.center = false;
         self.restart_blink(cx);
         cx.notify();
     }
@@ -262,6 +280,9 @@ impl Editor {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.escape_find(cx) {
+            return;
+        }
         let primary = *self.selections.primary();
         let kept = if self.selections.all().len() > 1 {
             primary
@@ -366,9 +387,11 @@ impl Editor {
             let snapshot = self.snapshot(cx);
             self.scroll.move_through(&changed.patches, &snapshot);
             self.version = snapshot.version();
+            self.follow_find(cx);
         }
         self.mouse = None;
         self.autoscroll = true;
+        self.center = false;
         self.restart_blink(cx);
         true
     }
@@ -655,6 +678,7 @@ impl Editor {
         };
         let snapshot = self.snapshot(cx);
         self.version = snapshot.version();
+        self.follow_find(cx);
         self.pairs.clear();
         let selections = match reverted.selections {
             Some(stored) => stored,
@@ -841,6 +865,7 @@ impl Editor {
         };
         let target = self.unit_at(unit, event.position, window, cx);
         self.select(Selections::new(vec![span(&origin, &target)], 0), cx);
+        self.click_find();
         self.mouse = Some(MouseSelection {
             unit,
             origin,
@@ -1086,6 +1111,9 @@ impl Render for Editor {
             MoveLineDown => |this, cx| this.move_lines(true, cx);
             StartNewLine => |this, cx| this.start_new_line(cx);
             JoinLines => |this, cx| this.join_lines(cx);
+            AddSelectionForNextOccurrence => |this, cx| this.add_next_occurrence(cx);
+            UnselectOccurrence => |this, cx| this.unselect_occurrence(cx);
+            SelectAllOccurrences => |this, cx| this.select_all_occurrences(cx);
         )
         .child(EditorElement {
             editor: cx.entity(),

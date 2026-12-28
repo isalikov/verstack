@@ -8,9 +8,9 @@
 
 What the next session must know:
 
-- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts. Done: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`. In work: Find and Replace in `editor` and `app`.
+- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts, and all are done: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`. Left: Undo, Redo, Cut, Copy, Paste and Select All in the menu Edit.
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done, except one repair in work: an install of a toolchain must continue when the window closes. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
-- The owner does not want a light theme. Verstack becomes always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md). This work comes after Find and Replace.
+- The owner does not want a light theme. Verstack becomes always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md). This is in work now.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It begins with one rule of language-server.md, section 4: hold the edits while rust-analyzer indexes. Without it, a person who types at once gets no answers.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.

@@ -24,6 +24,7 @@ use verstack_syntax::Highlight;
 
 use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
+use crate::find_bar;
 use crate::layout::{Layout, Node, Side, SplitId};
 use crate::new_file::{self, Kind};
 use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, TrustProject};
@@ -92,6 +93,8 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     pub documents: Entity<Documents>,
     pub questions: Questions,
+    /// The last search of the window, for the find bars of its tabs.
+    find: find_bar::Memory,
     /// The close of the window while it runs.
     pub closing: Option<Shared<Task<bool>>>,
     /// The window shows only this text: an empty start, or a path that cannot open.
@@ -167,6 +170,7 @@ impl Workspace {
             focus_handle,
             documents: cx.new(|_| Documents::default()),
             questions: Questions::default(),
+            find: find_bar::Memory::default(),
             closing: None,
             notice: None,
             tool_window: None,
@@ -523,8 +527,8 @@ impl Workspace {
                 cx.new(|cx| Editor::new(buffer, style, window, cx))
             }
         };
-        let questions = self.questions.clone();
-        cx.new(|cx| Tab::new(path, file, editor, questions, window, cx))
+        let (questions, find) = (self.questions.clone(), self.find.clone());
+        cx.new(|cx| Tab::new(path, file, editor, questions, find, window, cx))
     }
 
     /// Puts a new tab into the split, right of its active tab, or in the place of message B4 of the
@@ -709,8 +713,8 @@ impl Workspace {
             editor.clone(),
         );
         let editor = editor.update(cx, |editor, cx| editor.split(window, cx));
-        let questions = self.questions.clone();
-        let new = cx.new(|cx| Tab::new(path, file, editor, questions, window, cx));
+        let (questions, find) = (self.questions.clone(), self.find.clone());
+        let new = cx.new(|cx| Tab::new(path, file, editor, questions, find, window, cx));
         self.layout.add_split(id, side, new.clone());
         self.watch_tab(&new, window, cx);
         self.activate(&new, true, window, cx);
@@ -1197,6 +1201,9 @@ fn editor_style(cx: &App) -> EditorStyle {
         current_line_number: editor.editor_active_line_number.unwrap_or(theme.foreground),
         caret: theme.caret,
         scrollbar: theme.scrollbar_thumb,
+        find_match: theme.warning.opacity(0.3),
+        find_current: theme.warning,
+        find_scope: theme.info.opacity(0.08),
         highlights: kinds
             .into_iter()
             .filter_map(|(kind, names)| Some((kind, syntax(names)?)))

@@ -129,7 +129,9 @@ impl Search {
     /// The matches in `scope`, at most `limit` of them. `None` if `stop` became true.
     ///
     /// A match has only text of the scope, and it is as long as the scope lets it be. The text around the scope
-    /// counts only for `^`, `$` and word checks. An empty match never starts where the match before it ends.
+    /// counts only for `^`, `$` and word checks. An empty match never starts where the match before it ends. An
+    /// empty match at the end of a scope that ends after a line break does not count: it is on the next line, which
+    /// the scope does not touch. So `^` in four selected lines finds four line starts.
     pub fn find_all(
         &self,
         text: &str,
@@ -165,6 +167,21 @@ impl Search {
         check(text, offset);
         self.scan(text, scope, stop)
             .find(|range| range.start > offset || (range.start == offset && !range.is_empty()))
+            .filter(|_| !stop.load(Ordering::Relaxed))
+    }
+
+    /// The first match of [`Search::find_all`] that starts at or after `offset`, also an empty one at `offset`: the
+    /// first match from the origin of a search. `None` also if `stop` became true.
+    pub fn find_from(
+        &self,
+        text: &str,
+        scope: Range<usize>,
+        offset: usize,
+        stop: &AtomicBool,
+    ) -> Option<Range<usize>> {
+        check(text, offset);
+        self.scan(text, scope, stop)
+            .find(|range| range.start >= offset)
             .filter(|_| !stop.load(Ordering::Relaxed))
     }
 
@@ -301,6 +318,7 @@ impl Search {
             sides: self.sides,
             text,
             at: scope.start,
+            start: scope.start,
             end: scope.end,
             last_end: None,
             stop,
@@ -348,6 +366,7 @@ struct Scan<'a> {
     text: &'a str,
     /// Where the next search starts.
     at: usize,
+    start: usize,
     end: usize,
     last_end: Option<usize>,
     stop: &'a AtomicBool,
@@ -381,6 +400,13 @@ impl Iterator for Scan<'_> {
             if found.is_empty() && Some(found.end) == self.last_end {
                 self.at = found.start + 1;
                 continue;
+            }
+            if found.is_empty()
+                && found.start == self.end
+                && self.start < self.end
+                && self.text[..self.end].ends_with('\n')
+            {
+                break;
             }
             self.at = found.end;
             self.last_end = Some(found.end);

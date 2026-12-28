@@ -15,6 +15,12 @@ pub struct EditorStyle {
     pub current_line_number: Hsla,
     pub caret: Hsla,
     pub scrollbar: Hsla,
+    /// Behind each match of Find while the bar is open.
+    pub find_match: Hsla,
+    /// The border of the current match.
+    pub find_current: Hsla,
+    /// Behind the scope of In Selection.
+    pub find_scope: Hsla,
     /// A kind without a colour has the colour of `text`.
     pub highlights: HashMap<Highlight, Hsla>,
     /// Use a monospace font: the remembered column counts cells.

@@ -1,5 +1,6 @@
 mod close;
 mod documents;
+mod find_bar;
 mod keymap;
 mod layout;
 mod macos;
@@ -19,7 +20,7 @@ use gpui_kit::*;
 
 use crate::workspace::{Quit, Start, Workspace};
 
-gpui_kit::assets::icon_assets!(MoreIcons, [Lock]);
+gpui_kit::assets::icon_assets!(MoreIcons, [Lock, Regex, SquareDashedText]);
 
 /// The icons of the kit, and the ones that the kit does not bundle by default.
 struct Assets;

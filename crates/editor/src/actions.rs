@@ -57,6 +57,12 @@ gpui_kit::actions!(
         /// A new line below the caret line, which does not change.
         StartNewLine,
         JoinLines,
+        /// ⌃G: the word at the caret, then the next occurrence of the selection.
+        AddSelectionForNextOccurrence,
+        /// ⌃⇧G: removes the selection that ⌃G added last.
+        UnselectOccurrence,
+        /// ⌘⌃G.
+        SelectAllOccurrences,
         /// Opens the panel of emoji and symbols of the system.
         ShowCharacterPalette,
     ]

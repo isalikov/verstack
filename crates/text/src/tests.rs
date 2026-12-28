@@ -1059,7 +1059,10 @@ proptest! {
             .build(&model)
             .unwrap();
         let find = |scope: Range<usize>| -> Vec<Range<usize>> {
-            model.find_iter(Input::new(&text).span(scope)).map(|m| m.range()).collect()
+            let next_line = |m: &Range<usize>| {
+                m.is_empty() && m.start == scope.end && scope.start < scope.end && text[..scope.end].ends_with('\n')
+            };
+            model.find_iter(Input::new(&text).span(scope.clone())).map(|m| m.range()).filter(|m| !next_line(m)).collect()
         };
         let stop = AtomicBool::new(false);
         let all = 0..text.len();
@@ -1082,7 +1085,8 @@ proptest! {
 
 /// Mistakes: the search cuts the text at the scope, so that `^` matches at its start, `$` at its end, and a cut
 /// word counts as a whole word. Spaces at the end of the last selected line stay, because their match runs into
-/// the next line and crosses the end of the scope.
+/// the next line and crosses the end of the scope. `^` in selected lines also finds the start of the line after
+/// them.
 #[test]
 fn a_scope_keeps_the_text_around_it() {
     assert_eq!(
@@ -1102,6 +1106,10 @@ fn a_scope_keeps_the_text_around_it() {
     assert_eq!(
         found(&query(r"\w+$", true, true, false), text, 0..5),
         ["cd"]
+    );
+    assert_eq!(
+        found(&query("^", true, true, false), "a\nb\nc", 0..4),
+        ["", ""]
     );
     assert!(found(&query("c", false, true, true), text, 3..4).is_empty());
     assert_eq!(found(&query("c", false, true, false), text, 3..4), ["c"]);

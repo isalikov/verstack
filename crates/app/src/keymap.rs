@@ -4,6 +4,7 @@
 use gpui_kit::*;
 use verstack_editor::actions as editor;
 
+use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
 use crate::new_file;
 use crate::services::{CompareTextWithRustAnalyzer, TrustProject};
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
@@ -36,6 +37,7 @@ pub fn init(cx: &mut App) {
     bind_tree_keys(cx);
     bind_new_keys(cx);
     bind_editor_keys(cx);
+    bind_find_keys(cx);
     cx.set_menus([
         Menu::new("Verstack").items([MenuItem::action("Quit Verstack", Quit)]),
         // Open… has no key: ⌘O is Go to Class in the JetBrains keymap (decision 2).
@@ -53,6 +55,17 @@ pub fn init(cx: &mut App) {
         ]),
         // Section 3 of `docs/specs/editing.md`, as JetBrains has it.
         Menu::new("Edit").items([
+            MenuItem::action("Find…", find_bar::Find),
+            MenuItem::action("Replace…", find_bar::Replace),
+            MenuItem::action("Find Next", find_bar::FindNext),
+            MenuItem::action("Find Previous", find_bar::FindPrevious),
+            MenuItem::separator(),
+            MenuItem::action(
+                "Add Selection for Next Occurrence",
+                editor::AddSelectionForNextOccurrence,
+            ),
+            MenuItem::action("Select All Occurrences", editor::SelectAllOccurrences),
+            MenuItem::separator(),
             MenuItem::action(
                 "Duplicate Line or Selection",
                 editor::DuplicateLineOrSelection,
@@ -179,5 +192,37 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("alt-shift-down", editor::MoveLineDown, context),
         KeyBinding::new("shift-enter", editor::StartNewLine, context),
         KeyBinding::new("ctrl-shift-j", editor::JoinLines, context),
+        // Section 1.11 of `docs/specs/editing.md`.
+        KeyBinding::new("ctrl-g", editor::AddSelectionForNextOccurrence, context),
+        KeyBinding::new("ctrl-shift-g", editor::UnselectOccurrence, context),
+        KeyBinding::new("ctrl-cmd-g", editor::SelectAllOccurrences, context),
+    ]);
+}
+
+/// Section 1.1 of `docs/specs/editing.md`. The keys of a field are bound below the context of the input of the kit,
+/// so that they win over its own ⏎, ↑, ↓, ⇥ and ⎋.
+fn bind_find_keys(cx: &mut App) {
+    let field = Some("FindField > Input");
+    let replace = Some("ReplaceField > Input");
+    let input = Some("FindBar > Input");
+    let bar = Some(FIND_BAR);
+    cx.bind_keys([
+        // The tab handles these, so they work in the text and in the bar.
+        KeyBinding::new("cmd-f", find_bar::Find, None),
+        KeyBinding::new("cmd-r", find_bar::Replace, None),
+        KeyBinding::new("cmd-g", find_bar::FindNext, None),
+        KeyBinding::new("cmd-shift-g", find_bar::FindPrevious, None),
+        KeyBinding::new("enter", find_bar::FindNext, field),
+        KeyBinding::new("down", find_bar::FindNext, field),
+        KeyBinding::new("shift-enter", find_bar::FindPrevious, field),
+        KeyBinding::new("up", find_bar::FindPrevious, field),
+        KeyBinding::new("enter", find_bar::ReplaceMatch, replace),
+        KeyBinding::new("tab", find_bar::NextField, input),
+        KeyBinding::new("escape", find_bar::Close, input),
+        KeyBinding::new("escape", find_bar::Close, bar),
+        KeyBinding::new("cmd-alt-enter", find_bar::ReplaceAll, bar),
+        KeyBinding::new("ctrl-alt-c", find_bar::ToggleMatchCase, bar),
+        KeyBinding::new("ctrl-alt-w", find_bar::ToggleWords, bar),
+        KeyBinding::new("ctrl-alt-x", find_bar::ToggleRegex, bar),
     ]);
 }

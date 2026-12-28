@@ -521,6 +521,9 @@ fn style() -> EditorStyle {
         current_line_number: Hsla::default(),
         caret: Hsla::default(),
         scrollbar: Hsla::default(),
+        find_match: Hsla::default(),
+        find_current: Hsla::default(),
+        find_scope: Hsla::default(),
         highlights: HashMap::new(),
         font: font("Menlo"),
         font_size: px(13.),
@@ -934,3 +937,4 @@ fn each_transaction_emits_its_text_before_and_after() {
 }
 
 mod editing;
+mod find;

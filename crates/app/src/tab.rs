@@ -1,17 +1,20 @@
-//! One tab: a view of a file, with its banners and marks, or message B4 for a file that cannot open. Two tabs in two
-//! splits can show one file. Sections 3, 4, 5.5 and 6 of `docs/specs/window.md`.
+//! One tab: a view of a file, with its banners, marks and find bar, or message B4 for a file that cannot open. Two tabs
+//! in two splits can show one file. Sections 3, 4, 5.5 and 6 of `docs/specs/window.md`, and the find bar of
+//! `docs/specs/editing.md`.
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{AskUndoReload, Editor, EditorStyle};
+use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Notice};
 use verstack_text::StepId;
 
 use crate::close::Questions;
 use crate::documents::{Disk, FileState, OpenFile};
+use crate::find_bar::{self, FindBar, Memory};
 
 /// Close Tab of banner B2: the window closes the tab on its usual path.
 pub struct Close;
@@ -23,6 +26,10 @@ pub struct Tab {
     /// A close of the tab waits for a save or an answer. A second close does nothing, and an open that shows the
     /// tab again stops the close.
     pub closing: bool,
+    /// The find bar, while it is open.
+    find: Option<Entity<FindBar>>,
+    /// The last search of the window.
+    memory: Memory,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -44,10 +51,17 @@ impl Tab {
         file: Entity<OpenFile>,
         editor: Entity<Editor>,
         questions: Questions,
+        memory: Memory,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, _: &CloseFind, window, cx| {
+                this.close_find(window, cx)
+            }),
+            cx.subscribe_in(&editor, window, |_, _, notice: &Notice, window, cx| {
+                window.push_notification(Notification::warning(notice.0.clone()), cx)
+            }),
             cx.subscribe_in(
                 &editor,
                 window,
@@ -62,6 +76,8 @@ impl Tab {
             path,
             content: Content::File { file, editor },
             closing: false,
+            find: None,
+            memory,
             _subscriptions: subscriptions,
         }
     }
@@ -71,6 +87,8 @@ impl Tab {
             path,
             content: Content::Failed(reason),
             closing: false,
+            find: None,
+            memory: Memory::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -125,7 +143,57 @@ impl Tab {
                 .read(cx)
                 .focus_handle(cx)
                 .contains_focused(window, cx)
-        })
+        }) || self
+            .find
+            .as_ref()
+            .is_some_and(|bar| bar.read(cx).contains_focus(window, cx))
+    }
+
+    /// ⌘F and ⌘R. An open bar switches its mode and takes the new seed.
+    fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else {
+            return;
+        };
+        let seed = editor.update(cx, |editor, cx| editor.find_seed(cx));
+        let memory = self.memory.clone();
+        let bar = self
+            .find
+            .get_or_insert_with(|| cx.new(|cx| FindBar::new(editor, memory, window, cx)))
+            .clone();
+        bar.update(cx, |bar, cx| bar.open(seed, replace, window, cx));
+        cx.notify();
+    }
+
+    /// ⌘G and ⌘⇧G, also ⏎ and ⇧⏎ in the find field. With the bar closed they use the last search of the window, and
+    /// without one they open the bar.
+    fn find_step(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else {
+            return;
+        };
+        let query = self.memory.query();
+        if self.find.is_none() && query.is_none() {
+            self.open_find(false, window, cx);
+            return;
+        }
+        editor.update(cx, |editor, cx| {
+            if next {
+                editor.find_next(query, cx)
+            } else {
+                editor.find_previous(query, cx)
+            }
+        });
+    }
+
+    /// ⎋ or the close button: the highlights go, the selection stays, and the text gets the focus.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_none() {
+            return;
+        }
+        if let Some(editor) = self.editor() {
+            editor.update(cx, |editor, cx| editor.close_find(cx));
+        }
+        self.focus(window, cx);
+        cx.notify();
     }
 
     pub fn set_style(&self, style: &EditorStyle, cx: &mut App) {
@@ -340,7 +408,25 @@ impl Render for Tab {
         };
         v_flex()
             .size_full()
+            .on_action(
+                cx.listener(|this, _: &find_bar::Find, window, cx| {
+                    this.open_find(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &find_bar::Replace, window, cx| {
+                this.open_find(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &find_bar::FindNext, window, cx| {
+                this.find_step(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &find_bar::FindPrevious, window, cx| {
+                this.find_step(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &find_bar::Close, window, cx| this.close_find(window, cx)),
+            )
             .children(self.banners(&file, cx))
+            .children(self.find.clone())
             .child(div().flex_1().min_h_0().child(editor))
             .into_any_element()
     }
