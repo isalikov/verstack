@@ -32,7 +32,7 @@ struct Line {
 }
 
 /// ⌘/: comments the touched lines of all carets, or uncomments them if all that are not blank are commented. `None`
-/// in a file without a language.
+/// in a file without a language or without line comments.
 pub(crate) fn toggle(
     snapshot: &Snapshot,
     columns: &Columns,
@@ -40,6 +40,7 @@ pub(crate) fn toggle(
     selections: &Selections,
 ) -> Option<Transaction> {
     let tokens = code.tokens?;
+    let line_comment = tokens.line_comment?;
     let numbers = touched_lines(snapshot, selections);
     let mut lines = Vec::with_capacity(numbers.len());
     // The common whitespace of the lines that are not blank, for each block of lines that follow one another.
@@ -48,7 +49,7 @@ pub(crate) fn toggle(
     for_each_line(snapshot, &numbers, |start, text| {
         let number = *numbers_iter.next().expect("one call for each line");
         let indent = text.len() - text.trim_start_matches(is_blank).len();
-        let kind = kind(&text[indent..], tokens);
+        let kind = kind(&text[indent..], line_comment, tokens);
         if lines
             .last()
             .is_none_or(|last: &Line| last.number + 1 != number)
@@ -76,7 +77,7 @@ pub(crate) fn toggle(
         && lines
             .iter()
             .all(|line| matches!(line.kind, Kind::Blank | Kind::Commented { .. }));
-    let marker = format!("{} ", tokens.line_comment);
+    let marker = format!("{line_comment} ");
     let mut edits = Vec::new();
     for (b, &(first, ref common)) in blocks.iter().enumerate() {
         let end = blocks.get(b + 1).map_or(lines.len(), |&(next, _)| next);
@@ -165,11 +166,10 @@ pub(crate) fn toggle(
 }
 
 /// The kind of a line from its first character that is not whitespace.
-fn kind(text: &str, tokens: &Tokens) -> Kind {
+fn kind(text: &str, marker: &str, tokens: &Tokens) -> Kind {
     if text.is_empty() {
         return Kind::Blank;
     }
-    let marker = tokens.line_comment;
     if !text.starts_with(marker) || is_doc_comment(text, tokens) {
         return Kind::Code;
     }

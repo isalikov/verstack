@@ -1,14 +1,15 @@
-//! The indent from the syntax: ⏎, paste and ⌫ in the whitespace of a line. Section 5 of `docs/specs/editing.md`.
-//! Each function needs a tree of the current text; without one the rules of stage 1 apply.
+//! The indent from the syntax: ⏎, paste and ⌫ in the whitespace of a line. Section 5 of `docs/specs/editing.md`, and
+//! for other languages section 5 of `docs/specs/languages.md`. Each function needs a tree of the current text;
+//! without one the rules of stage 1 apply.
 
 use std::borrow::Cow;
 
-use verstack_syntax::{Context, Syntax};
+use verstack_syntax::{Context, Language, Syntax};
 use verstack_text::{Selections, Snapshot};
 
 use crate::{
     columns::{TAB_WIDTH, width},
-    commands::{Caret, Code, INDENT, Replacement, Transaction, enter_at, range, replace},
+    commands::{Caret, Code, Replacement, Transaction, enter_at, range, replace},
     motion::{is_blank, leading_end},
 };
 
@@ -27,7 +28,8 @@ pub(crate) fn line_indent(
 }
 
 /// ⏎ at each caret. In code the new line gets the indent from the syntax; in a string only a line break comes; in a
-/// line comment the comment goes on.
+/// line comment the comment goes on. After a list item of YAML or Markdown a new item starts, and on an empty item
+/// the marker goes.
 pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) -> Transaction {
     let (Some(syntax), Some(tokens)) = (code.syntax, code.tokens) else {
         return crate::commands::enter(snapshot, selections);
@@ -43,15 +45,35 @@ pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) ->
             snapshot.text(line.start..indent_end).into_owned()
         };
         match syntax.context(range.start) {
+            // A YAML scalar goes on at the indent of its line: a line with less indent ends a block scalar.
+            Context::String if code.language == Some(Language::Yaml) => {
+                return Replacement::new(range, format!("\n{}", line_whitespace()));
+            }
             Context::String => return Replacement::new(range, "\n"),
             Context::BlockComment => return enter_at(snapshot, selection),
-            Context::LineComment(marker) if end < end_line.end || marker != tokens.line_comment => {
+            Context::LineComment(marker)
+                if end < end_line.end || Some(marker) != tokens.line_comment =>
+            {
                 return Replacement::new(
                     range.start..end,
                     format!("\n{}{marker} ", line_whitespace()),
                 );
             }
             _ => {}
+        }
+        if let Some(item) = syntax.item(range.start)
+            && item.marker.end <= range.start
+            && end == end_line.end
+        {
+            if leading_end(snapshot, &(item.marker.end..range.start), is_blank) == range.start {
+                return Replacement::new(line.start..end, item.outer);
+            }
+            if let Some(next) = item.next {
+                return Replacement::new(range.start..end, format!("\n{next}"));
+            }
+        }
+        if code.language == Some(Language::Markdown) {
+            return enter_at(snapshot, selection);
         }
         // In the indent the line keeps its indent, as in stage 1.
         if leading_end(snapshot, &(line.start..range.start), is_blank) == range.start {
@@ -71,7 +93,7 @@ pub(crate) fn enter(snapshot: &Snapshot, code: Code, selections: &Selections) ->
             let unit = if whitespace.ends_with('\t') {
                 "\t"
             } else {
-                INDENT
+                syntax.indent_unit()
             };
             let text = format!("\n{whitespace}{unit}\n{whitespace}");
             return Replacement {
@@ -119,7 +141,8 @@ pub(crate) fn pasted<'a>(
     line: usize,
     text: &'a str,
 ) -> Cow<'a, str> {
-    let Some(syntax) = code.syntax else {
+    // Where the indent is a part of the meaning, a paste keeps it.
+    let Some(syntax) = code.syntax.filter(|_| !code.indent_means()) else {
         return Cow::Borrowed(text);
     };
     let body = text.strip_suffix('\n').unwrap_or(text);

@@ -10,25 +10,70 @@ use std::ops::Range;
 use tree_sitter::{Node, Tree};
 use verstack_text::Snapshot;
 
-/// The tokens of a language that the editor needs without a tree.
+use crate::Language;
+
+/// The tokens of a language that the editor needs without a tree. The table is in `docs/specs/languages.md`,
+/// section 5.
 #[derive(Debug)]
 pub struct Tokens {
-    pub line_comment: &'static str,
+    /// `None`: ⌘/ does nothing.
+    pub line_comment: Option<&'static str>,
     /// A longer run of `/` than in these markers makes a normal comment.
     pub doc_comments: &'static [&'static str],
     /// Each opener with its closer.
     pub brackets: &'static [(char, char)],
+    /// The quotes that pair and surround a selection.
     pub quotes: &'static [char],
+    /// The characters that only surround a selection, as `*` in Markdown.
+    pub surround: &'static [char],
     /// The words that can come right before the `"` of a string, as in `br"…"`.
     pub string_prefixes: &'static [&'static str],
+    /// `'` also starts a lifetime or a label, so it pairs only after `(`, `[`, `{`, `=` or `|`. Else it pairs by the
+    /// rule of `"`.
+    pub lifetimes: bool,
 }
 
+const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}')];
+
 pub(crate) static RUST: Tokens = Tokens {
-    line_comment: "//",
+    line_comment: Some("//"),
     doc_comments: &["///", "//!"],
-    brackets: &[('(', ')'), ('[', ']'), ('{', '}')],
+    brackets: BRACKETS,
     quotes: &['"', '\''],
+    surround: &[],
     string_prefixes: &["r", "b", "br", "c", "cr"],
+    lifetimes: true,
+};
+
+pub(crate) static JSON: Tokens = PLAIN;
+
+/// Brackets and `"`, as in JSON.
+const PLAIN: Tokens = Tokens {
+    line_comment: None,
+    doc_comments: &[],
+    brackets: BRACKETS,
+    quotes: &['"'],
+    surround: &[],
+    string_prefixes: &[],
+    lifetimes: false,
+};
+
+pub(crate) static JSON_WITH_COMMENTS: Tokens = Tokens {
+    line_comment: Some("//"),
+    ..PLAIN
+};
+
+pub(crate) static TOML_AND_YAML: Tokens = Tokens {
+    line_comment: Some("#"),
+    quotes: &['"', '\''],
+    ..PLAIN
+};
+
+/// Prose has apostrophes, so no quote pairs.
+pub(crate) static MARKDOWN: Tokens = Tokens {
+    quotes: &[],
+    surround: &['"', '\'', '`', '*', '_'],
+    ..PLAIN
 };
 
 /// The kind of text at an offset.
@@ -39,7 +84,7 @@ pub enum Context {
     String,
     /// In a character literal.
     Char,
-    /// In a line comment or at the end of its line, with its marker: `//`, `///` or `//!`.
+    /// In a line comment or at the end of its line, with its marker: `//`, `///`, `//!` or `#`.
     LineComment(&'static str),
     BlockComment,
 }
@@ -54,7 +99,12 @@ const UNIT: &str = "    ";
 /// Columns between tab stops, as in the editor.
 const TAB_WIDTH: usize = 4;
 
-pub(crate) fn context(tree: &Tree, snapshot: &Snapshot, offset: usize) -> Context {
+pub(crate) fn context(
+    language: Language,
+    tree: &Tree,
+    snapshot: &Snapshot,
+    offset: usize,
+) -> Context {
     let Some(before) = offset.checked_sub(1) else {
         return Context::Code;
     };
@@ -63,18 +113,37 @@ pub(crate) fn context(tree: &Tree, snapshot: &Snapshot, offset: usize) -> Contex
     for _ in 0..3 {
         let Some(n) = node else { break };
         let inside = n.start_byte() < offset && offset < n.end_byte();
-        match n.kind() {
-            "string_literal" | "raw_string_literal" if inside => return Context::String,
-            "char_literal" if inside => return Context::Char,
-            "block_comment" if inside => return Context::BlockComment,
-            // A doc comment has its line break, and a plain one does not.
-            "line_comment"
-                if n.start_byte() < offset
-                    && offset <= snapshot.line_range(snapshot.point(n.start_byte()).line).end =>
+        // A doc comment has its line break, and a plain one does not.
+        let in_line = || {
+            n.start_byte() < offset
+                && offset <= snapshot.line_range(snapshot.point(n.start_byte()).line).end
+        };
+        let found = match (language, n.kind()) {
+            (Language::Rust, "string_literal" | "raw_string_literal")
+            | (Language::Json | Language::JsonWithComments | Language::Toml, "string")
+            | (Language::Yaml, "double_quote_scalar" | "single_quote_scalar" | "block_scalar")
+                if inside =>
             {
-                return Context::LineComment(marker(n));
+                Some(Context::String)
             }
-            _ => {}
+            (Language::Rust, "char_literal") if inside => Some(Context::Char),
+            (Language::Rust, "block_comment") if inside => Some(Context::BlockComment),
+            (Language::Rust, "line_comment") if in_line() => Some(Context::LineComment(marker(n))),
+            (Language::Json | Language::JsonWithComments, "comment") => {
+                let start = n.start_byte();
+                match snapshot.text(start..snapshot.clip(start + 2)) == "//" {
+                    true if in_line() => Some(Context::LineComment("//")),
+                    false if inside => Some(Context::BlockComment),
+                    _ => None,
+                }
+            }
+            (Language::Toml | Language::Yaml, "comment") if in_line() => {
+                Some(Context::LineComment("#"))
+            }
+            _ => None,
+        };
+        if let Some(context) = found {
+            return context;
         }
         node = n.parent();
     }
@@ -153,6 +222,17 @@ fn pair(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
         more = cursor.goto_next_sibling();
     }
     let open = open?;
+    // A TOML table holds its pairs after the `]` of its header.
+    if node.kind() == "table" {
+        for _ in 0..3 {
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+            if bracket(cursor.node()).is_some_and(|(_, opens)| !opens) {
+                return Some((open, cursor.node()));
+            }
+        }
+    }
     cursor.reset(node);
     cursor.goto_last_child();
     for _ in 0..4 {
@@ -326,25 +406,9 @@ pub(crate) fn indent(
     offset: usize,
     first: Option<char>,
 ) -> String {
-    let opener = opener(tree, offset);
-    let (base, unit) = match opener {
-        Some(open) => {
-            let whitespace = whitespace(snapshot, open.start_byte());
-            let closer = match open.kind() {
-                "(" => ')',
-                "[" => ']',
-                _ => '}',
-            };
-            if first == Some(closer) {
-                return whitespace;
-            }
-            let unit = if whitespace.ends_with('\t') {
-                "\t"
-            } else {
-                UNIT
-            };
-            (whitespace + unit, unit)
-        }
+    let (base, unit) = match inside(tree, snapshot, offset, first, UNIT) {
+        Some(Inside::Closer(whitespace)) => return whitespace,
+        Some(Inside::Line(base, unit)) => (base, unit),
         None => (String::new(), UNIT),
     };
     // A `{` on a line of its own ends a header of many lines, as in `if a\n    && b\n{`.
@@ -377,6 +441,104 @@ pub(crate) fn indent(
     } else {
         base + unit
     }
+}
+
+/// Where a new line goes in the innermost opener before it.
+pub(crate) enum Inside {
+    /// The new line starts with the closer of the opener: the whitespace of the line of the opener.
+    Closer(String),
+    /// Else that whitespace and one unit, and the unit: a tab if that whitespace ends with one.
+    Line(String, &'static str),
+}
+
+/// For a new line at `offset`: the place in the innermost opener before it, `None` without one. `first` is the first
+/// character of the new line after its whitespace.
+pub(crate) fn inside(
+    tree: &Tree,
+    snapshot: &Snapshot,
+    offset: usize,
+    first: Option<char>,
+    unit: &'static str,
+) -> Option<Inside> {
+    let open = opener(tree, offset)?;
+    let whitespace = whitespace(snapshot, open.start_byte());
+    let closer = match open.kind() {
+        "(" => ')',
+        "[" => ']',
+        _ => '}',
+    };
+    if first == Some(closer) {
+        return Some(Inside::Closer(whitespace));
+    }
+    let unit = if whitespace.ends_with('\t') {
+        "\t"
+    } else {
+        unit
+    };
+    Some(Inside::Line(whitespace + unit, unit))
+}
+
+/// The whitespace for a new line at `offset` in JSON and TOML: the opener rules without the steps for a
+/// continuation. Outside brackets a JSON line has no indent, and a TOML line keeps the indent of the line above.
+pub(crate) fn bracket_indent(
+    language: Language,
+    tree: &Tree,
+    snapshot: &Snapshot,
+    offset: usize,
+    first: Option<char>,
+    unit: &'static str,
+) -> String {
+    match inside(tree, snapshot, offset, first, unit) {
+        Some(Inside::Closer(whitespace) | Inside::Line(whitespace, _)) => whitespace,
+        None if language == Language::Toml => line_whitespace(snapshot, offset),
+        None => String::new(),
+    }
+}
+
+/// The whitespace at the start of the line of `offset`, but not after `offset`.
+pub(crate) fn line_whitespace(snapshot: &Snapshot, offset: usize) -> String {
+    let mut whitespace = whitespace(snapshot, offset);
+    let line_start = snapshot.line_range(snapshot.point(offset).line).start;
+    whitespace.truncate(offset - line_start);
+    whitespace
+}
+
+/// Spaces for each unit of indent that a file can have.
+const SPACES: &str = "        ";
+
+/// How many lines at the start of a file show its indent unit.
+const UNIT_LINES: usize = 1_000;
+
+/// The most bytes that the unit reads, so that a minified JSON of 20 MB on one line costs nothing.
+const UNIT_BYTES: usize = 256 * 1024;
+
+/// The unit of indent of a file that is not Rust: the smallest step of 2 or more spaces from a line to a deeper next
+/// line, in the first [`UNIT_LINES`] lines. Blank lines and lines that start with a tab do not count. `None`: the
+/// file has no such step.
+pub(crate) fn unit_of(snapshot: &Snapshot) -> Option<&'static str> {
+    let lines = snapshot.line_count().min(UNIT_LINES);
+    let end = snapshot.line_range(lines - 1).end.min(UNIT_BYTES);
+    let text = snapshot.text(0..snapshot.clip(end));
+    let mut above: Option<usize> = None;
+    let mut step: Option<usize> = None;
+    for line in text.split('\n') {
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        match line[spaces..].chars().next() {
+            None | Some('\r') => continue,
+            Some('\t') => {
+                above = None;
+                continue;
+            }
+            Some(_) => {}
+        }
+        if let Some(above) = above
+            && spaces >= above + 2
+        {
+            step = Some(step.map_or(spaces - above, |step| step.min(spaces - above)));
+        }
+        above = Some(spaces);
+    }
+    step.map(|step| &SPACES[..step.min(SPACES.len())])
 }
 
 /// The spaces and tabs at the start of the line of `offset`.

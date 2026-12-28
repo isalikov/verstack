@@ -7,6 +7,7 @@
 mod highlight;
 mod inner;
 mod languages;
+mod layout;
 mod parse;
 mod select;
 mod tokens;
@@ -14,12 +15,16 @@ mod tokens;
 #[cfg(test)]
 mod tests;
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use verstack_text::{Patch, Snapshot, Version};
 
 use inner::Inner;
 
+pub use layout::Item;
 pub use tokens::{Context, Tokens};
 
 /// The table of what each language has is in `languages.rs`.
@@ -87,6 +92,7 @@ impl Parser {
             tree,
             snapshot: snapshot.clone(),
             inner: self.inner.clone(),
+            unit: OnceLock::new(),
         }));
         self.last = Some(syntax.clone());
         syntax
@@ -102,6 +108,8 @@ struct Parsed {
     tree: tree_sitter::Tree,
     snapshot: Snapshot,
     inner: Option<Arc<Inner>>,
+    /// Read from the text on the first ⏎ that needs it.
+    unit: OnceLock<&'static str>,
 }
 
 // The parser works on its own thread. The editor reads the syntax in each frame.
@@ -134,23 +142,45 @@ impl Syntax {
     /// What Extend Selection selects, step by step: each range contains `selection` and the range before it, and is
     /// larger. The last one is the whole text. The rules are in `docs/specs/editor.md`, "Extend Selection".
     pub fn selection_steps(&self, selection: Range<usize>) -> Vec<Range<usize>> {
-        select::steps(&self.0.tree, &self.0.snapshot, selection)
+        let Parsed {
+            tree,
+            snapshot,
+            inner,
+            ..
+        } = &*self.0;
+        let inner = inner
+            .as_ref()
+            .map_or_else(Vec::new, |inner| inner.ranges(tree, snapshot, &selection));
+        select::steps(tree, snapshot, selection, inner)
     }
 
     /// The kind of text at `offset`. The start and the end of a literal or a block comment are in code. The end of
     /// the line of a line comment is in the comment.
     pub fn context(&self, offset: usize) -> Context {
-        tokens::context(&self.0.tree, &self.0.snapshot, self.clip(offset))
+        let Parsed {
+            language,
+            tree,
+            snapshot,
+            ..
+        } = &*self.0;
+        tokens::context(*language, tree, snapshot, self.clip(offset))
     }
 
-    /// The offset of the innermost `{`, `(` or `[` before `offset` that has no closer between them.
+    /// The offset of the innermost `{`, `(` or `[` before `offset` that has no closer between them. Markdown has
+    /// none: its brackets are text.
     pub fn opener(&self, offset: usize) -> Option<usize> {
+        self.brackets()?;
         tokens::opener(&self.0.tree, self.clip(offset)).map(|open| open.start_byte())
     }
 
     /// For a bracket token at `offset`: the offset of its pair, if it has one.
     pub fn matching(&self, offset: usize) -> Option<usize> {
+        self.brackets()?;
         tokens::matching(&self.0.tree, self.clip(offset)).map(|other| other.start_byte())
+    }
+
+    fn brackets(&self) -> Option<()> {
+        (self.0.language != Language::Markdown).then_some(())
     }
 
     /// The range of the last token that starts before the end of `range` and ends after its start. Comments do not
@@ -163,8 +193,44 @@ impl Syntax {
     /// The whitespace for a new line at `offset`. `first` is the first character of the new line after its
     /// whitespace: the closer of the opener gives the whitespace of the line of the opener. The rules are in
     /// `docs/specs/editing.md`, section 5.
+    /// In other languages the rules are in `docs/specs/languages.md`, section 5. A Markdown line keeps the indent of
+    /// the line above.
     pub fn indent(&self, offset: usize, first: Option<char>) -> String {
-        tokens::indent(&self.0.tree, &self.0.snapshot, self.clip(offset), first)
+        let offset = self.clip(offset);
+        let Parsed {
+            language,
+            tree,
+            snapshot,
+            ..
+        } = &*self.0;
+        let unit = self.indent_unit();
+        match language {
+            Language::Rust => tokens::indent(tree, snapshot, offset, first),
+            Language::Json | Language::JsonWithComments | Language::Toml => {
+                tokens::bracket_indent(*language, tree, snapshot, offset, first, unit)
+            }
+            Language::Yaml => layout::yaml_indent(tree, snapshot, offset, first, unit),
+            Language::Markdown => tokens::line_whitespace(snapshot, offset),
+        }
+    }
+
+    /// One unit of indent, as [`Language::indent_unit`] gives it for this text.
+    pub fn indent_unit(&self) -> &'static str {
+        self.0
+            .unit
+            .get_or_init(|| self.0.language.indent_unit(&self.0.snapshot))
+    }
+
+    /// The innermost list item of YAML or Markdown whose marker is on the line of `offset` and starts before it.
+    pub fn item(&self, offset: usize) -> Option<Item> {
+        let Parsed {
+            language,
+            tree,
+            snapshot,
+            ..
+        } = &*self.0;
+        matches!(language, Language::Yaml | Language::Markdown)
+            .then(|| layout::item(*language, tree, snapshot, self.clip(offset)))?
     }
 
     fn clip(&self, offset: usize) -> usize {

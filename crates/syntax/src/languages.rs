@@ -68,11 +68,23 @@ impl Language {
         })
     }
 
-    /// `None`: the editor uses the rules of a file without a language. Only Rust has its own rules yet.
-    pub fn tokens(self) -> Option<&'static Tokens> {
+    pub fn tokens(self) -> &'static Tokens {
         match self {
-            Language::Rust => Some(&tokens::RUST),
-            _ => None,
+            Language::Rust => &tokens::RUST,
+            Language::Json => &tokens::JSON,
+            Language::JsonWithComments => &tokens::JSON_WITH_COMMENTS,
+            Language::Toml | Language::Yaml => &tokens::TOML_AND_YAML,
+            Language::Markdown => &tokens::MARKDOWN,
+        }
+    }
+
+    /// One unit of indent. Rust has 4 spaces. Another language takes the unit of the file, else 2 spaces, and 4 in
+    /// TOML. The rules are in `docs/specs/languages.md`, section 5.
+    pub fn indent_unit(self, text: &Snapshot) -> &'static str {
+        match self {
+            Language::Rust => "    ",
+            Language::Toml => tokens::unit_of(text).unwrap_or("    "),
+            _ => tokens::unit_of(text).unwrap_or("  "),
         }
     }
 

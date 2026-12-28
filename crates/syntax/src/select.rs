@@ -3,6 +3,7 @@
 //! Steps from the tree, for each named node that contains the selection, or the code next to the spaces at a caret:
 //! - the node;
 //! - the content of a string or a character, without quotes;
+//! - the ranges of inner trees that the caller gives, as Markdown bold text without its `**` and with it;
 //! - the content of a group in brackets, without them and without whitespace at its ends, then the group;
 //! - a line comment with the line comments directly above and below it;
 //! - an item with its attributes and doc comments directly above it.
@@ -31,8 +32,9 @@ pub(crate) fn steps(
     tree: &Tree,
     snapshot: &Snapshot,
     selection: Range<usize>,
+    inner: Vec<Range<usize>>,
 ) -> Vec<Range<usize>> {
-    let mut candidates = Vec::new();
+    let mut candidates = inner;
     let first = word(snapshot, &selection);
     let mut seeds = vec![first.clone().unwrap_or(selection.clone())];
     // Spaces at the start or the end of a line belong to the lines of the code after or before them.
@@ -173,8 +175,8 @@ fn word(snapshot: &Snapshot, selection: &Range<usize>) -> Option<Range<usize>> {
 /// For a string or a character: its content. For a group in brackets: its content and the group.
 fn content(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
     match node.kind() {
-        // A raw string has its content as a node.
-        "string_literal" => {
+        // A raw string has its content as a node. These are the strings of Rust, JSON, TOML and YAML.
+        "string_literal" | "string" | "double_quote_scalar" | "single_quote_scalar" => {
             let mut cursor = node.walk();
             cursor.goto_first_child();
             let open = cursor.node();

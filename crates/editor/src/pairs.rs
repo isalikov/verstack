@@ -66,8 +66,8 @@ pub(crate) struct Typed {
     pub pairs: Vec<(usize, usize)>,
 }
 
-/// Types `c`, a bracket or a quote, at each caret of a file with a language: a pair, a type over, a surround or a
-/// closer at the indent of its opener. `None` for other characters. `composed` is the marked text of the primary
+/// Types `c`, a bracket, a quote or a character that surrounds, at each caret of a file with a language: a pair, a
+/// type over, a surround or a closer at the indent of its opener. `None` for other characters. `composed` is the marked text of the primary
 /// caret when a composition ends with `c`: it goes, and `c` acts as typed there, but a quote never pairs.
 pub(crate) fn type_char(
     snapshot: &Snapshot,
@@ -80,7 +80,8 @@ pub(crate) fn type_char(
     let tokens = code.tokens?;
     let closer = closer_of(tokens, c);
     let is_closer = tokens.brackets.iter().any(|&(_, close)| close == c);
-    if closer.is_none() && !is_closer {
+    let surround = closer.or(tokens.surround.contains(&c).then_some(c));
+    if surround.is_none() && !is_closer {
         return None;
     }
     let primary = primary_index(selections);
@@ -101,7 +102,7 @@ pub(crate) fn type_char(
         let at_caret = typed.is_some() || selection.tail == selection.caret;
         let range = typed.unwrap_or_else(|| range(selection));
         if !at_caret {
-            let selected = match closer {
+            let selected = match surround {
                 Some(closer) => {
                     let start = edits.push(range.start..range.start, c.to_string());
                     edits.push(range.end..range.end, closer.to_string());
@@ -217,7 +218,7 @@ fn pairs_at(
     }
     let caret = range.start;
     let line_start = snapshot.line_range(snapshot.point(caret).line).start;
-    if c == '"' {
+    if c == '"' || !tokens.lifetimes {
         // A word right before the quote must be a string prefix, as in `br"`.
         let from = snapshot.clip(caret.saturating_sub(8).max(line_start));
         let before = snapshot.text(from..caret);

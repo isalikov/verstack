@@ -23,6 +23,7 @@ const INDENT_WIDTH: u32 = INDENT.len() as u32;
 /// stage 1 apply. The rules of `docs/specs/editing.md`, section 0.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Code<'a> {
+    pub language: Option<Language>,
     pub tokens: Option<&'static Tokens>,
     /// Only a tree of the current text: an older tree gives offsets of another text.
     pub syntax: Option<&'a Syntax>,
@@ -34,13 +35,29 @@ impl<'a> Code<'a> {
         syntax: Option<&'a Syntax>,
         snapshot: &Snapshot,
     ) -> Self {
-        // A language without its own rules yet edits as a file without a language.
-        let tokens = language.and_then(Language::tokens);
+        let tokens = language.map(Language::tokens);
         Self {
+            language,
             tokens,
             syntax: syntax
                 .filter(|syntax| tokens.is_some() && syntax.version() == snapshot.version()),
         }
+    }
+
+    /// One unit of indent. It reads the start of the text, so a command asks for it once.
+    pub fn unit(&self, snapshot: &Snapshot) -> &'static str {
+        match self.syntax {
+            Some(syntax) => syntax.indent_unit(),
+            None => self
+                .language
+                .map_or(INDENT, |language| language.indent_unit(snapshot)),
+        }
+    }
+
+    /// Whether the indent is a part of the meaning, as in YAML and Markdown. There the indent rules of Rust do not
+    /// move text.
+    pub fn indent_means(&self) -> bool {
+        matches!(self.language, Some(Language::Yaml | Language::Markdown))
     }
 }
 
@@ -387,6 +404,7 @@ pub(crate) fn backspace(
     selections: &Selections,
 ) -> (Transaction, bool) {
     let mut joins = false;
+    let mut unit = None;
     let transaction = replace(selections, |selection| {
         if selection.tail != selection.caret {
             return Replacement::new(range(selection), "");
@@ -397,7 +415,15 @@ pub(crate) fn backspace(
         {
             return Replacement::new(caret - 1..caret + 1, "");
         }
+        // Right after the marker of a YAML item, or of an empty Markdown item, the marker goes.
         if let Some(syntax) = code.syntax
+            && let Some(item) = syntax.item(caret)
+            && item.marker.end == caret
+            && (code.language == Some(Language::Yaml) || blank_after(snapshot, caret))
+        {
+            return Replacement::new(item.marker, "");
+        }
+        if let Some(syntax) = code.syntax.filter(|_| !code.indent_means())
             && let Some(replacement) = indent::backspace(snapshot, syntax, caret)
         {
             joins |=
@@ -407,7 +433,8 @@ pub(crate) fn backspace(
         let line_start = snapshot.line_range(snapshot.point(caret).line).start;
         if caret > line_start && leading_end(snapshot, &(line_start..caret), |c| c == ' ') == caret
         {
-            let stop = (caret - line_start - 1) / INDENT.len() * INDENT.len();
+            let unit = unit.get_or_insert_with(|| code.unit(snapshot)).len();
+            let stop = (caret - line_start - 1) / unit * unit;
             return Replacement::new(line_start + stop..caret, "");
         }
         let start = snapshot.previous_caret(caret);
@@ -421,6 +448,12 @@ pub(crate) fn backspace(
         }
     });
     (transaction, joins)
+}
+
+/// Whether only whitespace is after `offset` on its line.
+pub(crate) fn blank_after(snapshot: &Snapshot, offset: usize) -> bool {
+    let end = snapshot.line_range(snapshot.point(offset).line).end;
+    leading_end(snapshot, &(offset..end), is_blank) == end
 }
 
 /// Deletes each selection, or the cluster after each caret.

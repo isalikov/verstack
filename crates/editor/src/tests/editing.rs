@@ -1,5 +1,7 @@
 //! The commands of `docs/specs/editing.md`, sections 2 to 6. Carets are `‸` here, because Rust code has `|`.
 
+use verstack_syntax::Syntax;
+
 use super::*;
 use crate::{
     columns::cluster_start,
@@ -9,12 +11,29 @@ use crate::{
 
 const CARET: char = '‸';
 
-/// A Rust file with a tree of the current text, a Rust file without one, or a file without a language.
+/// A Rust file with a tree of the current text, a Rust file without one, a file without a language, or a file of
+/// another language with a tree of the current text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tree {
     Current,
     None,
     Plain,
+    In(Language),
+}
+
+impl Tree {
+    /// The language and the syntax of the text.
+    fn code(self, snapshot: &Snapshot) -> (Option<Language>, Option<Syntax>) {
+        let language = match self {
+            Tree::Plain => None,
+            Tree::In(language) => Some(language),
+            Tree::Current | Tree::None => Some(Language::Rust),
+        };
+        let syntax = language
+            .filter(|_| self != Tree::None)
+            .map(|language| Parser::new(language).parse(snapshot, &[]));
+        (language, syntax)
+    }
 }
 
 type Command<'a> = &'a dyn Fn(&Snapshot, Code, &Selections) -> Option<Transaction>;
@@ -23,8 +42,7 @@ type Command<'a> = &'a dyn Fn(&Snapshot, Code, &Selections) -> Option<Transactio
 fn run_code(text: &str, tree: Tree, command: Command) -> String {
     let (mut document, selections) = marked_with(text, CARET);
     let snapshot = document.snapshot();
-    let syntax = (tree == Tree::Current).then(|| Parser::new(Language::Rust).parse(&snapshot, &[]));
-    let language = (tree != Tree::Plain).then_some(Language::Rust);
+    let (language, syntax) = tree.code(&snapshot);
     let code = Code::new(language, syntax.as_ref(), &snapshot);
     let Some(transaction) = command(&snapshot, code, &selections) else {
         return "None".to_owned();
@@ -42,7 +60,8 @@ fn check(cases: &[(&str, Command, Tree, &str)]) {
 /// Mistakes: the markers go to column 0 and not to the shared indent; a blank line in a block with code gets a marker
 /// or counts for the decision; a doc comment or `////` counts wrong, so ⌘/ twice does not give the line back; the
 /// caret moves down with the length of the marker added, or by bytes and not cells, or leaves the last line; an empty
-/// line gets no indent; two carets on one line comment it twice; a file without a language gets `//`.
+/// line gets no indent; two carets on one line comment it twice; a file without a language gets `//`; JSON, which
+/// has no comments, gets a marker; TOML gets `//`.
 #[test]
 fn comment_decides_once_and_keeps_the_code_indent() {
     let toggle = |snapshot: &Snapshot, code: Code, selections: &Selections| {
@@ -79,6 +98,8 @@ fn comment_decides_once_and_keeps_the_code_indent() {
         ("    a\n‸\nb", toggle, Tree::None, "    a\n    // ‸\nb"),
         ("a‸b‸\nc", toggle, Tree::None, "// ab\nc‸"),
         ("日本‸x\nabcdef", toggle, Tree::None, "// 日本x\nabcd‸ef"),
+        ("a‸", toggle, Tree::In(Language::Json), "None"),
+        ("a‸", toggle, Tree::In(Language::Toml), "# a‸"),
     ]);
 }
 
@@ -143,7 +164,8 @@ fn line_commands_act_once_on_each_line() {
 /// Mistakes: ⏎ uses the indent of stage 1 with a current tree, or the indent of the tree without one; whitespace in
 /// a string goes or comes; a comment does not go on after ⏎ in its text or at the end of a doc comment; `()` does
 /// not open like `{}`; a typed closer stays at its indent; ⌫ on a blank line does not go back to the indent, or
-/// does not remove the line at it.
+/// does not remove the line at it; a JSON line after a value without a comma goes deeper, as a Rust continuation; a
+/// TOML line outside brackets loses its indent.
 #[test]
 fn enter_closers_and_backspace_take_the_indent_from_the_tree() {
     let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
@@ -234,6 +256,13 @@ fn enter_closers_and_backspace_take_the_indent_from_the_tree() {
             Tree::None,
             "fn f() {\n    a();\n‸\n}",
         ),
+        (
+            "{\n  \"a\": 1‸\n}",
+            enter,
+            Tree::In(Language::Json),
+            "{\n  \"a\": 1\n  ‸\n}",
+        ),
+        ("  a = 1‸", enter, Tree::In(Language::Toml), "  a = 1\n  ‸"),
     ]);
 }
 
@@ -241,7 +270,9 @@ fn enter_closers_and_backspace_take_the_indent_from_the_tree() {
 /// word, without a tree or in a file without a language; a lifetime gets a second `'` [O5105]; a string prefix
 /// stops a pair; a surround loses the selection; ⌫ in an empty pair leaves the closer [O14140]; a closer typed above
 /// an inserted one needs a tree, or two carets on that blank line give edits that overlap; the highlight takes
-/// a bracket in a string or without a tree, or the opener after the caret wins over the closer before it.
+/// a bracket in a string or without a tree, or the opener after the caret wins over the closer before it; `'` in
+/// TOML follows the rule for lifetimes; Markdown pairs a quote in prose, or does not surround with `*`; the `]` of a
+/// TOML table header, which comes before the pairs of the table, has no match.
 #[test]
 fn pairs_follow_the_next_character_and_the_context() {
     let typed = |c: char| {
@@ -250,7 +281,7 @@ fn pairs_follow_the_next_character_and_the_context() {
                 .map(|typed| typed.transaction)
         }
     };
-    let (open, quote, apostrophe) = (typed('('), typed('"'), typed('\''));
+    let (open, quote, apostrophe, star) = (typed('('), typed('"'), typed('\''), typed('*'));
     let backspace =
         |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
     // Each `}` counts as inserted by the view.
@@ -264,13 +295,21 @@ fn pairs_follow_the_next_character_and_the_context() {
         );
         pairs::type_char(s, code, &remembered, sel, '}', None).map(|typed| typed.transaction)
     };
-    let (open, quote, apostrophe, backspace, close_inserted): (
+    let (open, quote, apostrophe, star, backspace, close_inserted): (
         Command,
         Command,
         Command,
         Command,
         Command,
-    ) = (&open, &quote, &apostrophe, &backspace, &close_inserted);
+        Command,
+    ) = (
+        &open,
+        &quote,
+        &apostrophe,
+        &star,
+        &backspace,
+        &close_inserted,
+    );
     check(&[
         ("f‸", open, Tree::None, "f(‸)"),
         ("‸word", open, Tree::None, "(‸word"),
@@ -299,19 +338,99 @@ fn pairs_follow_the_next_character_and_the_context() {
         ("(‸)", backspace, Tree::Plain, "‸)"),
         ("{\n    ‸\n}", close_inserted, Tree::None, "{\n}‸"),
         ("{\n ‸ ‸\n}", close_inserted, Tree::None, "{\n }‸ }‸\n}"),
+        (
+            "a = [1, ‸]",
+            apostrophe,
+            Tree::In(Language::Toml),
+            "a = [1, '‸']",
+        ),
+        ("‸", quote, Tree::In(Language::Markdown), "\"‸"),
+        ("«a»", star, Tree::In(Language::Markdown), "*«a»*"),
     ]);
     let matching = |text: &str, tree: Tree| {
         let (document, selections) = marked_with(text, CARET);
         let snapshot = document.snapshot();
-        let syntax =
-            (tree == Tree::Current).then(|| Parser::new(Language::Rust).parse(&snapshot, &[]));
-        let code = Code::new(Some(Language::Rust), syntax.as_ref(), &snapshot);
+        let (language, syntax) = tree.code(&snapshot);
+        let code = Code::new(language, syntax.as_ref(), &snapshot);
         pairs::matching(&snapshot, code, selections.primary().caret)
     };
     assert_eq!(matching("fn f() {}‸", Tree::Current), Some([8, 7]));
     assert_eq!(matching("()‸()", Tree::Current), Some([1, 0]));
     assert_eq!(matching("let s = \"(}‸\";", Tree::Current), None);
     assert_eq!(matching("fn f() {}‸", Tree::None), None);
+    let table = "[package]‸\na = 1\nb = 2\nc = 3\nd = 4";
+    assert_eq!(matching(table, Tree::In(Language::Toml)), Some([8, 0]));
+}
+
+/// Mistakes: the new line after `key:`, after a block scalar indicator or after `- key:` does not go one unit deeper
+/// than the key or the item; a comment after `key:` hides the colon; the unit is not the one of the file; `key:` in a
+/// block scalar counts as a key; `- value` gives no new item, or `- key: value` gives one; ⏎ on an empty item does
+/// not go to the level of the parent; the opener rule does not apply in `[]`; ⌫ after `- ` keeps the marker; ⌫ in
+/// the whitespace uses the stops of 4 spaces, or the Rust rule that removes the line; two carets differ.
+#[test]
+fn yaml_enter_and_backspace_follow_keys_and_items() {
+    let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
+    let backspace =
+        |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
+    let (enter, backspace): (Command, Command) = (&enter, &backspace);
+    let yaml = Tree::In(Language::Yaml);
+    check(&[
+        ("on:‸", enter, yaml, "on:\n  ‸"),
+        ("a: # c‸", enter, yaml, "a: # c\n  ‸"),
+        ("a: b # c‸", enter, yaml, "a: b # c\n‸"),
+        ("a:\n    b: c\nd:‸", enter, yaml, "a:\n    b: c\nd:\n    ‸"),
+        ("run: |‸", enter, yaml, "run: |\n  ‸"),
+        (
+            "a:\n  run: |\n      key:‸",
+            enter,
+            yaml,
+            "a:\n  run: |\n      key:\n      ‸",
+        ),
+        ("- key:‸", enter, yaml, "- key:\n    ‸"),
+        ("jobs:\n  - a‸", enter, yaml, "jobs:\n  - a\n  - ‸"),
+        (
+            "jobs:\n  - name: a‸",
+            enter,
+            yaml,
+            "jobs:\n  - name: a\n    ‸",
+        ),
+        ("jobs:\n  - a\n  - ‸", enter, yaml, "jobs:\n  - a\n‸"),
+        (
+            "a:\n  b:\n    - x\n    - ‸",
+            enter,
+            yaml,
+            "a:\n  b:\n    - x\n  ‸",
+        ),
+        ("k: [a,‸]", enter, yaml, "k: [a,\n  ‸\n]"),
+        ("a:‸\nb:‸", enter, yaml, "a:\n  ‸\nb:\n  ‸"),
+        ("- ‸a", backspace, yaml, "‸a"),
+        ("a:\n  b: c\n    ‸", backspace, yaml, "a:\n  b: c\n  ‸"),
+    ]);
+}
+
+/// Mistakes: a new item gets another marker, column or number, or the checked box; ⏎ in the middle of an item or in
+/// a code block makes an item; ⏎ or ⌫ on an empty item keeps the marker, or ⌫ removes the marker of an item with
+/// text; two carets differ.
+#[test]
+fn markdown_enter_and_backspace_go_on_and_end_lists() {
+    let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
+    let backspace =
+        |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
+    let (enter, backspace): (Command, Command) = (&enter, &backspace);
+    let markdown = Tree::In(Language::Markdown);
+    check(&[
+        ("- a‸", enter, markdown, "- a\n- ‸"),
+        ("9) a‸", enter, markdown, "9) a\n10) ‸"),
+        ("- [x] a‸", enter, markdown, "- [x] a\n- [ ] ‸"),
+        ("- a\n  * b‸", enter, markdown, "- a\n  * b\n  * ‸"),
+        ("- a‸b", enter, markdown, "- a\n‸b"),
+        ("```\n- x‸\n```", enter, markdown, "```\n- x\n‸\n```"),
+        ("- ‸", enter, markdown, "‸"),
+        ("- a\n  1. ‸", enter, markdown, "- a\n  ‸"),
+        ("- [ ] ‸", backspace, markdown, "‸"),
+        ("- ‸a", backspace, markdown, "-‸a"),
+        ("- a‸\n- b‸", enter, markdown, "- a\n- ‸\n- b\n- ‸"),
+    ]);
 }
 
 /// A focused view of Rust code with `‸` carets, after the first parse.

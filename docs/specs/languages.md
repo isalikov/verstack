@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4). Until section 5 is done, these files edit as plain text. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), and the editing rules of section 5. ⇥ and ⇧⇥ still use 4 spaces in all files. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
 
 ## Purpose
 
@@ -35,14 +35,15 @@ All numbers come from a scratch program on an Apple M2 Pro with 16 GB with tree-
 
 The crate's own parser parses all inline parts again after each edit [MDP]. In a file of 1 MB this took 358 to 1,176 ms per key and 117 MB of trees [M]. That is too slow for typing.
 
-What `syntax` does (items 1 to 3 and the highlights of item 4 work; Extend Selection is planned):
+What `syntax` does:
 
 1. The stored tree of a file stays one: the block tree, parsed in the background as Rust is now.
 2. A language can name node kinds whose text an inner grammar parses. Markdown names its inline nodes and table cells.
 3. Inner trees are made on demand for the range that a caller asks for, on the UI thread (decision of the lead). The text of the node without its named children is the key of a tree, and spaces take the place of the children, so the offsets stay. All versions of a document share these trees, so after a key only the changed paragraph is parsed again. Limits:
-   - A node over 8 KB keeps only its block colours. The inline grammar takes 0.2 µs per byte in real READMEs and up to 0.6 µs per byte in text that is all links, code and emphasis, so 8 KB takes 1.5 to 5 ms, after each key in it [M]. The largest paragraph in 300 READMEs of crates.io was 6 KB.
+   - A node over 8 KB keeps only its block colours. The inline grammar takes 0.2 µs per byte in real READMEs and up to 0.6 µs per byte in text that is all links, code and emphasis, so 8 KB takes 1.5 to 5 ms, after each key in it [M]. The largest paragraph in 300 READMEs of crates.io was 6 KB. Later: cut a larger node into parts of about 4 KB at line starts, so that it keeps its inline colours. Do it when a real file shows a person the missing colours.
    - One call parses at most 16 KB of new text. The rest of the range keeps its block colours until a later call.
    - The trees of at most 256 KB of text stay; the oldest go first.
+   - Known limit: in a quote around a list nested 20 or more levels deep, lines deep in the list lose the quote colour. The highlight query starts at most 32 levels above the first visible node, and the quote is higher [M].
 4. The answers join both trees: in highlights the inner kind wins, also over the quote, and the `>` of a quote inside a paragraph keeps the quote colour. Extend Selection goes from inner nodes to block nodes.
 
 Measured in a dev build with `syntax` at opt-level 3, on a README of 57 KB and on this file, 60 lines in the middle, the lowest of 7 runs [M]: a new screen 1.2 to 1.3 ms, the same screen again 0.45 to 0.48 ms, the screen after a key 0.49 to 0.52 ms, the next page 0.27 to 1.5 ms.
@@ -109,7 +110,7 @@ The values are those of One Dark Pro 3.20.7 with the grammars that VS Code users
 
 ## 5. Editing
 
-The rules of editing.md apply, with a table per language:
+The rules of editing.md apply, with a table per language. The lead accepted the rules of this section as decisions on 2026-12-28.
 
 | | JSON | JSON with Comments | TOML | YAML | Markdown |
 |---|---|---|---|---|---|
@@ -123,7 +124,7 @@ Brackets pair in all of them by the rule of editing.md, section 4.
 1. ⌘/, Join Lines and ⏎ in a comment use the marker of the language, as editing.md uses `//`. Only Rust has doc comments.
 2. In TOML and YAML, `'` pairs by the rule of `"`, not by the rule for Rust lifetimes. A word character before the caret stops the pair, so `don't` types one quote.
 3. Markdown pairs no quotes and no backticks, because prose has apostrophes. VS Code also only surrounds with them [VSM].
-4. **The indent unit comes from the file** (proposal): the smallest step of 2 or more spaces from a line to a deeper next line, in the first 1,000 lines. Else 2 spaces for JSON, YAML and Markdown, and 4 for TOML. YAML never gets a tab, because YAML does not allow tabs in the indent. JetBrains can also detect the indent of a file [JCS].
+4. **The indent unit comes from the file** (decision of the lead, 2026-12-28): the smallest step of 2 or more spaces from a line to a deeper next line, in the first 1,000 lines. Else 2 spaces for JSON, YAML and Markdown, and 4 for TOML. YAML never gets a tab, because YAML does not allow tabs in the indent. JetBrains can also detect the indent of a file [JCS].
 
 **⏎ in JSON and TOML.** The opener rules of editing.md, section 5, with `[` and `{`. The continuation steps 5 and 6 do not apply: a line after a pair without a comma gets the base, not one unit more. TOML lines outside brackets keep the indent of the line above.
 
@@ -135,13 +136,19 @@ Brackets pair in all of them by the rule of editing.md, section 4.
 - ⏎ on an item with only `- `: the marker goes away, and the caret goes to the level of the parent.
 - ⌫ right after `- `: removes the marker and its space; the text after it stays.
 - Inside `[` and `{`: the opener rule.
+- In a quoted scalar ⏎ also keeps the indent of the line. YAML ignores whitespace at the start of the next lines of a quoted scalar, and a line with less indent can break the mapping.
 
 **⏎ in Markdown**, as JetBrains does it [JMK]:
 
 - At the end of a list item with text: a new item with the same marker at the same column. `3.` gives `4.`, and `- [x]` gives `- [ ] `.
-- On an item with only its marker: the marker goes away (proposal; JetBrains documents ⌫ for this).
+- On an item with only its marker: the marker goes away (decision of the lead, 2026-12-28; JetBrains documents only ⌫ for this).
 - ⌫ right after the marker of an empty item: removes the marker.
 - Elsewhere: the rule of stage 1. Renumbering of the rest of a list, `> ` on the next line and tables are Later.
+
+**The indent is a part of the meaning** in YAML and Markdown, so two rules of editing.md, section 5, do not apply there:
+
+- ⌫ in the whitespace of a line goes back to the previous stop of the indent unit, as in stage 1. It does not remove a line at the indent of the rules, because the level after `key: value` or a list is a choice of the person.
+- A paste keeps the indent of the pasted text. In JSON and TOML a paste moves to the indent of the place, as in Rust.
 
 **Extend Selection** uses the steps of editor.md. For each language `syntax` names the nodes whose content comes first without delimiters: strings of JSON and TOML, quoted YAML scalars, and in Markdown inline code, emphasis, bold and link text. In Markdown the chain then goes to the lines of the paragraph, the list item, the list, the section of the heading and the file.
 
@@ -257,7 +264,7 @@ Proposals of this file:
 6. JSON with Comments: one grammar, two languages.
 7. The size limits of section 6, from one budget.
 8. Older colours below a large new error (section 7).
-9. The indent unit from the file.
+9. The indent unit from the file, and the editing rules of section 5 (decided).
 
 ## Not found
 

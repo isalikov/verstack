@@ -88,36 +88,16 @@ impl Inner {
             return outer;
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let State {
-            parser,
-            trees,
-            bytes,
-            calls,
-        } = &mut *state;
-        *calls += 1;
+        state.calls += 1;
         let mut budget = BUDGET;
         let mut inner = Vec::new();
         for node in nodes {
             let start = node.start_byte();
             let len = node.byte_range().len();
             let (text, holes) = text(node, snapshot);
-            let cached = match trees.entry(text) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(_) if len > budget => continue,
-                Entry::Vacant(entry) => {
-                    budget -= len;
-                    *bytes += len;
-                    let tree = (parser.parse(entry.key(), None))
-                        .expect("the parser has a language and no limits");
-                    let text = Document::new(entry.key()).snapshot();
-                    entry.insert(Cached {
-                        tree,
-                        text,
-                        used: 0,
-                    })
-                }
+            let Some(cached) = state.tree(text, &mut budget) else {
+                continue;
             };
-            cached.used = *calls;
             let part = range.start.saturating_sub(start)..len.min(range.end - start);
             for (found, kind) in self.rules.highlights(&cached.tree, &cached.text, part) {
                 // The `>` of a quote on the next lines of a paragraph keeps the colour of the outer tree.
@@ -133,10 +113,43 @@ impl Inner {
                 }
             }
         }
-        if *bytes > CACHE {
-            forget(trees, bytes, *calls);
-        }
+        state.forget();
         overlay(outer, inner)
+    }
+
+    /// For Extend Selection: the named nodes of the inner tree that contain `selection`, and the content of each node
+    /// with delimiters, as the text of bold text without its `**`.
+    pub fn ranges(
+        &self,
+        tree: &Tree,
+        snapshot: &Snapshot,
+        selection: &Range<usize>,
+    ) -> Vec<Range<usize>> {
+        let around = selection.start.saturating_sub(1)..selection.end + 1;
+        let Some(node) = (self.nodes(tree, &around).into_iter())
+            .find(|node| node.start_byte() <= selection.start && selection.end <= node.end_byte())
+        else {
+            return Vec::new();
+        };
+        let start = node.start_byte();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.calls += 1;
+        let Some(cached) = state.tree(text(node, snapshot).0, &mut BUDGET.clone()) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let shift = |range: Range<usize>| start + range.start..start + range.end;
+        let mut node = (cached.tree.root_node())
+            .descendant_for_byte_range(selection.start - start, selection.end - start);
+        while let Some(n) = node {
+            if n.is_named() && !n.kind().ends_with("_delimiter") {
+                found.push(shift(n.byte_range()));
+                found.extend(delimited(n).map(shift));
+            }
+            node = n.parent();
+        }
+        state.forget();
+        found
     }
 
     /// The nodes of the inner grammar that meet `range`, without the large ones.
@@ -187,6 +200,61 @@ fn text(node: Node, snapshot: &Snapshot) -> (String, Vec<Range<usize>>) {
     let text =
         String::from_utf8(text).expect("a node starts and ends at the boundaries of characters");
     (text, holes)
+}
+
+impl State {
+    /// The tree of `text`. A new text is parsed now if it is not longer than `budget`, which it then takes.
+    fn tree(&mut self, text: String, budget: &mut usize) -> Option<&Cached> {
+        let len = text.len();
+        let cached = match self.trees.entry(text) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(_) if len > *budget => return None,
+            Entry::Vacant(entry) => {
+                *budget -= len;
+                self.bytes += len;
+                let tree = (self.parser.parse(entry.key(), None))
+                    .expect("the parser has a language and no limits");
+                let text = Document::new(entry.key()).snapshot();
+                entry.insert(Cached {
+                    tree,
+                    text,
+                    used: 0,
+                })
+            }
+        };
+        cached.used = self.calls;
+        Some(cached)
+    }
+
+    fn forget(&mut self) {
+        if self.bytes > CACHE {
+            forget(&mut self.trees, &mut self.bytes, self.calls);
+        }
+    }
+}
+
+/// The content of a node between the delimiters at its ends, as `` ` `` of code or `**` of bold text.
+fn delimited(node: Node) -> Option<Range<usize>> {
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.children(&mut cursor).collect();
+    let is_delimiter = |child: &&Node| child.kind().ends_with("_delimiter");
+    // The delimiters of one end touch each other.
+    let mut open = None;
+    for child in children.iter().take_while(is_delimiter) {
+        if open.is_some_and(|end| end != child.start_byte()) {
+            break;
+        }
+        open = Some(child.end_byte());
+    }
+    let mut close = None;
+    for child in children.iter().rev().take_while(is_delimiter) {
+        if close.is_some_and(|start| start != child.end_byte()) {
+            break;
+        }
+        close = Some(child.start_byte());
+    }
+    let (open, close) = (open?, close?);
+    (open < close).then_some(open..close)
 }
 
 /// Removes the trees that were not used for the longest time, until half of [`CACHE`] is left. The trees of the

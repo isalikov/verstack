@@ -327,9 +327,10 @@ fn join(snapshot: &Snapshot, code: Code, line: usize, text: &mut String) -> usiz
     // Between two comments of one kind, the marker of the second goes, but only by the tree: `#` in a text is no
     // comment.
     if let (Some(syntax), Some(tokens)) = (code.syntax, code.tokens)
+        && let Some(line_comment) = tokens.line_comment
         && let Context::LineComment(marker) = syntax.context(snapshot.line_range(line).end)
-        && rest.starts_with(tokens.line_comment)
-        && doc_marker(rest, tokens).unwrap_or(tokens.line_comment) == marker
+        && rest.starts_with(line_comment)
+        && doc_marker(rest, tokens).unwrap_or(line_comment) == marker
     {
         rest = &rest[marker.len()..];
         rest = rest.strip_prefix(' ').unwrap_or(rest);

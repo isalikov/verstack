@@ -243,6 +243,27 @@ fn extend_selection_starts_at_the_word_or_the_spaces_at_the_caret() {
     );
 }
 
+// Guards against ranges of an inner tree that are not moved to the place of their paragraph, and against bold text
+// without the step of its content.
+#[test]
+fn extend_selection_in_markdown_goes_through_the_inner_tree() {
+    let text = "# Title\n\nSome **bold word** here\nand more.\n";
+    let caret = text.find("bold w").unwrap() + 6;
+    let syntax = Parser::new(Language::Markdown).parse(&Document::new(text).snapshot(), &[]);
+    let steps: Vec<_> = (syntax.selection_steps(caret..caret).into_iter())
+        .map(|range| &text[range])
+        .collect();
+    assert_eq!(
+        steps[..4],
+        [
+            "word",
+            "bold word",
+            "**bold word**",
+            "Some **bold word** here\nand more."
+        ]
+    );
+}
+
 // Guards against a block that crosses an empty line or loses its last line break.
 #[test]
 fn plain_selection_goes_through_word_line_and_block() {
