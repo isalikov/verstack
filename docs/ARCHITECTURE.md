@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan. Of the crates below, `text`, `project`, `editor` and `syntax` (for Rust) are ready. `app` opens one file from the command line. The others do not exist yet. When a part is built, change this file to match the code.
+This is the plan. Of the crates below, `text`, `project`, `syntax` (for Rust), `editor` and `app` exist and do the work of stage 1. The others do not exist yet. When a part is built, change this file to match the code.
 
 ## Layers
 

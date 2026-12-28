@@ -2,27 +2,28 @@
 
 ## Now
 
-**Stage 1: the code of all six steps is done. A person must now try it.** The list is below. After it, the lead closes the stage with the owner. The editor draws, scrolls, moves many carets, selects, edits, copies, pastes and undoes, also in two views of one file. Try it with `mise run dev <folder>` or `mise run dev <file>`, or build `target/Verstack.app` with `mise run app` and use File, Open….
+**Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-Step 6 follows [specs/window.md](specs/window.md). The lead made the decisions at the end of that file; the owner has not confirmed them. The parts:
+**Next: stage 2.** Its steps below are a proposal of the lead. The owner must agree with them, and with step 1 in particular, before the work starts.
 
-1. Open files, saving and changes on disk (`crates/app/src/documents.rs`): done.
-2. The window with the Project tool window (`workspace.rs`, `tool_window.rs`, `tree.rs`, `keymap.rs`): done. Checks 1 to 6 passed with the driver.
-3. Tabs, banners, messages and questions (`tab.rs`, `close.rs`): done. Checks 7, 9 and 11 to 14 passed with the driver. A reviewer read the close paths, and the defects that it found have tests.
-4. Splits (`layout.rs`, `split.rs`): done. Check 8 passed with the driver.
-5. Open…, Select In…, New…, Reload All from Disk (`new_file.rs`): done. Checks 16 and 17 passed with the driver. A reviewer read it; the three defects that it found are fixed. A known limit: if the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
+What the next session must know:
 
-The driver cannot press the buttons of a native question, use the folder chooser or the macOS menu, click the title bar or change the active window. So a person must try these in the real program: the questions Q1, Q2 and Q3 (checks 10 and 15), the red close button and its dot, the save when another program becomes active (check 9), and Open… in an empty window and in a window with a project. Tests on the platform of GPUI answer the questions and close the window.
+- The specifications are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
+- Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
+- The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
+- rust-analyzer is not installed for our toolchain. The program `rust-analyzer` in the path is only a link of rustup, and it fails.
 
-Input methods are section 6 of [specs/editor.md](specs/editor.md). Tests call the text input functions in the order of macOS, but only a person can use a real input method: checks 12 to 16 and 21 to 23. One doubt needs them: after a save or a command during a composition, macOS may type the text a second time. GPUI has no function to stop a composition. The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
+Known limits:
 
-The checks 1 to 9, 11, 17, 19 and 20 of that file passed with the driver and the test platform of GPUI. Check 18 passed in part: a reload was seen, and its question "Undo Reload from Disk?" needs a person. Not tried yet: a real keyboard, a trackpad, and the real clipboard (check 10, and ⌘C with ⌘V directly after it).
+- ⇥ on all lines of a file of 200,000 lines takes half a second, because `text` applies the edits one by one.
+- If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
+- When macOS ends Verstack (Quit in the Dock, log out), there are only 200 ms to save.
 
-In a file of 200,000 lines, the first syntax tree takes about 1 second, and a tree after one key takes 25 ms. Both run in the background, so the editor moves the old highlighting through the edits. In a release build no key and no frame in this file takes more than 10 ms. Two views side by side cost about 1.8 times one view: in the median 0.6 ms for a key and 0.8 ms for a frame on the CPU, without the work of the graphics card. A known limit: ⇥ on all of its lines takes half a second, because `text` applies 200,000 edits one by one.
+Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.
 
 Update this section at the end of each session: the current step, what is not finished, what the next session must know.
 
-## Stage 1. An editor for one project
+## Stage 1. An editor for one project (done)
 
 | Step | Result | State |
 |---|---|---|
@@ -30,8 +31,8 @@ Update this section at the end of each session: the current step, what is not fi
 | 2 | `text`: document, edits, undo, anchors, selections, snapshots | done |
 | 3 | `project`: open a folder, read, save, see changes on disk | done |
 | 4 | `syntax`: tree-sitter for Rust, updated after each edit in the background | done |
-| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | done; a person must try input methods |
-| 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | done; a person must try the questions and Open… |
+| 5 | `editor`: draw, type, select, scroll, clipboard, undo, input methods, line numbers | done |
+| 6 | `app`: Project tool window, tabs, split view, JetBrains keymap | done |
 
 After step 1, steps 2 to 4 do not depend on each other. Step 5 needs 2 and 4. Step 6 needs 3 and 5.
 
@@ -46,6 +47,19 @@ Done when:
 ## Stage 2. Rust
 
 rust-analyzer: errors, completion, Go to Declaration, Show Context Actions, Find Usages, Rename with a preview, Reformat Code.
+
+Proposed steps:
+
+| Step | Result | State |
+|---|---|---|
+| 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | |
+| 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | |
+| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation | |
+| 4 | Go to Declaration, Back and Forward, Find Usages | |
+| 5 | Completion, Parameter Info | |
+| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |
+
+Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 
 Done when the owner writes Rust in Verstack for a full day and does not open another editor.
 
