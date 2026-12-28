@@ -44,6 +44,8 @@ The agent does not know the conversation. Write:
 
 If you cannot write this, the task is not ready.
 
+An agent reads messages only at the end of its turn. Write into each brief: report after each part, then end the turn. Without this, an agent worked through four parts in one hour and did not see that the first one had a crash. If you must reach an agent in its turn, stop it with `TaskStop` and send a message: it goes on with its memory and its files.
+
 ## Keep the computer alive
 
 The laptop has 10 cores and 16 GB of memory. A GPUI build uses most of them.
