@@ -257,7 +257,7 @@ These steps are a proposal; JetBrains documents only that the indent follows the
 - Inside a line comment with text after the caret: the new line gets the whitespace of the comment line, the same marker (`//`, `///` or `//!`) and one space, then the text after the caret without its leading whitespace. Thus the text stays a comment.
 - At the end of a doc comment line: the new line gets the same marker and one space. At the end of a `//` comment: no marker (proposal).
 
-**A typed closer.** If the person types `}`, `)` or `]`, and only whitespace is before the caret on its line, and it closes the opener of the caret, the whitespace becomes that of the line of the opener. It is one edit with the typed character. A type over (section 4) comes first. JetBrains can reformat the whole block on `}` [SK]; that is Later.
+**A typed closer.** If the person types `}`, `)` or `]`, and only whitespace is before the caret on its line, and it closes the opener of the caret, the whitespace becomes that of the line of the opener. It is one edit with the typed character. A type over (section 4) comes first. If the line of the caret has only whitespace, and the next text after one line break and whitespace is a remembered closer of the same character, the blank line goes away and the caret goes after that closer. So a person who types `{`, ⏎ and `}` gets one `}`, not two. JetBrains can reformat the whole block on `}` [SK]; that is Later.
 
 **Paste.** The pasted lines move together to the right indent if the paste is one of these:
 
