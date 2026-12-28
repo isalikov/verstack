@@ -18,8 +18,8 @@ use gpui_kit::{
 
 use verstack_editor::actions::{QuickDocumentation, TextEnd};
 use verstack_language::{
-    Access, Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Place,
-    Question, State, Status, Targets, Unavailable,
+    Access, Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Origin,
+    Place, Question, State, Status, Targets, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -394,6 +394,9 @@ impl LanguageService for Fake {
     }
     fn can(&self, _: Question) -> Can {
         Can::No
+    }
+    fn origin(&self, _: &Path) -> Origin {
+        Origin::Other
     }
     fn documentation(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Documentation>> {
         not_supported()

@@ -124,8 +124,12 @@ Decisions (proposal):
 
 - Library sources are read-only, as in JetBrains. An edit there would also make the answers of the server wrong.
 - Generated files are read-only, because the next build replaces them.
-- The Rust service tells `app` which paths are library sources and which are generated. It knows the toolchain, `CARGO_HOME` and the target folder.
-- The file gets `didOpen`, as each `.rs` file does (language-server.md, section 4). When Verstack reloads a library file from disk, `lsp` also sends `didSave` for it, so the server reads it again.
+- The Rust service tells `app` which paths are library sources and which are generated (`LanguageService::origin`). The rule compares real paths with three folders, which `lsp` learns when it looks for rust-analyzer, not on the UI thread:
+  - the toolchain folder of rustup, if rust-analyzer comes from rustup; a server from `PATH` or `VERSTACK_RUST_ANALYZER` gives no toolchain sources;
+  - `CARGO_HOME`, else `~/.cargo`: `registry/src/…` and `git/checkouts/…` in it;
+  - `CARGO_TARGET_DIR`, else `target` in the root.
+- Before the first start the folders are not known, and each file is a file of the person. `build.target-dir` in `.cargo/config.toml` and a root inside a Cargo workspace are not read: their generated files open as files of the person (Later).
+- The file gets `didOpen`, as each `.rs` file does (language-server.md, section 4). When Verstack reloads a library file from disk, `lsp` also sends `didSave` for it, so the server reads it again. While the server loads, the reload waits with the other held edits, and no `didSave` goes.
 - No question of trust. Reading a file runs nothing, and the trusted server already reads these files.
 - Library files are not in the Project tool window. Select In ⌥F1 on such a tab does nothing and shows the hint "The file is outside the project." An External Libraries node is Later.
 - rust-analyzer gives no problems for library files, so the Problems tool window shows none.
@@ -134,7 +138,7 @@ Decisions (proposal):
 
 > “‹name›” is a file of the library ‹library›. Verstack does not change libraries.
 
-‹library› is the crate name and version for the registry and git (`serde 1.0.219`), and the crate name and "Rust ‹version›" for the toolchain (`alloc`, Rust 1.101.0).
+‹library› is the crate name and version for the registry (`serde 1.0.219`), the repository name and the commit for git (`serde (git 1a2b3c4)`), and the crate name and the toolchain name for the toolchain (`alloc (Rust 1.101.0)`, or `alloc (Rust stable)` for a channel). The crate name of a git package is only in its `Cargo.toml`, and the rule reads no file.
 
 **B8. Generated** (an information banner):
 
@@ -273,8 +277,8 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 
 ## Contract
 
-- **`language`**: `targets` answers the questions Declaration, TypeDeclaration and Implementation with `Targets`: a `Place` of each target name, and the range of the asked word in the asked snapshot if the server gives it (for the underline). `Targets::on_declaration` is the rule "on the declaration". `usages` answers a list of `Place`, or none if no symbol is at the offset. `highlight_usages` answers ranges in the asked snapshot, each with an `Access`: read, write or text. `Answer::complete` is false while the server loads. A question with an old snapshot, or an edit of the asked document before the answer, gives `Outdated`. A service also tells whether a path is a library source or generated, with the library name (planned).
-- **`lsp`**: declares `linkSupport` for definition, type definition and implementation, and support for `documentHighlight` and `references`. `can` answers `Yes` for each question whose provider the server declares. It turns locations into `Place`: `At::Open` with the version of the text that the server has for an open document, `At::Disk` with a line and a byte column for other files. It leaves out a place in an open document whose full text waits until the server loads; then `complete` is false, and the log records it. It asks again once after "content modified", then gives `Outdated`. A drop of the future cancels the request, also the second one. It sends `didSave` after a reload of a library file (planned). The log records each question with its method, its time and the count of results, never a text of the code or of the answer.
+- **`language`**: `targets` answers the questions Declaration, TypeDeclaration and Implementation with `Targets`: a `Place` of each target name, and the range of the asked word in the asked snapshot if the server gives it (for the underline). `Targets::on_declaration` is the rule "on the declaration". `usages` answers a list of `Place`, or none if no symbol is at the offset. `highlight_usages` answers ranges in the asked snapshot, each with an `Access`: read, write or text. `Answer::complete` is false while the server loads. A question with an old snapshot, or an edit of the asked document before the answer, gives `Outdated`. `origin` tells whether a path is a library source or generated, with the library name.
+- **`lsp`**: declares `linkSupport` for definition, type definition and implementation, and support for `documentHighlight` and `references`. `can` answers `Yes` for each question whose provider the server declares. It turns locations into `Place`: `At::Open` with the version of the text that the server has for an open document, `At::Disk` with a line and a byte column for other files. It leaves out a place in an open document whose full text waits until the server loads; then `complete` is false, and the log records it. It asks again once after "content modified", then gives `Outdated`. A drop of the future cancels the request, also the second one. It sends `didSave` after a reload of a library file. The log records each question with its method, its time and the count of results, never a text of the code or of the answer.
 - **`editor`** (GPUI): an underline range with a colour and the hand pointer; usage ranges with two backgrounds and a border, moved through patches; ⌘ hover and ⌘ click events with the offset and the modifiers; a caret jump that scrolls a line to the middle or to a given height; the current caret height for the history.
 - **`app`**: the actions, keys and menus of this spec; the hint popup; the use of the chooser; the Find tool window; the opening rules of 2.4; banners B7 and B8 and the read-only views; the history of section 4. The history and the grouping of results have no GPUI types, so a test needs no window.
 - Tests (skill `testing`): the history (jump, Back, Forward, the same-line join, places moved by an edit, a deleted file); the rule "on the declaration"; the path rules of section 3; the conversion of answers into places; one ask again after "content modified"; `Outdated` after an edit of the asked document.

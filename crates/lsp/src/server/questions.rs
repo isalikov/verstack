@@ -19,7 +19,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use verstack_language::{Access, Answer, Ask, At, Place, Targets, Unavailable};
 use verstack_text::{Snapshot, Version};
 
-use super::{Inner, diagnostics::points};
+use super::{Inner, Locked, diagnostics::points};
 use crate::{
     client::{Asking, Connection},
     sync::{self, Encoding, Text},
@@ -173,7 +173,10 @@ impl<F, C> Request<F, C> {
         T: DeserializeOwned + 'static,
         U: Send + 'static,
     {
-        let (connection, texts, complete) = state(inner, &self.path, self.version)?;
+        // The texts and the request go into the queue of the writer under one lock. Else an edit of another
+        // document can go out between them, and a place gets a version that the server did not answer in.
+        let locked = inner.lock();
+        let (connection, texts, complete) = state(&locked, &self.path, self.version)?;
         let position = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier {
                 uri: sync::uri(&self.path).into(),
@@ -194,12 +197,11 @@ impl<F, C> Request<F, C> {
 
 /// The connection, the texts of the server and whether the server has loaded, if a question about `path` at
 /// `version` can go now.
-fn state(
-    inner: &Inner,
+fn state<'a>(
+    locked: &'a Locked,
     path: &Path,
     version: Version,
-) -> Result<(Connection, Texts, bool), Unavailable> {
-    let locked = inner.lock();
+) -> Result<(&'a Connection, Texts, bool), Unavailable> {
     let Some(asked) = locked.documents.get(path) else {
         return Err(Unavailable::NotSupported);
     };
@@ -231,7 +233,7 @@ fn state(
         open,
     };
     // While the server loads, it can answer nothing where it knows something later.
-    Ok((live.connection.clone(), texts, locked.pullable()))
+    Ok((&live.connection, texts, locked.pullable()))
 }
 
 /// Declaration, Type Declaration and Implementation: locations, or links with the asked word.

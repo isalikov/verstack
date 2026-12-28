@@ -40,6 +40,9 @@ pub trait LanguageService: Send + Sync {
     /// loads, the answer is [`Can::Yes`], but a question about a document with held edits gives
     /// [`Unavailable::NotReady`]. Treat that as "wait for Ready", the same as an empty answer with `complete: false`.
     fn can(&self, question: Question) -> Can;
+    /// Whether `path` is a library source or a file that the build generated. Cheap: no disk read. [`Origin::Other`]
+    /// while the service does not know its folders, before its first start.
+    fn origin(&self, path: &Path) -> Origin;
 
     // Questions at a position. An old snapshot gives [`Unavailable::Outdated`], and so does an edit of the document
     // before the answer. While the server loads, a document with held edits gives [`Unavailable::NotReady`], and an
@@ -91,6 +94,17 @@ pub trait LanguageService: Send + Sync {
     fn stop(&self);
     /// Ends the service. Ready when no process of it is left.
     fn shut_down(&self, end: End) -> BoxFuture<'static, ()>;
+}
+
+/// Where a file comes from. Section 3 of `docs/specs/navigation.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A file of the project, or another file that the person can change.
+    Other,
+    /// A library source, with the name for the banner: "serde 1.0.219", "alloc (Rust 1.101.0)".
+    Library(String),
+    /// A file in the target folder of the build.
+    Generated,
 }
 
 /// How much time the end has.

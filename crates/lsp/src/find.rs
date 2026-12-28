@@ -105,7 +105,7 @@ fn whole(server: PathBuf) -> Found {
 }
 
 /// A toolchain name without the host of this Mac.
-fn short(name: &str) -> String {
+pub(crate) fn short(name: &str) -> String {
     let host = format!("-{}-apple-darwin", std::env::consts::ARCH);
     name.strip_suffix(&host).unwrap_or(name).to_owned()
 }

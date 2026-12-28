@@ -42,14 +42,15 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
     Access, Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health,
-    LanguageService, Level, Message, Missing, Place, Progress, Question, State, Status, Targets,
-    Unavailable,
+    LanguageService, Level, Message, Missing, Origin, Place, Progress, Question, State, Status,
+    Targets, Unavailable,
 };
 use verstack_text::Snapshot;
 
 use crate::{
     client::{Connection, Handler},
     find::{self, Found},
+    origin::Folders,
     process::{Launcher, Process},
     sync::{self, Encoding, Text},
 };
@@ -189,6 +190,8 @@ struct Locked {
     watchers: Vec<channel::Sender<()>>,
     messages: Vec<Message>,
     reload_check: Option<Instant>,
+    /// Known after the first look for rust-analyzer.
+    folders: Option<Folders>,
     /// The new sets of problems since the last `take_diagnostics`.
     sets: HashMap<PathBuf, FileDiagnostics>,
     checked: bool,
@@ -277,6 +280,7 @@ impl Locked {
             watchers: Vec::new(),
             messages: Vec::new(),
             reload_check: None,
+            folders: None,
             sets: HashMap::new(),
             checked: false,
         };
@@ -881,8 +885,12 @@ impl Supervisor {
             }
             Program::RustAnalyzer => match find::rust_analyzer(&inner.launcher, &config.root, &env)
             {
-                Found::Program(path) => path,
+                Found::Program(path) => {
+                    inner.lock().folders = Some(Folders::new(None, &config.root, &env));
+                    path
+                }
                 Found::Toolchain(path) => {
+                    inner.lock().folders = Some(Folders::new(Some(&path), &config.root, &env));
                     // rust-analyzer runs the first `cargo` in `PATH`. Outside a project that mise configures for
                     // Rust, that can be a shim of mise that fails, so the toolchain of the server goes first.
                     if let Some(dir) = path.parent() {
@@ -1471,6 +1479,11 @@ impl LanguageService for Server {
         }
     }
 
+    fn origin(&self, path: &Path) -> Origin {
+        let locked = self.inner.lock();
+        (locked.folders.as_ref()).map_or(Origin::Other, |folders| folders.origin(path))
+    }
+
     fn can(&self, question: Question) -> Can {
         let locked = self.inner.lock();
         match locked.live.as_ref().filter(|live| live.ready) {
@@ -1633,6 +1646,12 @@ impl LanguageService for Server {
             }
         } else if let Some(connection) = locked.ready() {
             connection.change(sync::uri(path).into(), text);
+            // rust-analyzer does not take the text of a library file. It reads the disk again only on a save.
+            let library = (locked.folders.as_ref())
+                .is_some_and(|folders| matches!(folders.origin(path), Origin::Library(_)));
+            if edited.reload && library {
+                connection.notify("textDocument/didSave", Some(saved(path)));
+            }
         }
     }
 
@@ -1646,13 +1665,7 @@ impl LanguageService for Server {
             snapshot: snapshot.clone(),
         });
         if let Some(connection) = locked.ready() {
-            let params = DidSaveTextDocumentParams {
-                text_document: TextDocumentIdentifier {
-                    uri: sync::uri(path).into(),
-                },
-                text: None,
-            };
-            connection.notify("textDocument/didSave", Some(params));
+            connection.notify("textDocument/didSave", Some(saved(path)));
             // A save is a good moment to see whether the server still reads: a person waits for the check.
             connection.request(PING, None::<()>, |_| {});
         }
@@ -1695,6 +1708,15 @@ impl LanguageService for Server {
             let _ = finished.await;
         }
         .boxed()
+    }
+}
+
+fn saved(path: &Path) -> DidSaveTextDocumentParams {
+    DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: sync::uri(path).into(),
+        },
+        text: None,
     }
 }
 
