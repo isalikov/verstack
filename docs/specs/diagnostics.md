@@ -12,7 +12,7 @@ The owner writes Rust a full day. A mistake shows in the text less than a second
 
 rust-analyzer gives each problem a severity and tags [LSP]. Its own analysis maps its weak warnings to Hint [RAdiag]. Cargo maps rustc levels: error to Error, warning to Warning, note to Information, help to Hint [RAfc].
 
-| Server gives | Kind in Verstack | In the text (light and dark themes) | Stripe mark | Counted, listed, visited by F2 |
+| Server gives | Kind in Verstack | In the text | Stripe mark | Counted, listed, visited by F2 |
 |---|---|---|---|---|
 | Error | Error | red wave under the range | red | yes |
 | Warning | Warning | yellow wave | yellow | yes |
@@ -23,8 +23,8 @@ rust-analyzer gives each problem a severity and tags [LSP]. Its own analysis map
 | the code `unlinked-file` | banner B6, section 7 | nothing | none | no |
 
 - JetBrains names three kinds for code problems: Error, Warning, Weak Warning [SEV]. Its Light scheme draws errors as a red wave, warnings as a pale yellow background and weak warnings as a light grey wave. Its Dark scheme draws a yellow wave for warnings. Both draw unused code as grey text and deprecated code with a strikethrough, without a wave [CS]. LSP lets a client fade unused code and strike deprecated code [LSP].
-- **Proposal:** a wave for warnings also in the light theme. One shape per kind in both themes, and a background would hide the colours of selection and search matches.
-- Colours come from the theme of the Kit: its status colours error, warning and hint, which have light and dark values [KH]. GPUI draws a wavy underline and a strikethrough in text runs [GU].
+- **Proposal:** a wave for warnings too. A background would hide the colours of selection and search matches.
+- Colours come from the theme of the Kit: its status colours error, warning and hint, with the values of One Dark Pro ([theme.md](theme.md)) [KH]. GPUI draws a wavy underline and a strikethrough in text runs [GU].
 - rust-analyzer marks code under a false `#[cfg]` as a weak warning with the tag "unused", and the message says that the code is inactive [RAide]. It is not a mistake, so Verstack only greys it.
 
 **Ranges (proposal).**
@@ -322,7 +322,7 @@ Run `cargo new /tmp/vsd`, then `mise run dev /tmp/vsd`, choose Trust Project, wa
 11. **Restart.** With errors on screen, choose Restart in the rust-analyzer popup: the marks stay while it loads and are the same after.
 12. **Cargo.toml.** Add `[dependencies` at the end of `Cargo.toml` and save: no cargo problem stays at a wrong place, and the status bar popup gives the message of the server. Remove the line and save: the problems are as before.
 13. **Closed.** With an error saved in `main.rs`, close it: the Project tab still lists it, and ⏎ opens the file at that line.
-14. **Stop and dark.** Switch macOS to dark: the waves and marks change colour. Choose Stop: all marks and rows go, and F1 says that rust-analyzer is not running.
+14. **Stop.** Choose Stop: all marks and rows go, and F1 says that rust-analyzer is not running.
 
 ## Decisions
 

@@ -8,8 +8,9 @@
 
 What the next session must know:
 
-- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts. Done: search and fast large edits in `text`; brackets, context and indent in `syntax`. In work: the commands in `editor`. Next: Find and Replace in `editor` and `app`.
-- Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. The first part is written and reviewed, the second is in work.
+- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts. Done: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`. In work: Find and Replace in `editor` and `app`.
+- Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. The first part is done, the second is in work.
+- The owner does not want a light theme. Verstack becomes always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md). This work comes after Find and Replace.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It starts after step 2.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
