@@ -88,8 +88,10 @@ macOS stops a downloaded program if it does not know the author, or if Apple did
 1. An account in the Apple Developer Program, paid each year. The name of the account is in the signature, and each person can read it.
 2. A signature with a Developer ID Application certificate, the Hardened Runtime and a timestamp. Today `mise run app` makes an ad-hoc signature, which names no author. The key never goes into this repository.
 3. The check by Apple: `notarytool` sends the build, and `stapler` attaches the answer, so that Verstack also opens without a network.
-4. A file to download: a disk image from which the person drags Verstack into Applications, or an installer with steps (`.pkg`). An installer needs a second certificate, Developer ID Installer.
+4. A disk image (`.dmg`) to download. The owner chose it on 2026-12-28 over an installer with steps (`.pkg`): Verstack is one program without a system service. The person drags Verstack into Applications.
 
-The owner must decide: an account of a person or of an organization, and a disk image or an installer.
+The window of the disk image must look designed, not only show an icon and a folder: our logo, a background that belongs to it, and a hint between the icon and the folder that a programmer likes. The owner showed the window of RustRover as an example: there, the icon and the folder are parts of one line of code. The line and the pictures of Verstack are our own. The background needs a sharp picture for Retina screens. macOS writes the names of the icons in black or white by its own theme, so they must be readable in both. The owner chooses from two or three pictures before we build it.
+
+The owner must still decide: an account of a person or of an organization.
 
 Done when a person downloads Verstack with a browser on another Mac and opens it without a visit to System Settings.
