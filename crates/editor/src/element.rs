@@ -353,7 +353,6 @@ pub(crate) struct Prepaint {
 struct FindMarks {
     scope: Vec<Bounds<Pixels>>,
     matches: Vec<Bounds<Pixels>>,
-    /// The border of the current match.
     current: Vec<Bounds<Pixels>>,
 }
 
@@ -367,6 +366,7 @@ struct Colors {
     matching_bracket: Hsla,
     find_match: Hsla,
     find_current: Hsla,
+    find_current_border: Hsla,
     find_scope: Hsla,
     caret: Hsla,
     control: Hsla,
@@ -765,6 +765,7 @@ fn layout(
         matching_bracket: style.matching_bracket,
         find_match: style.find_match,
         find_current: style.find_current,
+        find_current_border: style.find_current_border,
         find_scope: style.find_scope,
         caret: style.caret,
         control: style.line_number,
@@ -842,6 +843,9 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         for bounds in &prepaint.selections {
             window.paint_quad(fill(*bounds, colors.selection));
         }
+        for bounds in &prepaint.find.current {
+            window.paint_quad(fill(*bounds, colors.find_current));
+        }
         for bounds in &prepaint.brackets {
             window.paint_quad(fill(*bounds, colors.matching_bracket));
         }
@@ -863,7 +867,11 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
             window.paint_quad(fill(*bounds, colors.text));
         }
         for bounds in &prepaint.find.current {
-            window.paint_quad(outline(*bounds, colors.find_current, BorderStyle::Solid));
+            window.paint_quad(outline(
+                *bounds,
+                colors.find_current_border,
+                BorderStyle::Solid,
+            ));
         }
         for bounds in &prepaint.carets {
             window.paint_quad(fill(*bounds, colors.caret));

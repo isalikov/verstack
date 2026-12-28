@@ -1,14 +1,44 @@
 //! Verstack is always dark, with the theme One Dark Pro: `docs/specs/theme.md`.
 
+use std::sync::LazyLock;
+
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Hsla, WindowAppearance, rgb};
+use gpui_kit::{App, Hsla, WindowAppearance};
 
 const FILE: &str = include_str!("../../../assets/themes/one-dark-pro.json");
 const NAME: &str = "One Dark Pro";
 
+/// The editor colours that the theme format of the kit has no key for. They are in the object `verstack` of the
+/// file, with the values of One Dark Pro where it has them.
+pub struct Colors {
+    pub matching_bracket: Hsla,
+    pub find_match: Hsla,
+    pub find_current: Hsla,
+    pub find_current_border: Hsla,
+    pub find_scope: Hsla,
+}
+
+static COLORS: LazyLock<Colors> = LazyLock::new(|| {
+    let file: serde_json::Value =
+        serde_json::from_str(FILE).expect("the theme is a part of the program");
+    let color = |key: &str| {
+        serde_json::from_value(file["verstack"][key].clone())
+            .unwrap_or_else(|error| panic!("the colour verstack.{key} of the theme: {error}"))
+    };
+    Colors {
+        matching_bracket: color("matching_bracket.background"),
+        find_match: color("find_match.background"),
+        find_current: color("find_current.background"),
+        find_current_border: color("find_current.border"),
+        find_scope: color("find_scope.background"),
+    }
+});
+
 /// Makes One Dark Pro the theme of the kit. The parts that macOS draws, such as the title bar and the questions,
 /// become dark too, and nothing follows the mode of macOS.
 pub fn init(cx: &mut App) {
+    // A missing or wrong colour stops the program at start, not when it opens the first file.
+    LazyLock::force(&COLORS);
     let registry = ThemeRegistry::global_mut(cx);
     registry
         .load_themes_from_str(FILE)
@@ -20,8 +50,6 @@ pub fn init(cx: &mut App) {
     cx.set_window_appearance(Some(WindowAppearance::Dark));
 }
 
-/// Behind the bracket at the caret and its match: `editorBracketMatch.background` of One Dark Pro. The theme format
-/// of the kit has no key for it.
-pub fn matching_bracket() -> Hsla {
-    rgb(0x515a6b).into()
+pub fn colors() -> &'static Colors {
+    &COLORS
 }

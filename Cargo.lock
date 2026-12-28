@@ -7651,6 +7651,7 @@ dependencies = [
  "gpui-kit",
  "log",
  "objc2 0.6.5",
+ "serde_json",
  "tempfile",
  "verstack-editor",
  "verstack-language",

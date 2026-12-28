@@ -16,6 +16,7 @@ futures.workspace = true
 gpui-kit.workspace = true
 log.workspace = true
 objc2.workspace = true
+serde_json.workspace = true
 verstack-editor.workspace = true
 verstack-language.workspace = true
 verstack-lsp.workspace = true

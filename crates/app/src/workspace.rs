@@ -1193,6 +1193,7 @@ fn editor_style(cx: &App) -> EditorStyle {
         (Highlight::Punctuation, &["punctuation"]),
     ];
     let font_size = theme.mono_font_size;
+    let colors = theme::colors();
     EditorStyle {
         background: editor.editor_background.unwrap_or(theme.background),
         text: editor.editor_foreground.unwrap_or(theme.foreground),
@@ -1205,11 +1206,12 @@ fn editor_style(cx: &App) -> EditorStyle {
         line_number: editor.editor_line_number.unwrap_or(theme.muted_foreground),
         current_line_number: editor.editor_active_line_number.unwrap_or(theme.foreground),
         caret: theme.caret,
-        matching_bracket: theme::matching_bracket(),
+        matching_bracket: colors.matching_bracket,
         scrollbar: theme.scrollbar_thumb,
-        find_match: theme.warning.opacity(0.3),
-        find_current: theme.warning,
-        find_scope: theme.info.opacity(0.08),
+        find_match: colors.find_match,
+        find_current: colors.find_current,
+        find_current_border: colors.find_current_border,
+        find_scope: colors.find_scope,
         highlights: kinds
             .into_iter()
             .filter_map(|(kind, names)| Some((kind, syntax(names)?)))

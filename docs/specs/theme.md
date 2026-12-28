@@ -37,6 +37,7 @@ A comment has one colour from its first sign to its last one, also `///` and `//
 - `syntax` tells the kinds that the table needs. It knows no colours.
 - `editor` gets a colour and the italics for each kind from `EditorStyle`.
 - `app` loads the file of the theme, which is part of the program, and makes `EditorStyle` from it. Our own elements take their colours from the theme of GPUI Kit.
+- The theme format of GPUI Kit has no key for the matching bracket, the matches of Find and the scope of In Selection. These colours are in the object `verstack` of the file. All but the scope are the values of One Dark Pro, which has none for it. A missing or wrong colour stops Verstack at the start.
 
 ## 5. License
 

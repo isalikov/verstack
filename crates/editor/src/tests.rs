@@ -524,6 +524,7 @@ fn style() -> EditorStyle {
         scrollbar: Hsla::default(),
         find_match: Hsla::default(),
         find_current: Hsla::default(),
+        find_current_border: Hsla::default(),
         find_scope: Hsla::default(),
         highlights: HashMap::new(),
         font: font("Menlo"),

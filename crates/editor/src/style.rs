@@ -19,8 +19,10 @@ pub struct EditorStyle {
     pub scrollbar: Hsla,
     /// Behind each match of Find while the bar is open.
     pub find_match: Hsla,
-    /// The border of the current match.
+    /// Behind the current match, over the selection.
     pub find_current: Hsla,
+    /// The border of the current match.
+    pub find_current_border: Hsla,
     /// Behind the scope of In Selection.
     pub find_scope: Hsla,
     /// A kind without a style has the colour of `text`.

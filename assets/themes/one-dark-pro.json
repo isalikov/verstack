@@ -2,6 +2,13 @@
   "name": "One Dark Pro",
   "author": "Binaryify and contributors (MIT, see one-dark-pro.LICENSE)",
   "url": "https://github.com/Binaryify/OneDark-Pro",
+  "verstack": {
+    "matching_bracket.background": "#515a6b",
+    "find_match.background": "#ffffff22",
+    "find_current.background": "#d19a6644",
+    "find_current.border": "#ffffff5a",
+    "find_scope.background": "#61afef14"
+  },
   "themes": [
     {
       "name": "One Dark Pro",
