@@ -20,6 +20,7 @@ What the next session must know:
 
 Known limits:
 
+- With the find bar open, a line of 100,000 characters with tens of thousands of matches takes seconds for each frame. The repair is in work.
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.

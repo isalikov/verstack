@@ -159,7 +159,7 @@ Traps of rust-analyzer: it cuts a column after the line end to the line end with
 | A window without a project | No server in stage 2. |
 | A rename outside Verstack | The old path is deleted: `didClose`. The server's watcher sees the new path. |
 | A file of 200,000 lines (9.6 MB) | `didOpen` sends the full text once; the writer thread makes about 10 MB of JSON. Each edit sends only its hunks. A position takes a lookup in the rope, so its cost does not grow with the file. |
-| Many edits in one frame, for example ⇥ on 200,000 lines | One change per hunk, from the end to the start, in one `didChange`. Above 64 MB in the queue: full text (section 1). |
+| Many edits in one frame, for example ⇥ on 200,000 lines | One change per hunk, from the end to the start, in one `didChange`. A transaction with more than 1,000 hunks goes as the full text (planned with step 3): rust-analyzer needs about 70 µs per change in a file of 6.4 MB, so 20,000 changes take 1.4 s, and the full text takes 0.01 s. Above 64 MB in the queue: full text (section 1). |
 | The server starts again | `didOpen` for each open document with its current text. |
 
 **Watching.** rust-analyzer watches the files itself (`files.watcher: "server"`). Without dynamic registration on our side it would do this anyway [RAcfg]. In client mode it asks to watch every local package, also path dependencies outside the root [RAreload], and our watcher sees only the root. For an open document our text wins over the disk. Look at this again in stage 3, when our index watches files.
