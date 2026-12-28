@@ -1,7 +1,7 @@
 //! Child processes: where they start, how they end.
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     os::unix::process::CommandExt,
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
@@ -144,13 +144,33 @@ impl Process {
 ///
 /// The output can be cut: a program that the program started in another session can keep a pipe open after
 /// the end. The caller must check that the output is whole.
-pub(crate) fn run(
+pub(crate) fn run(launcher: &Launcher, command: Command, timeout: Duration) -> io::Result<Output> {
+    run_with(launcher, command, None, timeout, &|| false).map(|ran| ran.output)
+}
+
+/// What [`run_with`] gives.
+pub(crate) struct Ran {
+    pub(crate) output: Output,
+    /// Both pipes reached their end, so nothing of the output is missing.
+    pub(crate) whole: bool,
+}
+
+/// As [`run`], with `input` on the standard input. Also kills the group when `stop` gives true, and then gives an
+/// error of the kind `Interrupted`.
+pub(crate) fn run_with(
     launcher: &Launcher,
     mut command: Command,
+    input: Option<Vec<u8>>,
     timeout: Duration,
-) -> io::Result<Output> {
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Ran> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = launcher.spawn(command)?;
@@ -162,31 +182,43 @@ pub(crate) fn run(
         runs.retain(|&run| run != pid);
         process.kill()
     };
+    // The input goes on its own thread: a program that writes much before it reads all of its input waits until
+    // somebody reads its output. A program that ends early ends the write with an error.
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        thread::spawn(move || pipe.write_all(&input));
+    }
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let process = Process::new(child);
     let deadline = Instant::now() + timeout;
     while !process.ended() {
-        if Instant::now() >= deadline {
-            reap(process);
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the program did not end in time",
-            ));
-        }
-        thread::sleep(Duration::from_millis(5));
+        let (kind, reason) = if stop() {
+            (io::ErrorKind::Interrupted, "the program was stopped")
+        } else if Instant::now() >= deadline {
+            (io::ErrorKind::TimedOut, "the program did not end in time")
+        } else {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        reap(process);
+        return Err(io::Error::new(kind, reason));
     }
     let status = reap(process).ok_or_else(|| io::Error::other("cannot reap the program"))?;
     let deadline = deadline.min(Instant::now() + PIPES_AFTER_END);
-    Ok(Output {
-        status,
-        stdout: collect(&stdout, deadline),
-        stderr: collect(&stderr, deadline),
+    let (stdout, out_whole) = collect(&stdout, deadline);
+    let (stderr, err_whole) = collect(&stderr, deadline);
+    Ok(Ran {
+        output: Output {
+            status,
+            stdout,
+            stderr,
+        },
+        whole: out_whole && err_whole,
     })
 }
 
 /// Reads a pipe on its own thread: a program that fills a pipe waits until somebody reads it. The thread ends
-/// when the pipe closes.
+/// when the pipe closes. After an error it sends an empty chunk.
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (chunks, receiver) = mpsc::channel();
     if let Some(mut pipe) = pipe {
@@ -201,7 +233,10 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        let _ = chunks.send(Vec::new());
+                        break;
+                    }
                 }
             }
         });
@@ -209,13 +244,17 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     receiver
 }
 
-/// The bytes of a pipe until it closes, or until `deadline`.
-fn collect(chunks: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+/// The bytes of a pipe until it closes, or until `deadline`, and whether the pipe reached its end.
+fn collect(chunks: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
-    while let Ok(chunk) = chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        bytes.extend(chunk);
+    loop {
+        match chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(chunk) if chunk.is_empty() => return (bytes, false),
+            Ok(chunk) => bytes.extend(chunk),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return (bytes, true),
+            Err(mpsc::RecvTimeoutError::Timeout) => return (bytes, false),
+        }
     }
-    bytes
 }
 
 #[cfg(test)]
@@ -243,6 +282,68 @@ mod tests {
         }
         assert!(daemon.is_some(), "the output is {text:?}");
         assert!(took < Duration::from_secs(2), "the run took {took:?}");
+    }
+
+    // Guards against an input and an output that wait for each other when both are larger than a pipe, and against
+    // a stop that leaves the program running.
+    #[test]
+    fn a_large_input_does_not_block_and_a_stop_kills() {
+        let launcher = Launcher::new();
+        let input: Vec<u8> = (0..1_000_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        let cat = Command::new("/bin/cat");
+        let ran = run_with(
+            &launcher,
+            cat,
+            Some(input.clone()),
+            Duration::from_secs(5),
+            &|| false,
+        )
+        .unwrap();
+        assert!(ran.whole);
+        assert!(
+            ran.output.stdout == input,
+            "cat gave {} bytes",
+            ran.output.stdout.len()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("id");
+        let mut sleep = Command::new("/bin/sh");
+        sleep
+            .arg("-c")
+            .arg(format!("echo $$ > '{}'; exec sleep 10", file.display()));
+        let id = || {
+            let text = std::fs::read_to_string(&file).ok()?;
+            Pid::from_raw(text.trim().parse().ok()?)
+        };
+        let start = Instant::now();
+        let error = run_with(&launcher, sleep, None, Duration::from_secs(10), &|| {
+            id().is_some()
+        })
+        .err();
+        struct Kill(Option<Pid>);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+        }
+        let pid = id();
+        let _kill = Kill(pid);
+        assert_eq!(
+            error.map(|error| error.kind()),
+            Some(io::ErrorKind::Interrupted)
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the stop took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            rustix::process::test_kill_process(pid.unwrap()).is_err(),
+            "sleep still runs"
+        );
     }
 
     /// The mistake: a quit leaves a login shell and its children, because the thread that waits for the shell

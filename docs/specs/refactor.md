@@ -1,6 +1,6 @@
 # Refactoring: Reformat Code, Context Actions, Rename, one undo in all files
 
-State: planned. The lead accepted it on 2026-12-28, with one change in 5.2. No code exists yet.
+State: in work. The lead accepted it on 2026-12-28, with one change in 5.2. Done: `lsp` runs rustfmt by 2.1 to 2.3, and `language` has the type of a change (section 5). Context actions, Rename, `refactor` and the interface do not exist yet.
 
 Stage 2, step 6 of the [roadmap](../ROADMAP.md). The person formats a file, applies a quick fix or an assist, and renames a name in all files. Each change is one transaction (D7) and one undo step, also when it changes 100 files. This is the first step that changes files that the person does not see. So the main subject is the safety of the person's text.
 
@@ -62,7 +62,7 @@ Verstack runs rustfmt like this (proposal):
 - Only in a trusted project. In Safe Mode ⌥⌘L shows the hint "Reformat Code needs a trusted project." (language-server.md, section 6).
 - The program: `rustup which rustfmt` in the project root with `RUSTUP_AUTO_INSTALL=0`, else the first `rustfmt` in `PATH` that is not a link to rustup. This is the order of language-server.md, section 2, with the environment of the servers.
 - The current folder is the folder of the file. So rustfmt finds the nearest `rustfmt.toml` [RA15540] [RAfmt].
-- The edition comes from the nearest `Cargo.toml` with `[package]`: its `edition`, or with `edition.workspace = true` the `[workspace.package]` edition of the workspace root. Without the key it is 2015, as in Cargo. A file outside all packages gets no `--edition`, so `rustfmt.toml` can set it.
+- The edition comes from the nearest `Cargo.toml` with `[package]`: its `edition`, or with `edition.workspace = true` the `[workspace.package]` edition of the nearest `Cargo.toml` from the package up that has it. Without the key it is 2015, as in Cargo. A file outside all packages gets no `--edition`, so `rustfmt.toml` can set it. Verstack reads the forms `edition = "2021"`, `edition.workspace = true` and `edition = { workspace = true }`. It does not read an edition of a target.
 - The text goes on stdin. stdout gives the new text.
 - A timeout of 10 s stops rustfmt.
 
@@ -86,13 +86,14 @@ Verstack runs rustfmt like this (proposal):
 
 | Case | What the person sees |
 |---|---|
-| A syntax error | The text does not change. The hint gives the first error line of rustfmt with its line number, for example "Cannot reformat: syntax error at line 2: expected expression." |
+| A syntax error | The text does not change. The hint gives the first error line of rustfmt with its line number, for example "Cannot reformat: syntax error at line 2: expected expression." An error of the edition is a syntax error too: `async fn` outside all packages gives "`async fn` is not permitted in Rust 2015" at line 1 [measured]. |
 | rustfmt is missing | The hint "rustfmt is not installed. Run: rustup component add rustfmt" |
-| rustfmt fails in another way, or after 10 s | The hint "rustfmt failed." The log keeps its exit code and the first lines of its errors, never the code. |
+| rustfmt fails in another way, or after 10 s | The hint "rustfmt failed." The log keeps its exit code and the first line of its errors, never the code. A `rustfmt.toml` that is not TOML fails so [measured]. |
+| `rustfmt.toml` with an unknown option | rustfmt warns and formats. The log keeps the warning [measured]. |
 | rustfmt gives an empty text for a text that is not empty | Verstack refuses the result [RA12458]. |
 | `#![rustfmt::skip]` | rustfmt gives the text back unchanged [measured]: "No changes". |
 | A library, generated or read-only file | The hint "This file is read-only." |
-| A large file | rustfmt took 50–60 ms for 240 KB. The diff takes at most 1 s plus the time to apply. |
+| A large file | rustfmt took 50–60 ms for 240 KB. The diff takes at most 1 s plus the time to apply. Measured in a debug build: 12,000 formatted lines with one changed function took 84 ms in all. A file of 13,000 lines with each line unformatted took 1.1 s, of which rustfmt took 0.12 s: the diff stopped at 1 s and gave one edit for the whole file. Then a selection in it gives the hint of 2.2. |
 | `ignore` in `rustfmt.toml` | rustfmt ignores it on stdin, so ⌥⌘L formats such a file [measured] [RA10826]. Later: Verstack checks the list itself. |
 | CRLF files | The document keeps its line separator. Line breaks in the result become those of the document. |
 

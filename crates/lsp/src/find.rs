@@ -1,4 +1,5 @@
-//! Where rust-analyzer is. Section 2 of `docs/specs/language-server.md`.
+//! Where rust-analyzer and rustfmt are. Section 2 of `docs/specs/language-server.md`, section 2.1 of
+//! `docs/specs/refactor.md`.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -10,7 +11,7 @@ use std::{
 
 use verstack_language::Missing;
 
-use crate::process::{Launcher, run};
+use crate::process::{Launcher, run_with};
 
 pub(crate) enum Found {
     Program(PathBuf),
@@ -31,10 +32,30 @@ pub(crate) fn rust_analyzer(
     if let Some(path) = var(env, "VERSTACK_RUST_ANALYZER") {
         return Found::Program(path.into());
     }
+    program(launcher, root, env, "rust-analyzer", &|| false)
+}
+
+/// As [`rust_analyzer`], without a variable. `stop` ends the wait for rustup.
+pub(crate) fn rustfmt(
+    launcher: &Launcher,
+    root: &Path,
+    env: &[(OsString, OsString)],
+    stop: &dyn Fn() -> bool,
+) -> Found {
+    program(launcher, root, env, "rustfmt", stop)
+}
+
+fn program(
+    launcher: &Launcher,
+    root: &Path,
+    env: &[(OsString, OsString)],
+    name: &str,
+    stop: &dyn Fn() -> bool,
+) -> Found {
     if let Some(rustup) = rustup(env) {
-        return rustup_which(launcher, &rustup, root, env);
+        return rustup_which(launcher, &rustup, root, env, name, stop);
     }
-    match programs(env, "rust-analyzer").find(|program| !is_rustup(program)) {
+    match programs(env, name).find(|program| !is_rustup(program)) {
         Some(program) => Found::Program(program),
         None => Found::Missing(Missing::Program),
     }
@@ -74,11 +95,13 @@ fn rustup_which(
     rustup: &Path,
     root: &Path,
     env: &[(OsString, OsString)],
+    name: &str,
+    stop: &dyn Fn() -> bool,
 ) -> Found {
     let mut command = rustup_command(rustup, root, env);
-    command.args(["which", "rust-analyzer"]);
-    let output = match run(launcher, command, Duration::from_secs(10)) {
-        Ok(output) => output,
+    command.args(["which", name]);
+    let output = match run_with(launcher, command, None, Duration::from_secs(10), stop) {
+        Ok(ran) => ran.output,
         Err(error) => return Found::Failed(format!("Cannot run {}: {error}", rustup.display())),
     };
     if output.status.success() {
@@ -90,16 +113,16 @@ fn rustup_which(
 }
 
 /// A rustup that was killed during an install leaves a toolchain without some of its programs, and rustup still
-/// names its server. Without `rustc` beside the server, `rustup toolchain install` repairs the toolchain.
-fn whole(server: PathBuf) -> Found {
-    if server
+/// names the program. Without `rustc` beside it, `rustup toolchain install` repairs the toolchain.
+fn whole(program: PathBuf) -> Found {
+    if program
         .parent()
         .is_some_and(|folder| executable(&folder.join("rustc")))
     {
-        return Found::Toolchain(server);
+        return Found::Toolchain(program);
     }
     // `toolchains/<name>/bin/rust-analyzer`
-    let name = server.ancestors().nth(2).and_then(Path::file_name);
+    let name = program.ancestors().nth(2).and_then(Path::file_name);
     let toolchain = name.map_or_else(String::new, |name| short(&name.to_string_lossy()));
     Found::Missing(Missing::Toolchain { toolchain })
 }
@@ -113,6 +136,7 @@ pub(crate) fn short(name: &str) -> String {
 /// Reads the errors of `rustup which`:
 ///
 /// - "unknown binary 'rust-analyzer' in toolchain '1.99.1-aarch64-apple-darwin'"
+/// - "'rustfmt' is not installed for the toolchain 'fake'."
 /// - "toolchain '1.90.0-aarch64-apple-darwin' is not installed"
 /// - "custom toolchain 'x' specified in override file '/p/rust-toolchain.toml' is not installed"
 fn missing(stderr: &str) -> Option<Missing> {

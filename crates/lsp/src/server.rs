@@ -45,8 +45,8 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
     Access, Ask, Can, CompletionItem, Diagnostics, Documentation, Edited, End, FileDiagnostics,
-    Health, LanguageService, Level, Message, Missing, Origin, Place, Progress, Question, Signature,
-    State, Status, Targets, Token, Trigger, Unavailable,
+    Formatted, Health, LanguageService, Level, Message, Missing, Origin, Place, Progress, Question,
+    Signature, State, Status, Targets, Token, Trigger, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -60,6 +60,7 @@ use crate::{
 
 mod completion;
 pub(crate) mod diagnostics;
+mod format;
 mod questions;
 
 use diagnostics::Event;
@@ -1467,6 +1468,11 @@ impl Server {
         Self { inner }
     }
 
+    /// The files of the Rust server get rustfmt.
+    fn formats(&self) -> bool {
+        self.inner.config.language_id == "rust"
+    }
+
     pub fn log_path(&self) -> &Path {
         &self.inner.config.log
     }
@@ -1544,6 +1550,9 @@ impl LanguageService for Server {
     }
 
     fn can(&self, question: Question) -> Can {
+        if question == Question::Format {
+            return if self.formats() { Can::Yes } else { Can::No };
+        }
         let locked = self.inner.lock();
         match locked.live.as_ref().filter(|live| live.ready) {
             None => Can::NotReady,
@@ -1744,6 +1753,19 @@ impl LanguageService for Server {
             params,
             completion::signature,
         )
+    }
+
+    /// Runs rustfmt, also while the server does not run.
+    fn format(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        lines: Option<&[Range<usize>]>,
+    ) -> Ask<Formatted> {
+        if !self.formats() || !self.handles(path) {
+            return future::ready(Err(Unavailable::NotSupported)).boxed();
+        }
+        format::format(&self.inner, path, snapshot, lines)
     }
 
     fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot) {

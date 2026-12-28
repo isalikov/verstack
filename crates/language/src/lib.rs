@@ -13,8 +13,11 @@ use std::{
     sync::Arc,
 };
 
-use futures::future::BoxFuture;
-use verstack_text::{Patch, Point, Snapshot, Version};
+use futures::{
+    FutureExt,
+    future::{self, BoxFuture},
+};
+use verstack_text::{Edit, Patch, Point, Snapshot, Version};
 
 /// One transaction of a document: an edit, undo, redo or reload.
 #[derive(Clone)]
@@ -105,6 +108,17 @@ pub trait LanguageService: Send + Sync {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Option<Signature>>;
+    /// Reformat Code: the edits that format the text of `snapshot`. With `lines` (from 0, the end not included), only
+    /// the changed blocks inside these lines that change nothing but whitespace and commas. Apply the edits at the
+    /// version of the answer. Section 2 of `docs/specs/refactor.md`.
+    fn format(
+        &self,
+        _path: &Path,
+        _snapshot: &Snapshot,
+        _lines: Option<&[Range<usize>]>,
+    ) -> Ask<Formatted> {
+        future::ready(Err(Unavailable::NotSupported)).boxed()
+    }
 
     // Cheap: they only queue work.
     /// `saved` is the text of the last save or reload: cargo reads that one.
@@ -450,6 +464,141 @@ impl Targets {
                         if *at == version && range.start <= offset && offset <= range.end)
             })
     }
+}
+
+/// The answer of [`LanguageService::format`]. A formatter that fails in another way, or does not end in time, gives
+/// [`Unavailable::Failed`] with a reason for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Formatted {
+    /// Sorted edits that do not overlap. Empty: the code is formatted already.
+    Edits(Vec<Edit>),
+    /// The formatter did not read the text. `line` counts from 0. `message` is its first line, for example
+    /// "expected expression, found `;`".
+    SyntaxError {
+        line: usize,
+        message: String,
+    },
+    /// The formatter changes the text, but no changed block is inside the asked lines and changes only whitespace
+    /// and commas.
+    Outside,
+    NotInstalled(Missing),
+}
+
+/// A change of files that the person asked for: a context action or a rename. `refactor` checks it and applies it as
+/// one transaction (D7). Each edit names the exact text that its byte ranges are in.
+#[derive(Clone, Debug)]
+pub struct Change {
+    /// In the order of the service. A step names a path as it is at its place: after a rename of the file, its new
+    /// path.
+    pub steps: Vec<Step>,
+    /// After the change, start Rename at the caret. "Extract into variable" asks for it: the person names the new
+    /// variable at once.
+    pub rename_at_caret: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Step {
+    Edit(FileEdit),
+    /// A new file with its text. The service does not look whether it exists.
+    Create {
+        path: PathBuf,
+        text: String,
+        annotation: Option<Arc<Annotation>>,
+    },
+    /// A rename of a file or a folder. The service does not look whether `to` exists.
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        annotation: Option<Arc<Annotation>>,
+    },
+}
+
+/// The edits of one file, with the text that they were made for.
+#[derive(Clone, Debug)]
+pub struct FileEdit {
+    path: PathBuf,
+    base: Base,
+    edits: Vec<TextEdit>,
+}
+
+impl FileEdit {
+    /// Refuses edits that are not sorted, overlap, or are not on character boundaries of the base.
+    pub fn new(path: PathBuf, base: Base, edits: Vec<TextEdit>) -> Result<Self, String> {
+        let snapshot = base.snapshot();
+        let mut end = 0;
+        for edit in &edits {
+            let Range { start, end: stop } = edit.range;
+            let inside = |offset| offset <= snapshot.len() && snapshot.clip(offset) == offset;
+            if start < end || stop < start || !inside(start) || !inside(stop) {
+                return Err(format!(
+                    "the edit {start}..{stop} does not fit a text of {} bytes after the edit that ends at {end}",
+                    snapshot.len()
+                ));
+            }
+            end = stop;
+        }
+        Ok(Self { path, base, edits })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn base(&self) -> &Base {
+        &self.base
+    }
+
+    /// Sorted, apart, inside the text of [`FileEdit::base`].
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
+}
+
+/// The text that the ranges of a [`FileEdit`] are in.
+#[derive(Clone)]
+pub enum Base {
+    /// The snapshot of an open document that the service had. Apply only at its version.
+    Open(Snapshot),
+    /// The text of a file that is not open, as the service read it from the disk. Apply only if the file still has
+    /// this text.
+    Disk(Snapshot),
+}
+
+impl Base {
+    pub fn snapshot(&self) -> &Snapshot {
+        match self {
+            Base::Open(snapshot) | Base::Disk(snapshot) => snapshot,
+        }
+    }
+}
+
+impl fmt::Debug for Base {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Base::Open(snapshot) => write!(f, "Open({:?})", snapshot.version()),
+            Base::Disk(snapshot) => write!(f, "Disk({} bytes)", snapshot.len()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: Range<usize>,
+    /// Line breaks are `\n`, as in the base. Without the marks of a snippet.
+    pub text: String,
+    /// The stops of a snippet: ranges in `text`, in the order `$1`, `$2`, …, then `$0`. The first one gets the caret,
+    /// and its text is selected.
+    pub stops: Vec<Range<usize>>,
+    pub annotation: Option<Arc<Annotation>>,
+}
+
+/// What the service says about some edits, for example that a rename changes the meaning of the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Annotation {
+    pub label: String,
+    pub description: Option<String>,
+    /// Show the change in the Refactoring Preview before it applies.
+    pub needs_confirmation: bool,
 }
 
 /// How a usage in [`LanguageService::highlight_usages`] uses the name.
