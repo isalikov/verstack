@@ -73,10 +73,10 @@ Proposal. The match ignores case.
 1. The text splits at spaces into terms. Each term must match the name, the group or a search word of the action. The order of the terms does not matter [ST3154].
 2. A term matches in one of three ways, the best first:
    1. the start of a word: "dup" finds Duplicate Line or Selection;
-   2. the first letters of words, in their order, with words between them: "sa" finds Save All, "clc" finds Comment with Line Comment;
+   2. the starts of words, one letter or more of each, in their order, with words between them: "sa" and "savall" find Save All, "clc" finds Comment with Line Comment;
    3. a part of a word: "plic".
-3. There is no other fuzzy match: "dpl" finds nothing. Fewer wrong rows come, and the same rule later serves Search Everywhere with many thousands of names.
-4. **Order.** First the names that start with the whole text. Then by the worst way of all terms: start of a word, then first letters, then a part. Then the actions that the person ran from the list, the last one first [I131568] [ZS]. Then by name. Grey rows last.
+3. There is no other fuzzy match: "dpl" finds nothing. Completion uses the same code (completion.md, section 4). Fewer wrong rows come, and the same rule later serves Search Everywhere with many thousands of names.
+4. **Order.** First the names that start with the whole text. Then by the worst way of all terms: start of a word, then starts of words, then a part. Then the actions that the person ran from the list, the last one first [I131568] [ZS]. Then by name. Grey rows last.
 5. **Empty text.** First "Recent", the last 5 actions that ran from the list, the last one first. Then all other actions by name. The history lasts until Verstack quits; a history that stays after a quit is Later.
 6. **Marks.** The matched letters of the name have the highlight colour of lists in the theme. If a term matched only a search word, the row shows that word in the muted colour after the name, with its marks.
 7. **Search words** are other names of an action that people type. They are the names of Sublime Text, so that the owner finds the JetBrains name: "Toggle Comment" finds Comment with Line Comment, "Swap Line Up" finds Move Line Up, "Quick Add Next" finds Add Selection for Next Occurrence. A row always shows the JetBrains name.

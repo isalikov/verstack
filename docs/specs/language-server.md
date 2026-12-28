@@ -33,7 +33,7 @@ Our client is about 1,200 to 1,500 lines (estimate). Its design:
 3. Callers get channels of `futures`, and `app` awaits them on the GPUI executor. Nothing waits on the UI thread.
 4. The reader thread parses JSON and converts positions to byte offsets. The writer thread makes JSON. The UI thread sees only our own types.
 5. A message has at most 256 MB. A broken header or broken JSON counts as a crash (section 3).
-6. One ordered queue holds all outgoing messages. A request goes after all changes before it, so the server answers for the version that the request names.
+6. One ordered queue holds all outgoing messages. A request goes after all changes before it, so the server answers for the version that the request names. Completion and resolve are different: rust-analyzer can compute them again on a newer text, so an answer counts as outdated if an edit went to the server after the question (completion.md, section 2).
 7. If the queue holds more than 64 MB, the client replaces the queued changes of each document with one change that has the full text. Changes on the two sides of a question, an open or a close stay apart, so a document can have more than one full text in the queue.
 
 Licences: gen-lsp-types (MIT), serde_json (MIT or Apache-2.0) and rustix (Apache-2.0 or MIT) fit Apache-2.0 with their notices.
