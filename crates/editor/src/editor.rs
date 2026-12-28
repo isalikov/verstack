@@ -586,12 +586,18 @@ impl Editor {
 
     fn tab(&mut self, cx: &mut Context<Self>) {
         let buffer = self.buffer.read(cx);
-        let transaction = commands::tab(&buffer.snapshot(), buffer.columns(), &self.selections);
+        let transaction = commands::tab(
+            &buffer.snapshot(),
+            buffer.columns(),
+            buffer.code(),
+            &self.selections,
+        );
         self.transact(EditKind::Alone, transaction, cx);
     }
 
     fn unindent(&mut self, cx: &mut Context<Self>) {
-        let transaction = commands::unindent(&self.snapshot(cx), &self.selections);
+        let buffer = self.buffer.read(cx);
+        let transaction = commands::unindent(&buffer.snapshot(), buffer.code(), &self.selections);
         self.transact(EditKind::Alone, transaction, cx);
     }
 

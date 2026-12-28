@@ -602,7 +602,10 @@ fn enter_keeps_the_indent_and_opens_brackets() {
 #[test]
 fn tab_and_unindent_use_indent_stops() {
     let tab = |snapshot: &Snapshot, selections: &Selections| {
-        commands::tab(snapshot, &Columns::default(), selections)
+        commands::tab(snapshot, &Columns::default(), Code::default(), selections)
+    };
+    let unindent = |snapshot: &Snapshot, selections: &Selections| {
+        commands::unindent(snapshot, Code::default(), selections)
     };
     let cases = [
         ("ab|c", "ab  |c"),
@@ -630,7 +633,7 @@ fn tab_and_unindent_use_indent_stops() {
         ("«    a\n  b\n»c", "«a\nb\n»c"),
     ];
     for (text, expected) in cases {
-        assert_eq!(run(text, commands::unindent), expected, "unindent {text:?}");
+        assert_eq!(run(text, unindent), expected, "unindent {text:?}");
     }
 }
 

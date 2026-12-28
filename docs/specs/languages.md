@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), and the editing rules of section 5. ⇥ and ⇧⇥ still use 4 spaces in all files. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), and the editing rules of section 5. A file above its limit of section 6 opens as plain text, without the banner. The rest of sections 5 to 7 is planned.
 
 ## Purpose
 

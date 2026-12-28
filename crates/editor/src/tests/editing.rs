@@ -366,13 +366,17 @@ fn pairs_follow_the_next_character_and_the_context() {
 /// than the key or the item; a comment after `key:` hides the colon; the unit is not the one of the file; `key:` in a
 /// block scalar counts as a key; `- value` gives no new item, or `- key: value` gives one; ⏎ on an empty item does
 /// not go to the level of the parent; the opener rule does not apply in `[]`; ⌫ after `- ` keeps the marker; ⌫ in
-/// the whitespace uses the stops of 4 spaces, or the Rust rule that removes the line; two carets differ.
+/// the whitespace uses the stops of 4 spaces, or the Rust rule that removes the line; ⇥ adds 4 spaces; two carets
+/// differ.
 #[test]
 fn yaml_enter_and_backspace_follow_keys_and_items() {
     let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
     let backspace =
         |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
-    let (enter, backspace): (Command, Command) = (&enter, &backspace);
+    let tab = |s: &Snapshot, code: Code, sel: &Selections| {
+        Some(commands::tab(s, &Columns::default(), code, sel))
+    };
+    let (enter, backspace, tab): (Command, Command, Command) = (&enter, &backspace, &tab);
     let yaml = Tree::In(Language::Yaml);
     check(&[
         ("on:‸", enter, yaml, "on:\n  ‸"),
@@ -405,6 +409,7 @@ fn yaml_enter_and_backspace_follow_keys_and_items() {
         ("a:‸\nb:‸", enter, yaml, "a:\n  ‸\nb:\n  ‸"),
         ("- ‸a", backspace, yaml, "‸a"),
         ("a:\n  b: c\n    ‸", backspace, yaml, "a:\n  b: c\n  ‸"),
+        ("a:\n‸", tab, yaml, "a:\n  ‸"),
     ]);
 }
 
@@ -582,6 +587,20 @@ fn code_text() -> impl Strategy<Value = String> {
     "[ab r\t\n(){}\\[\\]\"'/!#,;.|=é日]{0,40}"
 }
 
+/// Code, or pieces of YAML, Markdown, JSON and TOML: list markers, keys, fences, quotes and line ends.
+fn any_text() -> impl Strategy<Value = String> {
+    const PIECES: &[&str] = &[
+        "- ", "* ", "1. ", "[x] ", "> ", "  ", "\t", "\n", "\r\n", "key:", " v", ": ", "|", "\"",
+        "'", "`", "```\n", "**", "_", "#", "//", "/*", "{", "}", "[", "]", "[[", ",", "=", "😀",
+        "é",
+    ];
+    prop_oneof![
+        code_text(),
+        prop::collection::vec(prop::sample::select(PIECES), 0..20)
+            .prop_map(|pieces| pieces.concat()),
+    ]
+}
+
 /// A line start, a line end or any offset, by an index.
 fn place() -> impl Strategy<Value = (u8, Index)> {
     (0..3u8, any::<Index>())
@@ -595,23 +614,31 @@ proptest! {
     /// text; undo does not give the old text.
     #[test]
     fn each_command_undoes_to_the_old_text_and_carets(
-        older in code_text(),
-        text in code_text(),
+        older in any_text(),
+        text in any_text(),
         ends in prop::collection::vec((place(), place(), any::<bool>()), 1..4),
+        language in prop::sample::select(&[
+            Language::Rust,
+            Language::Json,
+            Language::JsonWithComments,
+            Language::Toml,
+            Language::Yaml,
+            Language::Markdown,
+        ][..]),
         tree in 0..4u8,
         command in 0..16u8,
     ) {
         // The tree is of an older text, of this text, or there is none, or the file has no language.
         let mut document = Document::new(&older);
-        let old_syntax = Parser::new(Language::Rust).parse(&document.snapshot(), &[]);
+        let old_syntax = Parser::new(language).parse(&document.snapshot(), &[]);
         let edits = vec![Edit { range: 0..older.len(), text: text.clone() }];
         document.apply(edits, StepId::new(), None);
         let snapshot = document.snapshot();
-        let current = Parser::new(Language::Rust).parse(&snapshot, &[]);
+        let current = Parser::new(language).parse(&snapshot, &[]);
         let (language, syntax) = match tree {
-            0 => (Some(Language::Rust), Some(&old_syntax)),
-            1 => (Some(Language::Rust), Some(&current)),
-            2 => (Some(Language::Rust), None),
+            0 => (Some(language), Some(&old_syntax)),
+            1 => (Some(language), Some(&current)),
+            2 => (Some(language), None),
             _ => (None, None),
         };
         // Most edges of the commands are at line starts and ends.
@@ -631,6 +658,7 @@ proptest! {
             })
             .collect();
         let before = Selections::new(list, 0);
+        current.selection_steps(commands::range(before.primary()));
         let columns = Columns::default();
         let whole_line = Clip::read("    x();\n", Some("verstack-pieces 9L"));
         let plain = Clip::read("a\n  b\n", None);
@@ -660,7 +688,8 @@ proptest! {
             }
         };
         let transaction = run(Code::new(language, syntax, &snapshot));
-        if tree == 0 {
+        // An empty text that stays empty keeps its version, and then the older tree is current.
+        if tree == 0 && old_syntax.version() != snapshot.version() {
             let without = run(Code::new(language, None, &snapshot));
             let parts = |t: &Option<Transaction>| t.as_ref().map(|t| (t.edits.clone(), t.after.clone()));
             prop_assert_eq!(parts(&transaction), parts(&without), "an old tree acts as no tree");

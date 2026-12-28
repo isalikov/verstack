@@ -15,9 +15,9 @@ use crate::{
     pairs,
 };
 
-/// One unit of indent. Later it comes from the code style and `.editorconfig`.
+/// One unit of indent of a file without a language and of Rust. Later it comes from the code style and
+/// `.editorconfig`.
 pub(crate) const INDENT: &str = "    ";
-const INDENT_WIDTH: u32 = INDENT.len() as u32;
 
 /// What the commands know about the code of a buffer. Without tokens the file has no language, and the commands of
 /// stage 1 apply. The rules of `docs/specs/editing.md`, section 0.
@@ -200,15 +200,21 @@ pub(crate) fn enter_at(snapshot: &Snapshot, selection: &Selection) -> Replacemen
 /// ⇥. If a selection has a line break or a character that is not whitespace, indents each touched line by one unit.
 /// Otherwise puts spaces to the next indent stop at each caret, in place of a selection of whitespace, or a tab if
 /// the line starts with a tab and only tabs are before the caret. Until the code style exists, tabs follow the tabs
-/// that the text has.
-pub(crate) fn tab(snapshot: &Snapshot, columns: &Columns, selections: &Selections) -> Transaction {
+/// that the text has. The unit of spaces is the one of the language and the file.
+pub(crate) fn tab(
+    snapshot: &Snapshot,
+    columns: &Columns,
+    code: Code,
+    selections: &Selections,
+) -> Transaction {
+    let unit = code.unit(snapshot);
     let indents = |selection: &Selection| {
         snapshot
             .chunks(range(selection))
             .any(|chunk| chunk.chars().any(|c| c == '\n' || !c.is_whitespace()))
     };
     if selections.all().iter().any(indents) {
-        return indent_lines(snapshot, selections);
+        return indent_lines(snapshot, unit, selections);
     }
     // The line, the old end and the new column of the last replacement. A caret after it on its line counts its
     // column from there: the spaces before a tab can change the width of the tab.
@@ -230,7 +236,8 @@ pub(crate) fn tab(snapshot: &Snapshot, columns: &Columns, selections: &Selection
         let (text, width) = if line_range.start < tabs_end && range.start <= tabs_end {
             ("\t".to_owned(), TAB_WIDTH - column % TAB_WIDTH)
         } else {
-            let spaces = INDENT_WIDTH - column % INDENT_WIDTH;
+            let width = unit.len() as u32;
+            let spaces = width - column % width;
             (" ".repeat(spaces as usize), spaces)
         };
         last = Some((line, range.end, column + width));
@@ -240,7 +247,7 @@ pub(crate) fn tab(snapshot: &Snapshot, columns: &Columns, selections: &Selection
 
 /// Indents each touched line by one unit: a tab if the line starts with a tab. An empty line stays empty. A
 /// selection keeps the new indent of its first line in it, but not an indent at its end.
-fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+fn indent_lines(snapshot: &Snapshot, unit: &str, selections: &Selections) -> Transaction {
     let mut edits = Vec::new();
     for_each_line(
         snapshot,
@@ -249,7 +256,7 @@ fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
             if text.is_empty() {
                 return;
             }
-            let unit = if text.starts_with('\t') { "\t" } else { INDENT };
+            let unit = if text.starts_with('\t') { "\t" } else { unit };
             edits.push(Edit {
                 range: start..start,
                 text: unit.to_owned(),
@@ -290,7 +297,8 @@ fn indent_lines(snapshot: &Snapshot, selections: &Selections) -> Transaction {
 }
 
 /// ⇧⇥: removes up to one unit of indent from each touched line.
-pub(crate) fn unindent(snapshot: &Snapshot, selections: &Selections) -> Transaction {
+pub(crate) fn unindent(snapshot: &Snapshot, code: Code, selections: &Selections) -> Transaction {
+    let width = code.unit(snapshot).len() as u32;
     let mut edits = Vec::new();
     for_each_line(
         snapshot,
@@ -299,7 +307,7 @@ pub(crate) fn unindent(snapshot: &Snapshot, selections: &Selections) -> Transact
             let (mut column, mut end) = (0, start);
             for c in text.chars() {
                 match c {
-                    _ if column >= INDENT_WIDTH => break,
+                    _ if column >= width => break,
                     ' ' => column += 1,
                     '\t' => column += TAB_WIDTH - column % TAB_WIDTH,
                     _ => break,

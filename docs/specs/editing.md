@@ -1,6 +1,6 @@
 # Editing without a server
 
-Stage 2, step 1 of the [roadmap](../ROADMAP.md). It adds the daily editing functions that need no language server. The crate `editor` owns the behaviour. `app` owns the find bar, the keys and the menus. `text` adds search and fast large edits. `syntax` adds the context, the brackets and the indent of Rust code.
+Stage 2, step 1 of the [roadmap](../ROADMAP.md). It adds the daily editing functions that need no language server. The crate `editor` owns the behaviour. `app` owns the find bar, the keys and the menus. `text` adds search and fast large edits. `syntax` adds the context, the brackets and the indent of Rust code. [languages.md](languages.md), section 5, adds the same functions for JSON, JSON with Comments, TOML, YAML and Markdown.
 
 [editor.md](editor.md) stays valid, and its rules hold here too. Each command runs at every caret as one transaction and one undo step. A view has at most 1,000 carets, and the primary caret is the one added last. This file replaces the rows "Later" of its section 3 for the functions below, and does not repeat their sources.
 
@@ -16,7 +16,7 @@ A person writes Rust for a full day in Verstack. They find and replace text in a
 
 - **Touched lines** of a selection are the lines that have a part of it. If a selection ends at column 0, its last line is not touched, as for ⇥ in editor.md. A caret touches its own line.
 - **A current tree** is a syntax tree for the current version of the document. The rules that read the syntax apply only with a current tree. Without one, the editor uses the rules of stage 1 and never waits (editor.md, "Slow or no syntax").
-- **Rust only.** Comments, pairs and the indent from the syntax apply in Rust files. In other files these keys do what stage 1 does, or nothing, as each section says.
+- **Languages.** Comments, pairs and the indent from the syntax apply in Rust files as this file says. In JSON, JSON with Comments, TOML, YAML and Markdown they apply with the changes of the table in languages.md, section 5. In a file without a language these keys do what stage 1 does, or nothing, as each section says.
 - **Read-only.** In a read-only file, each command that edits does nothing, as in stage 1. Find works.
 - **Undo.** Each command in sections 1 to 3 that changes the text is one undo step of its own. It ends a typing step. Undo and redo put the carets back, as in editor.md, section 5.
 - **Composition.** Each command first commits the marked text of an input method, as in stage 1.
@@ -141,7 +141,7 @@ All S2: they share the search with the bar, and they are the way to change a loc
 
 ### 2. Comment with Line Comment
 
-⌘/ [KM]. S2 in Rust files. In other files it does nothing in this step.
+⌘/ [KM]. S2 in each file with a language. languages.md, section 5, gives the marker of each language, and the languages without line comments, where ⌘/ does nothing. In a file without a language it does nothing.
 
 **Which lines.** The touched lines of all carets, as one decision for the whole command (proposal, so that all carets do the same).
 
@@ -202,7 +202,7 @@ Language-aware joins, for example of two string literals, are Later.
 
 ### 4. Paired brackets and quotes
 
-S2 in Rust files. JetBrains has "Insert pair brackets", "Insert pair quote" and "Surround selection on typing quote or brace" on by default [SK]. In other files, typing does what it does in stage 1.
+S2 in each file with a language. JetBrains has "Insert pair brackets", "Insert pair quote" and "Surround selection on typing quote or brace" on by default [SK]. languages.md, section 5, gives the quotes that pair and surround in each language other than Rust. In a file without a language, typing does what it does in stage 1.
 
 **Brackets** `(`, `[`, `{`. Typing one at a caret without a selection inserts the pair if the character after the caret is a line end, whitespace, `)`, `]`, `}`, `,` or `;`. This is the rule for the next character (proposal; [Z549] and [Z588] show the same idea). Thus `(` before a word types one bracket. Brackets ignore the context, so this works without a tree and also in comments. Inside a string the next character is usually a letter or `"`, so no pair comes. `<>` is Later: in Rust, `<` is also a comparison.
 
@@ -232,7 +232,7 @@ Thus `c == '`, `f('` and `{ '` pair, and `&'`, `<'`, `T: '`, `+ '`, `break '` an
 
 ### 5. Indent from the syntax
 
-S2 in Rust files with a current tree. Otherwise the rules of stage 1 apply (editor.md, section 3, Enter and Backspace).
+S2 in Rust files with a current tree. JSON, JSON with Comments, TOML, YAML and Markdown have their own unit and rules of ⏎ and ⌫ in languages.md, section 5. Without a current tree, and in a file without a language, the rules of stage 1 apply (editor.md, section 3, Enter and Backspace).
 
 **The unit** is 4 spaces, or a tab if the whitespace of the opener line ends with a tab, as in stage 1.
 
@@ -287,7 +287,7 @@ S2: highlight the matching bracket. JetBrains has "Matched brace" on by default 
 ### 7. Later
 
 - Block comment ⌘⌥/, and its settings "Line comment at first column", "Add a space at comment start", "Block comment at first column".
-- Comment markers of other languages, for example `#` in TOML, with each language.
+- The comment markers, pairs and indent rules of the languages after group 1 of `docs/ROADMAP.md`, with each language.
 - Move Statement ⌘⇧↑ and ⌘⇧↓ [KM] [SC]: it needs statement rules for Rust.
 - Split Line ⌘⏎ and Start New Line Before Current.
 - Move Caret to Matching Brace ⌃M, Move Caret to Code Block Start and End ⌘⌥[ and ⌘⌥] [KM].
@@ -461,9 +461,9 @@ Issues:
 | 10 | Doc comments are not commented lines: ⌘/ adds `// ` before them. | ⌘/ twice gives the line back. |
 | 11 | Block comment and Move Statement are Later. | Rust code uses line comments; statements need their own rules. |
 | 12 | Brackets pair by the next character only; quotes need a current tree. | Brackets need no context; quotes do. |
-| 13 | `'` pairs only after `(`, `[`, `{`, `=` or `\|`. | Lifetimes and labels are common in Rust. |
+| 13 | In Rust, `'` pairs only after `(`, `[`, `{`, `=` or `\|`. | Lifetimes and labels are common in Rust. |
 | 14 | Type over only for pairs that Verstack inserted; ⌫ deletes any empty pair. | Predictable without a full bracket balance. |
-| 15 | Pairs and syntax indent apply only in Rust files. | No apostrophe problem in text files. |
+| 15 | Pairs and syntax indent apply only in files with a language: Rust, and the formats of languages.md, section 5. | No apostrophe problem in text files. |
 | 16 | The syntax indent applies only with a current tree, else the stage 1 rule. | The editor never waits and never moves text later. |
 | 17 | Paste re-indents only whole lines, as "Indent block". | Simple and exact; "Indent each line" needs a parse after the paste. |
 | 18 | The matching bracket highlight is S2; ⌃M is Later. | It reuses the opener rule and costs little. |
