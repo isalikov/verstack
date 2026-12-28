@@ -67,7 +67,8 @@ gpui_kit::actions!(
         Open,
         New,
         SelectIn,
-        ReloadAllFromDisk
+        ReloadAllFromDisk,
+        ShowMinimap
     ]
 );
 
@@ -1638,6 +1639,7 @@ fn editor_style(cx: &App) -> EditorStyle {
         caret: theme.caret,
         matching_bracket: colors.matching_bracket,
         scrollbar: theme.scrollbar_thumb,
+        border: theme.border,
         find_match: colors.find_match,
         find_current: colors.find_current,
         find_current_border: colors.find_current_border,

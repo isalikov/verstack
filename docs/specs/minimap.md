@@ -2,7 +2,7 @@
 
 Row E of the [roadmap](../ROADMAP.md), after step 3. At the right edge of each editor, a small picture of the code shows the lines around the view and the box of the visible part. Marks show problems, Find matches, the selection and the caret line. A click or a drag on it scrolls the text. The error stripe and the scrollbar of [diagnostics.md](diagnostics.md), section 2, stay to the right of it.
 
-State: planned. No code exists yet.
+State: step (a) exists since 2026-12-28: the background job and its runs, the geometry, the blocks, the box, the mouse, the place of the problem sign and Show Minimap. We checked it in the application with the driver: "Measured in the application" in section 6, and "Done when". Step (b), the marks of section 3, is planned.
 
 Marks: **Proposal**: our decision, not a fact of another product. The lead accepted all of them on 2026-12-28; the owner can change the look when they see it. **Later**: not in the first step; the table "First step and later" says what the person loses. Codes in square brackets point to "Sources". We read the default files of Sublime Text build 4215 for macOS, its documentation, its issues and its forum. We did not run Sublime Text or VS Code. From VS Code we read the documentation and the default options in its source (MIT). From JetBrains we read the minimap plugin that comes with RustRover 2026.3.3 on this Mac, and YouTrack. We read the source of GPUI 0.3.0 and measured it without a window [M].
 
@@ -78,14 +78,15 @@ Before the first syntax result, and in a file above the syntax limit (languages.
 
 ## 3. Marks
 
-The marks of the lines in the minimap part, from the bottom up:
+Step (b), planned. The marks of the lines in the minimap part, from the bottom up:
 
 1. **Caret lines**: a band of the line height across the minimap, the editor foreground at 16%. The active line colour `#2c313c` is too close to the background at 2 pt.
 2. **Selection**: the selection colour `#677696` without its alpha, behind the blocks of the selected cells.
 3. **Blocks.**
-4. **Find matches**, while the Find bar is open: white at 55% over the cells of each match; the current match in `#d19a66` at 90%.
-5. **Problems**: the counted problems of the stripe, in the colour of their kind, over their cells; the highest kind on top. An empty range is 2 columns wide.
-6. **The box.**
+4. **Usages at the caret** (navigation.md, section 6): the quiet colours of their scrollbar marks over their cells, `#61afef66` for a read and `#61afefb3` for a write. They are below Find matches, as in the text, and below problems, as on the stripe (decision of the lead).
+5. **Find matches**, while the Find bar is open: white at 55% over the cells of each match; the current match in `#d19a66` at 90%.
+6. **Problems**: the counted problems of the stripe, in the colour of their kind, over their cells; the highest kind on top. An empty range is 2 columns wide.
+7. **The box.**
 
 A Find match or a problem that starts past column 100 shows as 2 columns at the right end of its line. The minimap shows no tooltips; the stripe has them.
 
@@ -113,7 +114,7 @@ In a file of 200,000 lines, a 1,000 pt view shows about 500 lines in the minimap
 
 **The whole file made smaller** is Later. JetBrains has it as Fit to Document, and Sublime Text users ask for it [I228]. With 200,000 lines in 1,000 pt, each point holds 200 lines, so no shape of the code is left. It also needs the runs of the whole file for each version. By the measured 4.5 µs per line, that is about 0.9 s of background work [M]. The stripe already shows the problems of the whole file.
 
-**A line of 5 MB.** The minimap reads only the first 100 columns of each line. Their highlights cost as for a short line: 0.2 ms for 8 KB (languages.md, section 6). The cells of a long line come from the index of pieces of the editor (editor.md, "A line of 1 MB"). So the cost does not depend on the length of the line.
+**A line of 5 MB.** The job reads only the first 4,096 bytes of a line, which hold the first 100 columns of any normal text. It counts their cells from the line start and asks highlights only for them. So the cost does not depend on the length of the line, and the job does not need the index of pieces of the editor. Measured: a job for a file with a line of 5 MB took 33–191 µs.
 
 ## 6. Cost and drawing in GPUI 0.3.0
 
@@ -145,13 +146,28 @@ A frame here is layout, prepaint and paint into the scene. We did not measure th
 2. **Quads in one paint layer** (proposal): 0.16 ms of CPU for 500 lines, well under 1 ms. No texture to keep, and the theme colours apply at paint time. Without the layer the same quads cost 0.83 ms, so all quads of the minimap go into one layer, in the order of section 3.
 3. **A picture** costs almost nothing per frame. But each new version needs 0.18 ms of background work, an upload, and a drop of the old image, else the 64 MB cache fills. It is plan B if the GPU time of the quads is a problem, and the way for the whole file made smaller.
 
-**The background job** (proposal):
+**The background job:**
 
-- A run is a start cell, an end cell and the kind of highlight. It keeps the kind, not the colour, so a theme change does not compute again.
-- The editor asks for runs after each syntax result, and after a scroll that brings lines without runs. It asks for the minimap part and one part above and below it. That is about 1,500 lines and 7 ms of background work.
-- A new request stops the older one. A result carries its version and is dropped if newer runs exist.
-- Until the new runs come, the minimap draws the runs it has. Old runs show at their old line numbers, and lines without runs stay empty. The delay is one job, 2 to 7 ms after the syntax result.
-- The runs belong to the document, so two views of it share them. Each view draws its own part.
+- A run is a start cell, an end cell and the kind of highlight. It keeps the kind, not the colour, so a theme change does not compute again. Kinds of one colour next to each other make one block at paint time.
+- The runs belong to the document. Each view keeps its newest runs there: the minimap part and one part above and below it, at most 1,500 lines. A view uses its own runs and the runs of the other views. When a view closes, its runs go.
+- In each frame a view says which lines it shows. If no runs of the current text and the current syntax cover them, and half of the part above and below them, the view asks for a job. So it asks again after each edit, each syntax result, and a scroll that comes near lines without runs. Before the first syntax result, runs have no kind.
+- One job runs at a time for a document. A view that asks while a job runs waits, and its newer question replaces its older one. When the job ends, the next question starts. We changed this from "a new request stops the older one": in a drag each frame would stop the job of the last frame, and no job would end. A job ends in 2–14 ms, so the extra work is small.
+- The job asks highlights in pieces of at most 4 KB. In Markdown each question holds the lock of the inline trees, which a frame also needs.
+- Until the new runs come, the minimap draws the runs it has. Old runs show at their old line numbers, and lines without runs stay empty. The delay is one job.
+
+**Measured in the application** on 2026-12-28, release build, window 1200 × 800 pt at 2×, with the driver of GPUI Kit. Other programs loaded the computer, so we give medians. A frame is the layout and the paint of the editor element.
+
+| Case | Minimap on | Minimap off |
+|---|---|---|
+| Typing in the middle of 200,000 lines, full view | 0.54 ms (2,700 blocks) | 0.37 ms |
+| Wheel scroll in 200,000 lines | 0.56 ms | 0.38 ms |
+| Wheel scroll in `element.rs`, 1,442 lines | 0.62 ms (2,900 blocks) | 0.33 ms |
+| Drag of the scrollbar thumb by 1 pt per frame in 200,000 lines | 0.67 ms | 0.41 ms |
+| Typing and horizontal scroll on a line of 5 MB | 0.11 ms | 0.17 ms |
+
+- The blocks of the minimap took 50–76 µs of the layout. Their paint in one layer took 90–170 µs.
+- A job took 3.0 ms for 770 lines of `element.rs` and 4–14 ms for 1,155 lines of the file of 200,000 lines, with syntax. Without syntax it took 0.3 ms for 770 lines.
+- A drag of the scrollbar thumb by 1 pt per frame in 200,000 lines moves the view by about 270 lines. All rows of the minimap had blocks in each of 647 frames. Before the view asked near the edge, 60 of 266 frames had empty rows. A drag by 2 or 5 pt per frame moves the view by more than the part above and below it: then about half of the frames have empty rows until the job ends, and the next frame fills them.
 
 ## 7. Mouse (proposal)
 
@@ -170,7 +186,7 @@ The jump has no animation. Sublime Text animates it, and that broke the drag aft
 - **Width**: 100 columns, with 4 pt of space at each side: 108 pt. It does not change with the font size. The default line width of rustfmt is 100. VS Code draws 120 columns.
 - **Narrow editors**: if an editor view is narrower than 540 pt (five times the minimap), the minimap hides. The text then keeps about 47 columns. When the view grows again, the minimap comes back.
 - **Splits**: each editor view has its own minimap with its own box.
-- **On and off**: the action **Show Minimap**, the name in JetBrains and in the View menu of Sublime Text. It is a toggle in the View menu, with a check mark if the menu can show one, and Find Action finds it. It has no key.
+- **On and off**: the action **Show Minimap**, the name in JetBrains and in the View menu of Sublime Text. It is a toggle in the View menu with a check mark while the minimap is on, and Find Action finds it. It has no key.
 - It applies to all editors in all windows, as the JetBrains setting does. Verstack has no settings yet, so the minimap is on at each start.
 
 ## 9. Edges
@@ -199,7 +215,7 @@ The jump has no animation. Sublime Text animates it, and that broke the drag aft
 
 **`editor`** owns the minimap:
 
-- the place, the width and the rule for narrow views;
+- the place, the width and the rule for narrow views; `Editor::minimap_width` tells the owner the width of the last frame, and the view draws one more frame when it changes;
 - the map between lines, the minimap and the box, with the scroll range of the scrollbar;
 - the paint of all quads in one layer;
 - the mouse: press, drag, wheel, hover;
@@ -213,7 +229,7 @@ The jump has no animation. Sublime Text animates it, and that broke the drag aft
 **`app`**:
 
 - the action Show Minimap in the View menu and in Find Action;
-- the on and off state for all windows;
+- the on and off state for all windows, through `verstack_editor::show_minimap` and `minimap_shown`;
 - the place of the problem sign left of the minimap;
 - the theme keys of section 2, all of which exist now.
 
@@ -228,7 +244,7 @@ The UI thread never computes highlights or runs for the minimap. Its cost per fr
 5. In a file of 200,000 lines, drag the scrollbar thumb from top to bottom. Each frame shows blocks near the view, with no stutter and no strobe.
 6. Fast typing in that file has the same frame time with the minimap on and off, within 1 ms (measure with the driver).
 7. With a line of 5 MB, the minimap shows one row of 100 columns. Scrolling and typing are as fast as with the minimap off.
-8. An error shows a red mark on its cells in the minimap and its mark on the stripe. The selection and Find matches show; the current match is orange. A match past column 100 shows at the right end.
+8. An error shows a red mark on its cells in the minimap and its mark on the stripe. The selection, the usages at the caret and Find matches show; the current match is orange. A match past column 100 shows at the right end.
 9. An editor narrower than 540 pt has no minimap; wider, it comes back. In a split, each view has its own minimap and box.
 10. View, Show Minimap turns it off in all editors, and again on. Find Action finds it.
 11. No text draws under the minimap. Horizontal scroll of the text does not move it.
@@ -243,7 +259,7 @@ The UI thread never computes highlights or runs for the minimap. Its cost per fr
 6. **100 columns, 1 pt per column, 2 pt per line, 108 pt wide**; hide below 540 pt.
 7. **Quads in one paint layer**, runs from a background job.
 8. **Show Minimap** for all editors, on at each start.
-9. **Marks**: caret lines, selection, Find matches while Find is open, counted problems.
+9. **Marks**: caret lines, selection, usages at the caret, Find matches while Find is open, counted problems.
 
 ## Not found
 

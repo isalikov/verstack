@@ -65,7 +65,7 @@ pub fn init(cx: &mut App) {
     bind_editor_keys(cx);
     bind_find_keys(cx);
     bind_chooser_keys(cx);
-    cx.set_menus(names::menus());
+    cx.set_menus(names::menus(cx));
 }
 
 /// The Edit menu sends the actions of the editor. Below `element`, in a text field of the kit, they become the

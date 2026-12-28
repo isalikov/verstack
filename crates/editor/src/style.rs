@@ -16,7 +16,10 @@ pub struct EditorStyle {
     pub caret: Hsla,
     /// Behind the bracket at the caret and its match.
     pub matching_bracket: Hsla,
+    /// The scrollbar thumb, and the box of the visible lines in the minimap.
     pub scrollbar: Hsla,
+    /// The line between the text and the minimap.
+    pub border: Hsla,
     /// Behind each match of Find while the bar is open.
     pub find_match: Hsla,
     /// Behind the current match, over the selection.

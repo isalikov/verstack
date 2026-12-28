@@ -1,7 +1,7 @@
 //! The one table of names: section 2.5 of `docs/specs/actions.md`. The menus and Find Action are made from it, so an
 //! action has one name everywhere.
 
-use gpui_kit::{Action, Menu, MenuItem, OsAction};
+use gpui_kit::{Action, App, Menu, MenuItem, OsAction};
 use verstack_editor::actions as editor;
 
 use crate::find_action::FindAction;
@@ -17,7 +17,7 @@ use crate::workspace::{
     ActivateFindToolWindow, ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseAllTabs,
     CloseOtherTabs, CloseTab, CloseWindow, HideActiveToolWindow, JumpToLastToolWindow, New,
     NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn,
-    SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
+    SelectNextTab, SelectPreviousTab, ShowMinimap, SplitDown, SplitRight,
 };
 
 /// An action with its JetBrains name.
@@ -141,6 +141,7 @@ pub fn table() -> Vec<Name> {
         menu(TOOLS, "Problems", ActivateProblemsToolWindow),
         menu("View", "Quick Documentation", editor::QuickDocumentation).separated(),
         menu("View", "Error Description", editor::ErrorDescription),
+        menu("View", "Show Minimap", ShowMinimap).separated(),
         menu("Navigate", "Back", Back).words(&["Jump Back"]),
         menu("Navigate", "Forward", Forward).words(&["Jump Forward"]),
         menu("Navigate", "Go to Declaration or Usages", GoToDeclaration)
@@ -220,8 +221,9 @@ pub fn of(action: &dyn Action) -> &'static str {
         .map_or_else(|| action.name(), |name| name.name)
 }
 
-/// The menu bar. Its menus come in the order of their first item in the table.
-pub fn menus() -> Vec<Menu> {
+/// The menu bar. Its menus come in the order of their first item in the table. Show Minimap has a check mark while
+/// the minimap is on.
+pub fn menus(cx: &App) -> Vec<Menu> {
     let mut menus: Vec<Menu> = Vec::new();
     for name in table() {
         let Some(item) = name.menu else {
@@ -256,11 +258,12 @@ pub fn menus() -> Vec<Menu> {
         if separated {
             menu.items.push(MenuItem::separator());
         }
+        let checked = name.action.partial_eq(&ShowMinimap) && verstack_editor::minimap_shown(cx);
         menu.items.push(MenuItem::Action {
             name: name.name.into(),
             action: name.action,
             os_action: item.os,
-            checked: false,
+            checked,
             disabled: false,
         });
     }

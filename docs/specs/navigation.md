@@ -226,7 +226,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains. Sho
 
 ## 6. Usages in the file at the caret
 
-- The view with the focus asks the HighlightUsages question (`textDocument/documentHighlight`) when its primary caret rests 100 ms (proposal). Zed waits 75 ms [ZS]; the JetBrains delay is not documented. The answer takes 0–1 ms, 51 ms in a library file of 3,846 lines, and 640–754 ms for 10,001 ranges in one file [measured]. A caret that moves inside the ranges asks nothing, because the name is the same. A caret that moves with ↓ held asks nothing until it rests [measured].
+- The view with the focus asks the HighlightUsages question (`textDocument/documentHighlight`) when its primary caret rests 100 ms after a move, or 500 ms after an edit (proposal). With 100 ms after an edit, the ranges came at the last letter of each known name and went at the next key while a person typed with 190 ms between keys (lead, 2026-12-28). Zed waits 75 ms [ZS]; the JetBrains delay is not documented. The answer takes 0–1 ms, 51 ms in a library file of 3,846 lines, and 640–754 ms for 10,001 ranges in one file [measured]. A caret that moves inside the ranges asks nothing, because the name is the same. A caret that moves with ↓ held asks nothing until it rests [measured].
 - Only with one caret and no selection (proposal).
 - Only the view with the focus asks. When another view gets the focus, the ranges of a view go, but kept ranges stay. While the focus is in a tool window, the tree or a bar, the ranges stay as they are. When the focus comes back, the view asks again after the rest (proposal).
 - Read and text ranges get the background `#d2e0ff2f`; write ranges get `#abb2bf26`. Both have a border `#7f848e`. These are the One Dark Pro colours for word highlights [ODP]. They go into the object `verstack` of the theme file ([theme.md](theme.md)). rust-analyzer marks a `let` binding and an assignment as Write, a read as Read, and calls and declarations without a kind [measured].
@@ -235,7 +235,7 @@ Find Usages and its two siblings are in Edit | Find Usages, as in JetBrains. Sho
 - While the server loads the answer can be null [measured]; `lsp` gives an empty list with `complete: false`. Verstack asks again when the state becomes Ready. In our run on 1,001 files the question at 2.7 s waited 3.7 s and then answered [measured].
 - On `fn`, `return`, `?`, `break`, loops, `async` and closures, rust-analyzer highlights the exit points, break points, yield points or captures [RAgd]. Verstack shows what it gives.
 - Find matches draw over usage ranges (proposal).
-- **Highlight Usages in File** ⇧⌘F7 asks at the caret and keeps the ranges until ⎋ or an edit. While they stay, ⌘G and ⇧⌘G in the text select the next and previous range, around the ends of the file, instead of Find Next. In the find field ⏎ stays Find Next. **Find Usages in File** ⌘F7 does the same and selects the first range in the file [FHU] [RR]. Both are in Edit | Find Usages.
+- **Highlight Usages in File** ⇧⌘F7 asks at the caret and keeps the ranges until ⎋ or an edit. While they stay, ⌘G and ⇧⌘G in the text select the next and previous range, around the ends of the file, instead of Find Next. In the find field ⏎ stays Find Next. **Find Usages in File** ⌘F7 does the same and selects the first range in the file [FHU] [RR]. Both are in Edit | Find Usages. If the server finds nothing at the caret, both show the hint "No symbol here." at the caret. An error shows the same hint as for ⌘B (2.3).
 - ⎋ in the text: a popup or the chooser closes first, then the kept ranges go, then the find bar closes, then the selection and the carets go (proposal).
 - **Speed.** On the UI thread, 10,001 ranges took 0.23 ms to arrive and 2.6 ms in their first frame, which puts the marks on the scrollbar. A frame with them took 0.2 ms to lay out and 0.17 ms to paint; without them, 0.2 ms and 0.13 ms. A caret step took 5–12 µs inside a range and 12 µs out of it, and the frame after it the same as other frames [measured].
 - A setting that turns the highlight off is Later.
@@ -326,7 +326,7 @@ Use a sample crate as in section 8. Each check runs in `mise run dev` with the c
 
 - How JetBrains joins close places in its history, and whether a click or Find Next records a place. Our rules are in section 4.
 - Whether a ⌘ click in JetBrains moves the caret before the jump, and whether Find Usages gives the focus to the Find tool window.
-- The delay of the usage highlight in JetBrains. 100 ms is our guess: measure it with the owner.
+- The delay of the usage highlight in JetBrains. 100 ms after a move and 500 ms after an edit are our guess: measure them with the owner.
 - Packages in `~/.cargo/registry` and in git: not measured, because the run had to leave `~/.cargo` alone. The rule comes from the source [RAcw].
 - Targets of procedural macros and of `derive`: not measured.
 - How the Find results and the history act with a symbolic link to a file: real paths are the rule of language-server.md, not checked here.

@@ -27,7 +27,7 @@ use std::borrow::Cow;
 
 use gpui_kit::*;
 
-use crate::workspace::{Quit, Start, Workspace};
+use crate::workspace::{Quit, ShowMinimap, Start, Workspace};
 
 gpui_kit::assets::icon_assets!(MoreIcons, [Lock, Regex, SquareDashedText]);
 
@@ -82,6 +82,12 @@ fn main() {
         // The windows close one after another, and each asks about its unsaved text. Verstack
         // quits when the last window closes.
         cx.on_action(|_: &Quit, cx| close::quit(cx));
+        // For all editors in all windows: section 8 of `docs/specs/minimap.md`.
+        cx.on_action(|_: &ShowMinimap, cx| {
+            verstack_editor::show_minimap(!verstack_editor::minimap_shown(cx), cx);
+            cx.set_menus(names::menus(cx));
+            cx.refresh_windows();
+        });
         // Quit in the Dock menu, a log out and a shut down do the same.
         macos::take_quit_event(close::quit, cx);
         keymap::init(cx);

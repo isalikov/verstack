@@ -28,7 +28,7 @@ use crate::{
     columns::{Columns, cluster_start},
     commands::{self, EditKind, Grouping, Replacement, Transaction},
     comment,
-    element::{EditorElement, Frame, LineShape, Paint},
+    element::{EditorElement, Frame, LineShape, MinimapFrame, Paint},
     indent, lines,
     motion::{ExtendChain, Motion, follow_changes, move_carets, primary_index},
     pairs::{self, Remembered},
@@ -72,6 +72,12 @@ pub struct Editor {
     pick: Option<find::Job>,
     mouse: Option<MouseSelection>,
     scrollbar_drag: Option<Pixels>,
+    /// A drag in the minimap: the pointer below the top of the box, in points.
+    minimap_drag: Option<f64>,
+    /// The pointer is over the minimap: the box shows.
+    pub(crate) minimap_hover: bool,
+    /// The width of the minimap in the last frame: 0 if it is hidden.
+    pub(crate) minimap_width: Pixels,
     /// A press on a mark of the error stripe: where, and the start of its problem. A release at the same place is a
     /// click on the mark.
     mark_press: Option<(Point<Pixels>, usize)>,
@@ -141,6 +147,7 @@ impl Editor {
                     if buffer.marked_by(view).is_some() {
                         buffer.commit_composition(cx);
                     }
+                    buffer.drop_minimap(view);
                 })
             }),
             cx.observe(&buffer, |this, _, cx| {
@@ -174,6 +181,9 @@ impl Editor {
             pick: None,
             mouse: None,
             scrollbar_drag: None,
+            minimap_drag: None,
+            minimap_hover: false,
+            minimap_width: px(0.),
             mark_press: None,
             hover: None,
             rest: Task::ready(()),
@@ -214,6 +224,12 @@ impl Editor {
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.style = style;
         cx.notify();
+    }
+
+    /// The width of the minimap in the last frame, 0 if the view has none: the owner puts its signs left of it.
+    /// When it changes, the view draws one more frame.
+    pub fn minimap_width(&self) -> Pixels {
+        self.minimap_width
     }
 
     /// Moves the carets and the scroll through the changes that another view made since the version that this
@@ -965,6 +981,12 @@ impl Editor {
             self.drag_scrollbar(event.position, cx);
             return;
         }
+        if let Some(minimap) = self.frame.as_ref().and_then(|frame| frame.minimap)
+            && minimap.bounds.contains(&event.position)
+        {
+            self.press_minimap(minimap, event.position, cx);
+            return;
+        }
         if self.mark_press.is_some() {
             return;
         }
@@ -1048,8 +1070,13 @@ impl Editor {
         self.select(selections, cx);
     }
 
+    pub(crate) fn minimap_dragging(&self) -> bool {
+        self.minimap_drag.is_some()
+    }
+
     pub(crate) fn dragging(&self) -> bool {
         self.scrollbar_drag.is_some()
+            || self.minimap_drag.is_some()
             || self.mark_press.is_some()
             || self.mouse.as_ref().is_some_and(|mouse| mouse.active)
     }
@@ -1063,6 +1090,10 @@ impl Editor {
         self.sync(cx);
         if self.scrollbar_drag.is_some() {
             self.drag_scrollbar(position, cx);
+            return;
+        }
+        if self.minimap_drag.is_some() {
+            self.drag_minimap(position, cx);
             return;
         }
         let Some(mouse) = self.mouse.clone().filter(|mouse| mouse.active) else {
@@ -1100,6 +1131,7 @@ impl Editor {
             self.go_to_problem(offset, cx);
         }
         self.scrollbar_drag = None;
+        self.minimap_drag = None;
         if let Some(mouse) = &mut self.mouse {
             mouse.active = false;
         }
@@ -1120,6 +1152,53 @@ impl Editor {
         let y = top as f64 / room as f64 * scrollbar.max;
         self.scroll.set_y(
             y,
+            &snapshot,
+            f32::from(frame.line_height),
+            f32::from(frame.text_bounds.size.height),
+        );
+        cx.notify();
+    }
+
+    /// A press outside the box scrolls the pressed line to the middle of the view. Then, as a press on the box, it
+    /// drags the box. The caret stays.
+    fn press_minimap(
+        &mut self,
+        minimap: MinimapFrame,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let map = minimap.map;
+        let top = f64::from(f32::from(position.y - minimap.bounds.top()));
+        let snapshot = self.snapshot(cx);
+        let (height, view) = (
+            f32::from(frame.line_height),
+            f32::from(frame.text_bounds.size.height),
+        );
+        let box_top = map.box_top(minimap.y);
+        if !(box_top..box_top + map.box_height()).contains(&top) {
+            let line = map.line_at(top, minimap.y).min(snapshot.line_count() - 1);
+            self.scroll
+                .set_y(map.y_for_middle(line), &snapshot, height, view);
+        }
+        self.minimap_drag = Some(top - map.box_top(self.scroll.y(&snapshot, height)));
+        cx.notify();
+    }
+
+    /// The box stays under the pointer, as the scrollbar thumb does.
+    fn drag_minimap(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame.clone() else {
+            return;
+        };
+        let (Some(minimap), Some(grab)) = (frame.minimap, self.minimap_drag) else {
+            return;
+        };
+        let top = f64::from(f32::from(position.y - minimap.bounds.top())) - grab;
+        let snapshot = self.snapshot(cx);
+        self.scroll.set_y(
+            minimap.map.y_for_box_top(top),
             &snapshot,
             f32::from(frame.line_height),
             f32::from(frame.text_bounds.size.height),

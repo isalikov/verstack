@@ -16,6 +16,7 @@ use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot,
 use crate::{
     columns::Columns,
     commands::Code,
+    minimap::{self, Runs},
     problems::{Problems, counted},
 };
 
@@ -46,6 +47,7 @@ pub struct Buffer {
     problems: Vec<Problems>,
     /// Grows with each new set, so that a view knows when to compute its marks again.
     problems_set: u64,
+    minimap: minimap::Store,
 }
 
 /// Each transaction emits one [`Edited`]: an edit, an undo, a redo or a reload. A transaction that changes nothing
@@ -83,6 +85,7 @@ impl Buffer {
             marked: None,
             problems: Vec::new(),
             problems_set: 0,
+            minimap: minimap::Store::default(),
         };
         measure(snapshot, vec![all], cx);
         buffer.parse(cx);
@@ -311,6 +314,59 @@ impl Buffer {
 
     pub(crate) fn columns(&self) -> &Columns {
         &self.columns
+    }
+
+    /// The minimap of `view` shows `lines`: the runs of all views, the newest text first. If no runs of the current
+    /// text and syntax cover `lines`, a job in the background makes them, and the views get a notification.
+    pub(crate) fn minimap_runs(
+        &mut self,
+        view: EntityId,
+        lines: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Arc<Runs>> {
+        let key = (
+            self.document.version(),
+            self.syntax.as_ref().map(Syntax::version),
+        );
+        let line_count = self.document.snapshot().line_count();
+        if self.minimap.want(view, lines, key, line_count) {
+            self.next_runs(cx);
+        }
+        self.minimap.newest()
+    }
+
+    /// A view closed.
+    pub(crate) fn drop_minimap(&mut self, view: EntityId) {
+        self.minimap.drop_view(view);
+    }
+
+    fn runs_source(&self) -> minimap::Source {
+        let syntax = self.syntax.clone();
+        let patches =
+            (syntax.as_ref()).and_then(|syntax| self.document.patches_since(syntax.version()));
+        minimap::Source {
+            snapshot: self.document.snapshot(),
+            syntax,
+            patches,
+        }
+    }
+
+    fn next_runs(&mut self, cx: &mut Context<Self>) {
+        let source = self.runs_source();
+        let Some((view, lines)) = (self.minimap).next(source.key(), source.snapshot.line_count())
+        else {
+            return;
+        };
+        let job = cx.spawn(async move |this, cx| {
+            let runs = cx.background_spawn(async move { source.runs(lines) }).await;
+            this.update(cx, |this, cx| {
+                this.minimap.done(view, runs);
+                cx.notify();
+                this.next_runs(cx);
+            })
+            .ok();
+        });
+        self.minimap.start(job);
     }
 
     pub(crate) fn widest(&self) -> u32 {

@@ -15,6 +15,7 @@ mod editor;
 mod element;
 mod indent;
 mod lines;
+mod minimap;
 mod motion;
 mod pairs;
 mod problems;
@@ -29,6 +30,7 @@ pub use buffer::{Buffer, offset_in};
 pub use editor::{
     AskUndoReload, AskUsages, CloseFind, Editor, FindState, Hover, Notice, Seed, Usage,
 };
+pub use minimap::{minimap_shown, show_minimap};
 pub use style::{EditorStyle, KindStyle};
 
 /// The key context of an editor, for key bindings.

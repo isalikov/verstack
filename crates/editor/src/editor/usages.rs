@@ -13,6 +13,8 @@ use crate::problems::Rows;
 
 /// How long the primary caret rests before the view asks: our choice in section 6.
 const REST: Duration = Duration::from_millis(100);
+/// The rest after an edit. It is longer, so that the ranges do not come and go at each name that a person types.
+const REST_AFTER_EDIT: Duration = Duration::from_millis(500);
 
 /// One usage of the name, in the text of one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +125,8 @@ impl Editor {
     /// Each frame calls it. It drops the ranges that do not stay. While another view has the focus, the ranges go as
     /// if the caret left them, and kept ranges stay. While the focus is outside all views, for example in a tool
     /// window, the tree or a bar, all ranges stay. If the caret moved, the text changed or the view got the focus, it
-    /// starts the wait for a rest of the caret. Inside the ranges the caret asks nothing: the name is the same.
+    /// starts the wait for a rest of the caret, a longer one after an edit. Inside the ranges the caret asks nothing:
+    /// the name is the same.
     pub(crate) fn watch_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
         let focused = self.focus.is_focused(window);
         // Each view adds itself at its start.
@@ -140,13 +143,15 @@ impl Editor {
             return;
         }
         let gained = focused && !self.caret_place.is_some_and(|(_, _, focused)| focused);
+        let edited = self.caret_place.is_some_and(|(_, old, _)| old != version);
+        let rest = if edited { REST_AFTER_EDIT } else { REST };
         self.caret_place = Some(place);
         let quiet = self.usages.as_ref().is_some_and(|usages| {
             usages.kept || (!gained && alone.is_some_and(|caret| usages.contains(caret)))
         });
         self.usage_rest = match alone {
             Some(offset) if focused && !quiet => cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(REST).await;
+                cx.background_executor().timer(rest).await;
                 this.update(cx, |this, cx| {
                     let now = this.buffer.read(cx).document().version();
                     if this.caret_alone() == Some(offset) && now == version {

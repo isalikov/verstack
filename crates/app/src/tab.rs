@@ -522,9 +522,9 @@ fn banner(level: Level, text: String, buttons: Vec<Button>, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-/// The sign at the top right of the text, left of the scrollbar: section 2 of `docs/specs/diagnostics.md`. A click
-/// opens the Problems tool window when it exists.
-fn sign_element(sign: Sign, cx: &App) -> impl IntoElement {
+/// The sign at the top right of the text, left of the minimap and the scrollbar: section 2 of
+/// `docs/specs/diagnostics.md`. A click opens the Problems tool window when it exists.
+fn sign_element(sign: Sign, minimap: Pixels, cx: &App) -> impl IntoElement {
     let theme = Theme::global(cx);
     let colors = theme::colors();
     let (icons, tooltip) = match sign {
@@ -571,7 +571,7 @@ fn sign_element(sign: Sign, cx: &App) -> impl IntoElement {
         .id("problems-sign")
         .absolute()
         .top(px(4.))
-        .right(px(14.))
+        .right(px(14.) + minimap)
         .gap_1p5()
         .px_1()
         .rounded_sm()
@@ -712,7 +712,11 @@ impl Render for Tab {
                     .min_h_0()
                     .relative()
                     .child(editor.clone())
-                    .children(file.read(cx).sign(cx).map(|sign| sign_element(sign, cx)))
+                    .children(
+                        file.read(cx)
+                            .sign(cx)
+                            .map(|sign| sign_element(sign, editor.read(cx).minimap_width(), cx)),
+                    )
                     .children(self.popup_element(&editor, window, cx))
                     .children(self.chooser_element(&editor, window, cx))
                     .children(self.tip_element(cx)),

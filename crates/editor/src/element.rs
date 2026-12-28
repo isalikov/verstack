@@ -21,6 +21,7 @@ use crate::{
         Editor, Hover,
         usages::{self, UsageMark},
     },
+    minimap::{self, LINE, MIN_VIEW, Map, PAD, WIDTH},
     pairs,
     problems::{self, MARK_HEIGHT, StripeMark},
     scroll::Scroll,
@@ -352,6 +353,16 @@ pub(crate) struct Frame {
     pub stripe: Rc<[StripeMark]>,
     /// The marks of the usages at the caret, below the marks of problems.
     pub usage_stripe: Rc<[UsageMark]>,
+    /// Between the text and the track, if the view is wide enough and the person did not turn it off.
+    pub minimap: Option<MinimapFrame>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MinimapFrame {
+    pub bounds: Bounds<Pixels>,
+    pub map: Map,
+    /// The scroll of the text in the frame: the pixels of lines above the top edge.
+    pub y: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -424,6 +435,15 @@ pub(crate) struct Prepaint {
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     /// The start and the width of each wave.
     waves: Vec<(Point<Pixels>, Pixels, Severity)>,
+    minimap: Option<MinimapPaint>,
+    minimap_hitbox: Option<Hitbox>,
+}
+
+struct MinimapPaint {
+    bounds: Bounds<Pixels>,
+    blocks: Vec<(Bounds<Pixels>, Hsla)>,
+    /// The box of the visible lines, while the pointer is over the minimap or drags in it.
+    view_box: Option<Bounds<Pixels>>,
 }
 
 /// Find in the visible lines.
@@ -454,6 +474,7 @@ struct Colors {
     caret: Hsla,
     control: Hsla,
     scrollbar: Hsla,
+    border: Hsla,
     error: Hsla,
     warning: Hsla,
     weak_warning: Hsla,
@@ -552,9 +573,26 @@ fn layout(
     let line_count = snapshot.line_count();
     let digits = line_count.to_string().len().max(2);
     let gutter_width = cell * (digits + 3) as f32;
+    let minimap_bounds =
+        (minimap::minimap_shown(cx) && bounds.size.width >= px(MIN_VIEW)).then(|| {
+            Bounds::new(
+                point(bounds.right() - px(SCROLLBAR_WIDTH + WIDTH), bounds.top()),
+                size(px(WIDTH), bounds.size.height),
+            )
+        });
+    let minimap_width = minimap_bounds.map_or(px(0.), |minimap| minimap.size.width);
+    if minimap_width != editor.minimap_width {
+        editor.minimap_width = minimap_width;
+        // The owner puts its signs left of the minimap in its next render.
+        window.request_animation_frame();
+    }
+    // No text under the minimap.
     let text_bounds = Bounds::from_corners(
         point(bounds.left() + gutter_width, bounds.top()),
-        bounds.bottom_right(),
+        point(
+            minimap_bounds.map_or(bounds.right(), |minimap| minimap.left()),
+            bounds.bottom(),
+        ),
     );
     let text_bounds = Bounds {
         origin: text_bounds.origin,
@@ -711,7 +749,7 @@ fn layout(
         .collect();
 
     let track = Bounds::new(
-        point(text_bounds.right() - px(SCROLLBAR_WIDTH), text_bounds.top()),
+        point(bounds.right() - px(SCROLLBAR_WIDTH), text_bounds.top()),
         size(px(SCROLLBAR_WIDTH), text_bounds.size.height),
     );
     // The marks change only with the text, a new set or a height.
@@ -767,6 +805,11 @@ fn layout(
         scrollbar: scrollbar(&snapshot, &editor.scroll, track, height),
         stripe,
         usage_stripe,
+        minimap: minimap_bounds.map(|bounds| MinimapFrame {
+            bounds,
+            map: Map::new(line_count, height, view_height, window.scale_factor()),
+            y: editor.scroll.y(&snapshot, height),
+        }),
     };
 
     // The text that the frame shapes: whole short lines, next ones together, and the shaped part of each long line.
@@ -1038,13 +1081,19 @@ fn layout(
         caret: style.caret,
         control: style.line_number,
         scrollbar: style.scrollbar,
+        border: style.border,
         error: style.error,
         warning: style.warning,
         weak_warning: style.weak_warning,
     };
+    let minimap = frame
+        .minimap
+        .map(|minimap| minimap_paint(editor, minimap, &snapshot, window, cx));
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
     let link_hitbox =
         link_bounds.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+    let minimap_hitbox =
+        minimap_bounds.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal));
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
     editor.find_frame(ask.unwrap_or_default(), &snapshot, cx);
@@ -1069,6 +1118,66 @@ fn layout(
         controls,
         numbers,
         waves,
+        minimap,
+        minimap_hitbox,
+    }
+}
+
+/// The blocks of the lines that the minimap shows, from the runs that the buffer has. A line without runs stays
+/// empty until a job makes them.
+fn minimap_paint(
+    editor: &Editor,
+    minimap: MinimapFrame,
+    snapshot: &Snapshot,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> MinimapPaint {
+    let MinimapFrame { bounds, map, y } = minimap;
+    let rows = map.rows(y, snapshot.line_count());
+    let view = cx.entity_id();
+    let parts =
+        (editor.buffer).update(cx, |buffer, cx| buffer.minimap_runs(view, rows.clone(), cx));
+    let style = &editor.style;
+    let scale = window.scale_factor();
+    let left = bounds.left() + px(PAD);
+    let top = bounds.top() - px(map.shift(y) as f32);
+    let block_height = px(LINE - 1. / scale);
+    let mut blocks: Vec<(Bounds<Pixels>, Hsla)> = Vec::new();
+    for line in rows {
+        let Some(runs) = parts.iter().find_map(|runs| runs.line(line)) else {
+            continue;
+        };
+        let y = top + px(LINE * line as f32);
+        for run in runs {
+            let color = (run.kind.and_then(|kind| style.highlights.get(&kind)))
+                .map_or(style.text, |kind| kind.color);
+            let x = left + px(run.start as f32);
+            let width = px((run.end - run.start) as f32);
+            match blocks.last_mut() {
+                // Kinds of one colour make one block.
+                Some((last, last_color))
+                    if *last_color == color && last.top() == y && last.right() == x =>
+                {
+                    last.size.width += width
+                }
+                _ => blocks.push((Bounds::new(point(x, y), size(width, block_height)), color)),
+            }
+        }
+    }
+    let shown = editor.minimap_hover || editor.minimap_dragging();
+    let view_box = shown.then(|| {
+        Bounds::new(
+            point(
+                bounds.left() + px(1.),
+                bounds.top() + px(map.painted_box_top(y) as f32),
+            ),
+            size(bounds.size.width - px(1.), px(map.box_height() as f32)),
+        )
+    });
+    MinimapPaint {
+        bounds,
+        blocks,
+        view_box,
     }
 }
 
@@ -1224,6 +1333,23 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
     for mark in frame.stripe.iter() {
         window.paint_quad(fill(mark_bounds(mark.top), colors.of(mark.severity)));
     }
+    if let Some(minimap) = &prepaint.minimap {
+        let bounds = minimap.bounds;
+        window.paint_quad(fill(bounds, colors.background));
+        let line = Bounds::new(bounds.origin, size(px(1.), bounds.size.height));
+        window.paint_quad(fill(line, colors.border));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // In one layer the quads share one draw order: five times cheaper (section 6 of the specification).
+            window.paint_layer(|window| {
+                for &(bounds, color) in &minimap.blocks {
+                    window.paint_quad(fill(bounds, color));
+                }
+            });
+            if let Some(view_box) = minimap.view_box {
+                window.paint_quad(fill(view_box, colors.scrollbar));
+            }
+        });
+    }
     // Over the marks, so that a file with many problems still shows where it is.
     if let Some(scrollbar) = frame.scrollbar {
         window.paint_quad(fill(scrollbar.thumb, colors.scrollbar).corner_radii(px(3.)));
@@ -1234,6 +1360,9 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
     window.set_cursor_style(CursorStyle::IBeam, &prepaint.text_hitbox);
     if let Some(link) = &prepaint.link_hitbox {
         window.set_cursor_style(CursorStyle::PointingHand, link);
+    }
+    if let Some(minimap) = &prepaint.minimap_hitbox {
+        window.set_cursor_style(CursorStyle::Arrow, minimap);
     }
     let hitbox = prepaint.hitbox.clone();
     window.on_mouse_event({
@@ -1263,9 +1392,21 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
     window.on_mouse_event({
         let editor = editor.clone();
         let hitbox = hitbox.clone();
+        let minimap = prepaint.minimap_hitbox.clone();
         move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.bubble() {
                 return;
+            }
+            // A drag that selects text shows no box.
+            let over = minimap
+                .as_ref()
+                .is_some_and(|minimap| minimap.is_hovered(window))
+                && (!event.dragging() || editor.read(cx).minimap_dragging());
+            if over != editor.read(cx).minimap_hover {
+                editor.update(cx, |editor, cx| {
+                    editor.minimap_hover = over;
+                    cx.notify();
+                });
             }
             if event.dragging() && editor.read(cx).dragging() {
                 editor.update(cx, |editor, cx| {

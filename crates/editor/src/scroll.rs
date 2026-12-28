@@ -29,7 +29,12 @@ impl Scroll {
 
     /// The largest `y`: the last line can come up to the top edge. A text that fits into the view does not scroll.
     pub fn max_y(snapshot: &Snapshot, line_height: f32, view_height: f32) -> f64 {
-        let lines = snapshot.line_count() as f64;
+        Self::max_y_of(snapshot.line_count(), line_height, view_height)
+    }
+
+    /// [`Self::max_y`] for a text of `lines` lines.
+    pub fn max_y_of(lines: usize, line_height: f32, view_height: f32) -> f64 {
+        let lines = lines as f64;
         if lines * line_height as f64 <= view_height as f64 {
             0.
         } else {
