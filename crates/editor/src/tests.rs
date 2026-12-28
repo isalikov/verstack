@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use proptest::{prelude::*, sample::Index};
 use unicode_segmentation::UnicodeSegmentation;
-use verstack_language::Edited;
+use verstack_language::{Diagnostic, DiagnosticId, Edited, Severity};
 use verstack_syntax::{Highlight, Language, Parser};
 use verstack_text::{Document, Edit, Patch, Selection, Selections, Snapshot, StepId};
 
@@ -197,6 +197,132 @@ fn the_last_line_can_scroll_to_the_top_but_text_end_keeps_it_at_the_bottom() {
         "{bottom:?} {:?}",
         frame.text_bounds
     );
+}
+
+fn problem(range: Range<usize>, severity: Severity, unused: bool) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity,
+        unused,
+        deprecated: false,
+        message: "".into(),
+        full_text: None,
+        code: None,
+        related: Arc::new([]),
+        id: DiagnosticId(0),
+    }
+}
+
+/// Section 8 of `docs/specs/diagnostics.md`. Mistakes: a set made for an older text shows at the old places, text
+/// typed at the edge of a problem joins it, a problem whose text is deleted stays as a wave of zero width, or a set
+/// for a version that this document never had panics or shows.
+#[test]
+fn problems_move_with_the_text() {
+    let mut app = TestAppContext::single();
+    let (editor, cx) = open(&mut app, "|let a = b;\n");
+    let buffer = editor.read_with(cx, |editor, _| editor.buffer.clone());
+    let version = buffer.read_with(cx, |buffer, _| buffer.document().version());
+    let type_at = |offset: usize, text: &str, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, _| editor.selections = caret(offset));
+        cx.simulate_input(text);
+    };
+    let ranges = |cx: &mut VisualTestContext| {
+        buffer.read_with(cx, |buffer, _| {
+            let sets = buffer.problems().iter();
+            sets.flat_map(|set| set.touching(0..usize::MAX))
+                .map(|(range, _)| (range.start, range.end))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    type_at(0, "x", cx);
+    let items: Arc<[Diagnostic]> = Arc::new([
+        problem(4..5, Severity::Error, false),
+        problem(8..9, Severity::Warning, false),
+    ]);
+    buffer.update(cx, |buffer, cx| {
+        buffer.set_diagnostics("ra", version, items, cx)
+    });
+    assert_eq!(ranges(cx), [(5, 6), (9, 10)]);
+
+    type_at(6, "y", cx);
+    type_at(5, "z", cx);
+    assert_eq!(ranges(cx), [(6, 7), (11, 12)]);
+
+    editor.update(cx, |editor, _| {
+        editor.selections = Selections::new(
+            vec![Selection {
+                tail: 10,
+                caret: 12,
+                goal: None,
+            }],
+            0,
+        )
+    });
+    cx.dispatch_action(actions::Backspace);
+    assert_eq!(ranges(cx), [(6, 7)]);
+
+    let mut other = Document::new("");
+    for _ in 0..10 {
+        edit(&mut other, 0..0, "a");
+    }
+    let items: Arc<[Diagnostic]> = Arc::new([problem(0..1, Severity::Error, false)]);
+    buffer.update(cx, |buffer, cx| {
+        buffer.set_diagnostics("ra", other.version(), items, cx)
+    });
+    assert!(ranges(cx).is_empty());
+}
+
+/// Section 4 of `docs/specs/diagnostics.md`. Mistakes: F2 visits a lower kind while the file has a higher one, stops
+/// at inactive code, stops two times at one place, does not go around the end, or ⇧F2 does not go back.
+#[test]
+fn next_highlighted_error_visits_the_highest_kind_around_the_file() {
+    let text = "let _b: i32 = \"x\"; let _c: bool = 1; let d = 0;\n";
+    let mut app = TestAppContext::single();
+    let (editor, cx) = open(&mut app, &format!("|{text}"));
+    let buffer = editor.read_with(cx, |editor, _| editor.buffer.clone());
+    let at = |part: &str| text.find(part).expect("in the text");
+    let set = |items: Vec<Diagnostic>, cx: &mut VisualTestContext| {
+        buffer.update(cx, |buffer, cx| {
+            let version = buffer.document().version();
+            buffer.set_diagnostics("ra", version, items.into(), cx)
+        });
+    };
+    let press = |forward: bool, cx: &mut VisualTestContext| {
+        if forward {
+            cx.dispatch_action(actions::NextHighlightedError);
+        } else {
+            cx.dispatch_action(actions::PreviousHighlightedError);
+        }
+        editor.read_with(cx, |editor, _| editor.selections.primary().caret)
+    };
+    let (x, one, d) = (at("\"x\""), at("1;"), at("d ="));
+    set(
+        vec![
+            problem(0..3, Severity::WeakWarning, true),
+            problem(x..x + 3, Severity::Error, false),
+            problem(x..x + 1, Severity::Error, false),
+            problem(one..one + 1, Severity::Error, false),
+            problem(d..d + 1, Severity::Warning, false),
+        ],
+        cx,
+    );
+    assert_eq!(press(true, cx), x);
+    assert_eq!(press(true, cx), one);
+    assert_eq!(press(true, cx), x);
+    assert_eq!(press(false, cx), one);
+    assert_eq!(press(false, cx), x);
+
+    set(
+        vec![
+            problem(0..3, Severity::WeakWarning, true),
+            problem(d..d + 1, Severity::Warning, false),
+        ],
+        cx,
+    );
+    assert_eq!(press(true, cx), d);
+    set(vec![problem(0..3, Severity::WeakWarning, true)], cx);
+    assert_eq!(press(true, cx), d);
 }
 
 /// Mistake: Shrink Selection after a change in another view or an undo gives back selections of the old text. They
@@ -552,6 +678,9 @@ fn style() -> EditorStyle {
         find_current: Hsla::default(),
         find_current_border: Hsla::default(),
         find_scope: Hsla::default(),
+        error: Hsla::default(),
+        warning: Hsla::default(),
+        weak_warning: Hsla::default(),
         highlights: HashMap::new(),
         font: font("Menlo"),
         font_size: px(13.),

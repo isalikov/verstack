@@ -17,6 +17,7 @@ mod indent;
 mod lines;
 mod motion;
 mod pairs;
+mod problems;
 mod scroll;
 mod style;
 

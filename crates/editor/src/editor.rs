@@ -23,10 +23,11 @@ use crate::{
     columns::{Columns, cluster_start},
     commands::{self, EditKind, Grouping, Replacement, Transaction},
     comment,
-    element::{EditorElement, Frame, LineShape},
+    element::{EditorElement, Frame, LineShape, Paint},
     indent, lines,
     motion::{ExtendChain, Motion, follow_changes, move_carets, primary_index},
     pairs::{self, Remembered},
+    problems::{self, MARK_HEIGHT, StripeKey, StripeMark},
     scroll::Scroll,
     style::EditorStyle,
 };
@@ -65,6 +66,8 @@ pub struct Editor {
     scrollbar_drag: Option<Pixels>,
     /// The geometry of the last frame.
     pub(crate) frame: Option<Rc<Frame>>,
+    /// The marks of the error stripe, and what they are for.
+    pub(crate) stripe: Option<(StripeKey, Rc<[StripeMark]>)>,
     pub(crate) caret_visible: bool,
     /// The window position of the primary caret that the input method knows, while a composition runs.
     pub(crate) ime_position: Option<Point<Pixels>>,
@@ -138,6 +141,7 @@ impl Editor {
             mouse: None,
             scrollbar_drag: None,
             frame: None,
+            stripe: None,
             caret_visible: true,
             ime_position: None,
             blink_epoch: 0,
@@ -267,6 +271,25 @@ impl Editor {
             f32::from(frame.text_bounds.size.height),
         );
         self.motion(Motion::Lines(lines), select, cx);
+    }
+
+    /// Next or Previous Highlighted Error.
+    fn next_problem(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let caret = self.selections.primary().caret;
+        if let Some(offset) = problems::next_stop(self.buffer.read(cx).problems(), caret, forward) {
+            self.go_to_problem(offset, cx);
+        }
+    }
+
+    /// One caret at the start of a problem, without a selection. The line comes to the middle if it is not visible.
+    fn go_to_problem(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let caret = Selection {
+            tail: offset,
+            caret: offset,
+            goal: None,
+        };
+        self.select(Selections::new(vec![caret], 0), cx);
+        self.center = true;
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -790,7 +813,7 @@ impl Editor {
                     columns,
                     line,
                     frame.visible.clone(),
-                    &[],
+                    Paint::default(),
                     &self.style,
                     window,
                 );
@@ -833,6 +856,21 @@ impl Editor {
         // The marked text stays as typed text, then the caret moves.
         self.commit_composition(cx);
         window.focus(&self.focus, cx);
+        // A mark of the error stripe is small: a click 2 px away from it still hits it.
+        let mark = self.frame.as_ref().and_then(|frame| {
+            let y = f32::from(event.position.y - frame.track.top());
+            frame.track.contains(&event.position).then(|| {
+                frame
+                    .stripe
+                    .iter()
+                    .find(|mark| mark.top - 2. <= y && y < mark.top + MARK_HEIGHT + 2.)
+                    .map(|mark| mark.offset)
+            })?
+        });
+        if let Some(offset) = mark {
+            self.go_to_problem(offset, cx);
+            return;
+        }
         if let Some(scrollbar) = self.frame.as_ref().and_then(|frame| frame.scrollbar)
             && scrollbar.track.contains(&event.position)
         {
@@ -1090,6 +1128,8 @@ impl Render for Editor {
             SelectPageUp => |this, cx| this.page(false, true, cx);
             SelectPageDown => |this, cx| this.page(true, true, cx);
             SelectAll => |this, cx| this.select_all(cx);
+            NextHighlightedError => |this, cx| this.next_problem(true, cx);
+            PreviousHighlightedError => |this, cx| this.next_problem(false, cx);
             ExtendSelection => |this, cx| this.extend_selection(cx);
             ShrinkSelection => |this, cx| this.shrink_selection(cx);
             Escape => |this, cx| this.escape(cx);

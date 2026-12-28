@@ -7,7 +7,10 @@
     "find_match.background": "#ffffff22",
     "find_current.background": "#d19a6644",
     "find_current.border": "#ffffff5a",
-    "find_scope.background": "#61afef14"
+    "find_scope.background": "#61afef14",
+    "error": "#c24038",
+    "warning": "#d19a66",
+    "weak_warning": "#7f848e"
   },
   "themes": [
     {
@@ -87,10 +90,6 @@
         "editor.line_number": "#495162",
         "editor.active_line_number": "#abb2bf",
         "editor.invisible": "#ffffff1d",
-        "error.border": "#c24038",
-        "warning.border": "#d19a66",
-        "info.border": "#61afef",
-        "hint": "#7f848e",
         "syntax": {
           "attribute": { "color": "#d19a66" },
           "boolean": { "color": "#d19a66" },

@@ -63,6 +63,10 @@ gpui_kit::actions!(
         UnselectOccurrence,
         /// ⌘⌃G.
         SelectAllOccurrences,
+        /// F2: the next problem of the highest kind in the file.
+        NextHighlightedError,
+        /// ⇧F2.
+        PreviousHighlightedError,
         /// Opens the panel of emoji and symbols of the system.
         ShowCharacterPalette,
     ]

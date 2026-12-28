@@ -7,10 +7,11 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     LayoutId, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, ShapedGlyphs, ShapedLine, ShapedRun, Style, TextAlign, TextRun, Window, fill,
-    outline, point, px, relative, size,
+    ScrollEvent, ShapedGlyphs, ShapedLine, ShapedRun, StrikethroughStyle, Style, TextAlign,
+    TextRun, UnderlineStyle, Window, fill, outline, point, px, relative, size, underline_y_offset,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use verstack_language::Severity;
 use verstack_syntax::Highlight;
 use verstack_text::Snapshot;
 
@@ -18,6 +19,7 @@ use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
     editor::Editor,
     pairs,
+    problems::{self, MARK_HEIGHT, StripeMark},
     scroll::Scroll,
     style::{EditorStyle, KindStyle},
 };
@@ -59,13 +61,28 @@ struct Sub {
     control: bool,
 }
 
+/// What gives the text of a line its look, besides the style of the editor.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Paint<'a> {
+    /// Sorted by start.
+    pub highlights: &'a [(Range<usize>, Highlight)],
+    /// Unused and deprecated code. The ranges can overlap.
+    pub looks: &'a [(Range<usize>, Look)],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Look {
+    pub grey: bool,
+    pub strikethrough: bool,
+}
+
 impl LineShape {
     pub fn new(
         snapshot: &Snapshot,
         columns: &Columns,
         line: usize,
         visible: Range<u32>,
-        highlights: &[(Range<usize>, Highlight)],
+        paint: Paint,
         style: &EditorStyle,
         window: &Window,
     ) -> Self {
@@ -85,7 +102,7 @@ impl LineShape {
             shaped: ShapedLine::default(),
             subs,
         };
-        let runs = shape.runs(highlights, style);
+        let runs = shape.runs(paint, style);
         shape.shaped =
             window
                 .text_system()
@@ -194,41 +211,59 @@ impl LineShape {
         relative + i.checked_sub(1).map_or(0, |i| self.subs[i].shift)
     }
 
-    /// Runs of colour for the shaped text: one for each highlight, the text colour between them.
-    fn runs(&self, highlights: &[(Range<usize>, Highlight)], style: &EditorStyle) -> Vec<TextRun> {
-        let mut runs = Vec::new();
-        let mut position = self.range.start;
+    /// Runs for the shaped text: a new one at each edge of a highlight or a look. Text without a highlight has the
+    /// text colour, and grey code has the colour of a weak warning.
+    fn runs(&self, paint: Paint, style: &EditorStyle) -> Vec<TextRun> {
+        let (start, end) = (self.range.start, self.range.end);
         let plain = KindStyle {
             color: style.text,
             italic: false,
         };
-        let mut push = |from: usize, to: usize, kind: KindStyle| {
-            let len = self.display(to) - self.display(from);
-            if len > 0 {
+        let mut cuts = vec![start, end];
+        let ranges = paint.highlights.iter().map(|(range, _)| range);
+        for range in ranges.chain(paint.looks.iter().map(|(range, _)| range)) {
+            cuts.extend([range.start, range.end]);
+        }
+        cuts.retain(|&cut| start <= cut && cut <= end);
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut highlights = paint.highlights.iter().peekable();
+        cuts.windows(2)
+            .filter_map(|pair| {
+                let (from, to) = (pair[0], pair[1]);
+                let len = self.display(to) - self.display(from);
+                while highlights.next_if(|(range, _)| range.end <= from).is_some() {}
+                let kind = highlights
+                    .peek()
+                    .filter(|(range, _)| range.start <= from)
+                    .and_then(|(_, kind)| style.highlights.get(kind).copied())
+                    .unwrap_or(plain);
+                let look = paint
+                    .looks
+                    .iter()
+                    .filter(|(range, _)| range.start <= from && to <= range.end)
+                    .fold(Look::default(), |all, (_, look)| Look {
+                        grey: all.grey || look.grey,
+                        strikethrough: all.strikethrough || look.strikethrough,
+                    });
                 let font = style.font.clone();
-                runs.push(TextRun {
+                (len > 0).then(|| TextRun {
                     len,
                     font: if kind.italic { font.italic() } else { font },
-                    color: kind.color,
+                    color: if look.grey {
+                        style.weak_warning
+                    } else {
+                        kind.color
+                    },
                     background_color: None,
                     underline: None,
-                    strikethrough: None,
-                });
-            }
-        };
-        for (range, kind) in highlights {
-            let start = range.start.clamp(position, self.range.end);
-            let end = range.end.clamp(start, self.range.end);
-            push(position, start, plain);
-            push(
-                start,
-                end,
-                style.highlights.get(kind).copied().unwrap_or(plain),
-            );
-            position = end;
-        }
-        push(position, self.range.end, plain);
-        runs
+                    strikethrough: look.strikethrough.then_some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    }),
+                })
+            })
+            .collect()
     }
 
     /// Boxes around control characters, from the start of the shaped text.
@@ -291,8 +326,10 @@ pub(crate) struct Frame {
     /// The columns that are shaped on long lines.
     pub visible: Range<u32>,
     pub lines: Vec<LineShape>,
-    /// The vertical scrollbar, if the text is higher than the view.
+    /// The right edge of the text: the error stripe, and the scrollbar if the text is higher than the view.
+    pub track: Bounds<Pixels>,
     pub scrollbar: Option<Scrollbar>,
+    pub stripe: Rc<[StripeMark]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -347,6 +384,8 @@ pub(crate) struct Prepaint {
     carets: Vec<Bounds<Pixels>>,
     controls: Vec<Bounds<Pixels>>,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
+    /// The start and the width of each wave.
+    waves: Vec<(Point<Pixels>, Pixels, Severity)>,
 }
 
 /// Find in the visible lines.
@@ -372,6 +411,19 @@ struct Colors {
     caret: Hsla,
     control: Hsla,
     scrollbar: Hsla,
+    error: Hsla,
+    warning: Hsla,
+    weak_warning: Hsla,
+}
+
+impl Colors {
+    fn of(&self, severity: Severity) -> Hsla {
+        match severity {
+            Severity::Error => self.error,
+            Severity::Warning => self.warning,
+            Severity::WeakWarning => self.weak_warning,
+        }
+    }
 }
 
 impl Element for EditorElement {
@@ -498,7 +550,9 @@ fn layout(
 
     let view_width = text_bounds.size.width;
     if editor.autoscroll {
-        let mut shape = LineShape::new(&snapshot, columns, primary_line, 0..0, &[], style, window);
+        let paint = Paint::default();
+        let mut shape =
+            LineShape::new(&snapshot, columns, primary_line, 0..0, paint, style, window);
         shape.snap_to_grid(cell);
         let x = shape.x(primary.caret, &snapshot, columns, cell);
         let margin = cell * MARGIN_COLUMNS;
@@ -544,8 +598,28 @@ fn layout(
         }
     }
     let highlights: Vec<_> = ranges
-        .into_iter()
-        .flat_map(|range| buffer.highlights(range))
+        .iter()
+        .flat_map(|range| buffer.highlights(range.clone()))
+        .collect();
+    let visible_range =
+        snapshot.line_range(lines.start).start..snapshot.line_range(lines.end - 1).end;
+    // A problem that touches two of the ranges comes two times. Its looks add nothing, and its second wave is cut
+    // away below.
+    let problems: Vec<_> = buffer
+        .problems()
+        .iter()
+        .flat_map(|set| ranges.iter().flat_map(|range| set.touching(range.clone())))
+        .collect();
+    let looks: Vec<(Range<usize>, Look)> = problems
+        .iter()
+        .filter(|(_, item)| item.unused || item.deprecated)
+        .map(|(range, item)| {
+            let look = Look {
+                grey: item.unused,
+                strikethrough: item.deprecated,
+            };
+            (range.clone(), look)
+        })
         .collect();
     let shapes: Vec<LineShape> = lines
         .clone()
@@ -553,12 +627,21 @@ fn layout(
             let range = snapshot.line_range(line);
             let first = highlights.partition_point(|(span, _)| span.end <= range.start);
             let last = highlights.partition_point(|(span, _)| span.start < range.end);
+            let line_looks: Vec<_> = looks
+                .iter()
+                .filter(|(look, _)| look.start < range.end && look.end > range.start)
+                .cloned()
+                .collect();
+            let paint = Paint {
+                highlights: &highlights[first..last.max(first)],
+                looks: &line_looks,
+            };
             let mut shape = LineShape::new(
                 &snapshot,
                 columns,
                 line,
                 visible.clone(),
-                &highlights[first..last.max(first)],
+                paint,
                 style,
                 window,
             );
@@ -567,6 +650,26 @@ fn layout(
         })
         .collect();
 
+    let track = Bounds::new(
+        point(text_bounds.right() - px(SCROLLBAR_WIDTH), text_bounds.top()),
+        size(px(SCROLLBAR_WIDTH), text_bounds.size.height),
+    );
+    // The marks change only with the text, a new set or the height.
+    let key = (
+        snapshot.version(),
+        buffer.problems_set(),
+        f32::from(track.size.height).to_bits(),
+    );
+    let stripe = match &editor.stripe {
+        Some((old, stripe)) if *old == key => stripe.clone(),
+        _ => {
+            let height = f32::from(track.size.height);
+            let stripe: Rc<[StripeMark]> =
+                problems::stripe(buffer.problems(), &snapshot, height).into();
+            editor.stripe = Some((key, stripe.clone()));
+            stripe
+        }
+    };
     let frame = Frame {
         snapshot: snapshot.clone(),
         bounds,
@@ -578,11 +681,11 @@ fn layout(
         left,
         visible,
         lines: shapes,
-        scrollbar: scrollbar(&snapshot, &editor.scroll, text_bounds, height),
+        track,
+        scrollbar: scrollbar(&snapshot, &editor.scroll, track, height),
+        stripe,
     };
 
-    let visible_range =
-        snapshot.line_range(lines.start).start..snapshot.line_range(lines.end - 1).end;
     // The text that the frame shapes: whole short lines, next ones together, and the shaped part of each long line.
     // Marks outside it are not on the screen, and on a long line each position outside it costs a walk along the
     // line.
@@ -683,6 +786,64 @@ fn layout(
         find.current = marks.current.as_ref().map_or_else(Vec::new, marked_range);
     }
 
+    // A wave under each line part of a problem, or under the next character for a problem of zero width. Unused and
+    // deprecated code has no wave. Where waves overlap, only the highest kind draws.
+    let mut wave_parts = Vec::new();
+    for (range, item) in problems
+        .iter()
+        .filter(|(_, item)| !item.unused && !item.deprecated)
+    {
+        let mut part = |shape: &LineShape, a: usize, b: usize| {
+            let x0 = frame.line_left() + shape.x(a, &snapshot, columns, cell);
+            let x1 = if b > a {
+                frame.line_left() + shape.x(b, &snapshot, columns, cell)
+            } else {
+                x0 + cell
+            };
+            let y = underline_y_offset(line_height, shape.shaped.ascent, shape.shaped.descent);
+            let y = frame.line_top(shape.line) + y;
+            wave_parts.push((shape.line, x0, x1, y, item.severity));
+        };
+        if range.is_empty() {
+            if let Some(shape) = shown_at(range.start) {
+                let end = snapshot.line_range(shape.line).end.min(shape.range.end);
+                part(
+                    shape,
+                    range.start,
+                    snapshot.next_caret(range.start).min(end),
+                );
+            }
+            continue;
+        }
+        let from = snapshot.point(range.start.max(visible_range.start)).line;
+        let to = snapshot.point(range.end.min(visible_range.end)).line;
+        for shape in &frame.lines[from - first_line..=to - first_line] {
+            let line = snapshot.line_range(shape.line);
+            let a = range.start.max(line.start).max(shape.range.start);
+            let b = range.end.min(line.end).min(shape.range.end);
+            if a < b {
+                part(shape, a, b);
+            }
+        }
+    }
+    wave_parts.sort_by_key(|part| std::cmp::Reverse(part.4));
+    let mut waves = Vec::new();
+    for (i, &(line, x0, x1, y, severity)) in wave_parts.iter().enumerate() {
+        let mut pieces = vec![(x0, x1)];
+        for &(_, a, b, _, _) in wave_parts[..i].iter().filter(|part| part.0 == line) {
+            pieces = pieces
+                .into_iter()
+                .flat_map(|(c, d)| [(c, d.min(a)), (c.max(b), d)])
+                .filter(|(c, d)| c < d)
+                .collect();
+        }
+        waves.extend(
+            pieces
+                .into_iter()
+                .map(|(c, d)| (point(c, y), d - c, severity)),
+        );
+    }
+
     let brackets = pairs::matching(&snapshot, buffer.code(), primary.caret)
         .into_iter()
         .flatten()
@@ -776,6 +937,9 @@ fn layout(
         caret: style.caret,
         control: style.line_number,
         scrollbar: style.scrollbar,
+        error: style.error,
+        warning: style.warning,
+        weak_warning: style.weak_warning,
     };
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
     let frame = Rc::new(frame);
@@ -794,25 +958,22 @@ fn layout(
         carets,
         controls,
         numbers,
+        waves,
     }
 }
 
 fn scrollbar(
     snapshot: &Snapshot,
     scroll: &Scroll,
-    text: Bounds<Pixels>,
+    track: Bounds<Pixels>,
     line_height: f32,
 ) -> Option<Scrollbar> {
-    let view = f32::from(text.size.height) as f64;
+    let view = f32::from(track.size.height) as f64;
     let max = Scroll::max_y(snapshot, line_height, view as f32);
     if max == 0. {
         return None;
     }
     let content = max + view;
-    let track = Bounds::new(
-        point(text.right() - px(SCROLLBAR_WIDTH), text.top()),
-        size(px(SCROLLBAR_WIDTH), text.size.height),
-    );
     let thumb_height = (view * view / content).max(MIN_THUMB as f64).min(view);
     let thumb_top = scroll.y(snapshot, line_height) / max * (view - thumb_height);
     let thumb = Bounds::new(
@@ -872,6 +1033,14 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         for bounds in &prepaint.underlines {
             window.paint_quad(fill(*bounds, colors.text));
         }
+        for &(origin, width, severity) in &prepaint.waves {
+            let wave = UnderlineStyle {
+                thickness: px(1.),
+                color: Some(colors.of(severity)),
+                wavy: true,
+            };
+            window.paint_underline(origin, width, &wave);
+        }
         for bounds in &prepaint.find.current {
             window.paint_quad(outline(
                 *bounds,
@@ -903,6 +1072,16 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
     });
     if let Some(scrollbar) = frame.scrollbar {
         window.paint_quad(fill(scrollbar.thumb, colors.scrollbar).corner_radii(px(3.)));
+    }
+    for mark in frame.stripe.iter() {
+        let bounds = Bounds::new(
+            point(
+                frame.track.left() + px(2.),
+                frame.track.top() + px(mark.top),
+            ),
+            size(px(SCROLLBAR_WIDTH - 4.), px(MARK_HEIGHT)),
+        );
+        window.paint_quad(fill(bounds, colors.of(mark.severity)));
     }
 }
 

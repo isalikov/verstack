@@ -90,7 +90,15 @@ pub fn init(cx: &mut App) {
             .items([MenuItem::submenu(Menu::new("Tool Windows").items([
                 MenuItem::action("Project", ActivateProjectToolWindow),
             ]))]),
-        Menu::new("Navigate").items([MenuItem::action("Select In…", SelectIn)]),
+        Menu::new("Navigate").items([
+            MenuItem::action("Select In…", SelectIn),
+            MenuItem::separator(),
+            MenuItem::action("Next Highlighted Error", editor::NextHighlightedError),
+            MenuItem::action(
+                "Previous Highlighted Error",
+                editor::PreviousHighlightedError,
+            ),
+        ]),
         Menu::new("Code").items([
             MenuItem::action("Comment with Line Comment", editor::CommentWithLineComment),
             MenuItem::separator(),
@@ -225,6 +233,9 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("ctrl-g", editor::AddSelectionForNextOccurrence, context),
         KeyBinding::new("ctrl-shift-g", editor::UnselectOccurrence, context),
         KeyBinding::new("ctrl-cmd-g", editor::SelectAllOccurrences, context),
+        // Section 4 of `docs/specs/diagnostics.md`.
+        KeyBinding::new("f2", editor::NextHighlightedError, context),
+        KeyBinding::new("shift-f2", editor::PreviousHighlightedError, context),
     ]);
 }
 

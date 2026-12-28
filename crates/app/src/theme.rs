@@ -9,13 +9,17 @@ const FILE: &str = include_str!("../../../assets/themes/one-dark-pro.json");
 const NAME: &str = "One Dark Pro";
 
 /// The editor colours that the theme format of the kit has no key for. They are in the object `verstack` of the
-/// file, with the values of One Dark Pro where it has them.
+/// file, with the values of One Dark Pro where it has them. The kit reads the colours of problems only with its own
+/// tree-sitter, which Verstack does not use.
 pub struct Colors {
     pub matching_bracket: Hsla,
     pub find_match: Hsla,
     pub find_current: Hsla,
     pub find_current_border: Hsla,
     pub find_scope: Hsla,
+    pub error: Hsla,
+    pub warning: Hsla,
+    pub weak_warning: Hsla,
 }
 
 static COLORS: LazyLock<Colors> = LazyLock::new(|| {
@@ -31,6 +35,9 @@ static COLORS: LazyLock<Colors> = LazyLock::new(|| {
         find_current: color("find_current.background"),
         find_current_border: color("find_current.border"),
         find_scope: color("find_scope.background"),
+        error: color("error"),
+        warning: color("warning"),
+        weak_warning: color("weak_warning"),
     }
 });
 

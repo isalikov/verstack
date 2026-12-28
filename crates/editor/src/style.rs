@@ -25,6 +25,10 @@ pub struct EditorStyle {
     pub find_current_border: Hsla,
     /// Behind the scope of In Selection.
     pub find_scope: Hsla,
+    /// The waves and the stripe marks of problems. Unused code has the colour of a weak warning.
+    pub error: Hsla,
+    pub warning: Hsla,
+    pub weak_warning: Hsla,
     /// A kind without a style has the colour of `text`.
     pub highlights: HashMap<Highlight, KindStyle>,
     /// Use a monospace font with an italic of the same width: the remembered column counts cells.

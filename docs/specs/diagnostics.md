@@ -24,13 +24,13 @@ rust-analyzer gives each problem a severity and tags [LSP]. Its own analysis map
 
 - JetBrains names three kinds for code problems: Error, Warning, Weak Warning [SEV]. Its Light scheme draws errors as a red wave, warnings as a pale yellow background and weak warnings as a light grey wave. Its Dark scheme draws a yellow wave for warnings. Both draw unused code as grey text and deprecated code with a strikethrough, without a wave [CS]. LSP lets a client fade unused code and strike deprecated code [LSP].
 - **Proposal:** a wave for warnings too. A background would hide the colours of selection and search matches.
-- Colours come from the theme of the Kit: its status colours error, warning and hint, with the values of One Dark Pro ([theme.md](theme.md)) [KH]. GPUI draws a wavy underline and a strikethrough in text runs [GU].
+- The colours `error`, `warning` and `weak_warning` are in the object `verstack` of the theme file, with the values of One Dark Pro ([theme.md](theme.md)). The status colours of the Kit do not work here: without its feature `tree-sitter`, which Verstack does not use, they are transparent. GPUI draws a wavy underline and a strikethrough in text runs [GU].
 - rust-analyzer marks code under a false `#[cfg]` as a weak warning with the tag "unused", and the message says that the code is inactive [RAide]. It is not a mistake, so Verstack only greys it.
 
 **Ranges (proposal).**
 
 1. A range of zero width draws its wave under the next character. At the end of a line or of the file, the wave is one cell wide after the last character.
-2. A range over many lines draws the wave under its part of each line.
+2. A range over many lines draws the wave under its part of each line, without the spaces at the start of the line.
 3. Where problems overlap, the highest kind draws its wave. Grey text and a strikethrough add to it.
 4. The editor draws only problems that touch the visible lines. The time of a frame does not depend on the number of problems.
 
@@ -38,6 +38,8 @@ rust-analyzer gives each problem a severity and tags [LSP]. Its own analysis map
 
 **Error stripe** [FPA]. The scrollbar track of the editor shows one mark for each line with a counted problem. A mark is at least 3 px high (proposal; JetBrains has a setting "Error stripe mark min height", default not found [CE]). Marks that fall on the same pixel row merge, and the highest kind gives the colour. The editor computes the marks when the set or the height changes, not in each frame.
 
+- A mark has the place of its line on the scrollbar: the marks of the visible lines are beside the thumb, also with the space below the last line. In a text that does not scroll, a mark is beside its line.
+- A press on the thumb drags it, also where a mark is. A press and a release at the same place on a mark is a click on the mark. Else a file with many errors has no place to drag.
 - A click on a mark puts the caret at the start of its first problem and scrolls that line into view.
 - The mouse over a mark shows the messages of its problems, at most 5, then "and N more".
 

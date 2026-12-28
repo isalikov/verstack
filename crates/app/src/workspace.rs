@@ -1212,6 +1212,9 @@ fn editor_style(cx: &App) -> EditorStyle {
         find_current: colors.find_current,
         find_current_border: colors.find_current_border,
         find_scope: colors.find_scope,
+        error: colors.error,
+        warning: colors.warning,
+        weak_warning: colors.weak_warning,
         highlights: kinds
             .into_iter()
             .filter_map(|(kind, names)| Some((kind, syntax(names)?)))

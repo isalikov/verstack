@@ -1,13 +1,14 @@
-//! One open file: the document, its syntax and the columns of its lines. All views of the file share it.
+//! One open file: the document, its syntax, the columns of its lines and its problems. All views of the file share
+//! it.
 
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use gpui_kit::{AppContext as _, Context, EntityId, EventEmitter, Task};
-use verstack_language::Edited;
+use verstack_language::{Diagnostic, Edited};
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
-use crate::{columns::Columns, commands::Code};
+use crate::{columns::Columns, commands::Code, problems::Problems};
 
 /// A change of more lines is measured in the background, so that a paste or an undo does not stop the window.
 const MEASURE_NOW: usize = 64;
@@ -32,6 +33,10 @@ pub struct Buffer {
     /// The view that composes with an input method, and its marked text in the current text. One view composes at
     /// a time.
     marked: Option<(EntityId, Range<usize>)>,
+    /// One set for each service that has problems in the file, in the current text.
+    problems: Vec<Problems>,
+    /// Grows with each new set, so that a view knows when to compute its marks again.
+    problems_set: u64,
 }
 
 /// Each transaction emits one [`Edited`]: an edit, an undo, a redo or a reload. A transaction that changes nothing
@@ -67,6 +72,8 @@ impl Buffer {
             read_only: false,
             reloads: HashSet::new(),
             marked: None,
+            problems: Vec::new(),
+            problems_set: 0,
         };
         measure(snapshot, vec![all], cx);
         buffer.parse(cx);
@@ -159,6 +166,37 @@ impl Buffer {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Puts the problems of `service` in place of its old ones. Their ranges are in the text of `version`. Empty
+    /// items clear them. If the document cannot move them from `version`, the file shows no problems of `service`
+    /// until the next set.
+    pub fn set_diagnostics(
+        &mut self,
+        service: &str,
+        version: Version,
+        items: Arc<[Diagnostic]>,
+        cx: &mut Context<Self>,
+    ) {
+        self.problems.retain(|set| &*set.service != service);
+        let patches = (!items.is_empty() && version <= self.document.version())
+            .then(|| self.document.patches_since(version))
+            .flatten();
+        if let Some(patches) = patches {
+            let patches = patches.iter().map(|patch| patch.as_ref());
+            self.problems
+                .push(Problems::new(service.into(), items, patches));
+        }
+        self.problems_set += 1;
+        cx.notify();
+    }
+
+    pub(crate) fn problems(&self) -> &[Problems] {
+        &self.problems
+    }
+
+    pub(crate) fn problems_set(&self) -> u64 {
+        self.problems_set
     }
 
     /// The newest syntax. It can be for an older version.
@@ -254,6 +292,9 @@ impl Buffer {
                     ..patch.move_offset(range.end, Side::Before)
             });
             self.marked = (moved.start < moved.end).then_some((composer, moved));
+        }
+        for set in &mut self.problems {
+            set.move_through(patches.iter().map(|patch| patch.as_ref()));
         }
         let snapshot = self.document.snapshot();
         for (i, patch) in patches.iter().enumerate() {
