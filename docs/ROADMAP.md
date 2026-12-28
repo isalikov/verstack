@@ -4,11 +4,12 @@
 
 **Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-**Stage 2, steps 1 and 2: the specifications.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary. The two steps do not depend on each other, so two engineers can write them at the same time.
+**Stage 2, steps 1 and 2: in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary. The two steps do not depend on each other, so two engineers can write them at the same time.
 
 What the next session must know:
 
 - Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`.
+- Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).

@@ -66,12 +66,13 @@ Each layer is a crate in `crates/`, with the name `verstack-<layer>`. `app` buil
 
 **D11. Anchors are a sorted list with a version.** The owner of the list moves it through the edits when it needs the positions. The document does not know its anchors, so nothing must be removed from it. One edit moves 100,000 ranges in less than 1 ms, so a tree is not necessary.
 
+**D12. The LSP client is ours.** It has three threads for each server and no async runtime. async-lsp hides the ids of requests, so a client cannot cancel them, and it stops reading when the server stops reading. The message types come from `gen-lsp-types`, which rust-analyzer also uses. Only `lsp` sees them. The reasons are in [specs/language-server.md](specs/language-server.md).
+
 ## Open decisions
 
 Decide each one in the stage that needs it, with a small measurement. Then write the result above.
 
 | Question | Candidates | Stage |
 |---|---|---|
-| The LSP client | async-lsp, our own small client | 2 |
 | Git | gix, the `git` program | 3 |
 | Terminal | alacritty_terminal | 3 |
