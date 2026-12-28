@@ -669,6 +669,10 @@ struct Supervisor {
     install: Option<Install>,
     crashes: Crashes,
     missing: Option<Missing>,
+    /// A toolchain install ended well. If the next look misses only the server, it installs that without a
+    /// question: the person agreed to install what the server needs. rustup ignores `--component` when the
+    /// toolchain comes from `rust-toolchain.toml`.
+    component_next: bool,
 }
 
 impl Supervisor {
@@ -757,7 +761,11 @@ impl Supervisor {
         if self.running.is_some() || self.install.is_some() {
             return;
         }
-        self.set_phase(Phase::Starting);
+        // The look for the server after a toolchain install is still a part of the install.
+        let component_next = mem::take(&mut self.component_next);
+        if !component_next {
+            self.set_phase(Phase::Starting);
+        }
         let inner = self.inner.clone();
         let config = &inner.config;
         let mut env = config.env.clone();
@@ -781,6 +789,9 @@ impl Supervisor {
                 Found::Missing(missing) => {
                     inner.log.event(format_args!("Not installed: {missing:?}"));
                     self.missing = Some(missing.clone());
+                    if component_next && matches!(missing, Missing::Component { .. }) {
+                        return self.install();
+                    }
                     return self.set_phase(Phase::NotInstalled(missing));
                 }
                 Found::Failed(reason) => {
@@ -789,6 +800,7 @@ impl Supervisor {
                 }
             },
         };
+        self.set_phase(Phase::Starting);
         self.spawn(Launch { program, env });
     }
 
@@ -1005,7 +1017,8 @@ impl Supervisor {
                     .log
                     .event(format_args!("rustup ended ({})", describe(status)));
                 if status.is_some_and(|status| status.success()) {
-                    self.missing = None;
+                    self.component_next =
+                        matches!(self.missing.take(), Some(Missing::Toolchain { .. }));
                     self.start();
                 } else {
                     self.set_phase(Phase::Failed(format!(
@@ -1225,6 +1238,7 @@ impl Server {
             install: None,
             crashes: Crashes::default(),
             missing: None,
+            component_next: false,
         };
         thread::Builder::new()
             .name("lsp supervisor".into())
