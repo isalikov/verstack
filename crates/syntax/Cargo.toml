@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 tree-sitter.workspace = true
+tree-sitter-json.workspace = true
 tree-sitter-rust.workspace = true
+tree-sitter-toml-ng.workspace = true
 verstack-text.workspace = true
 
 [dev-dependencies]

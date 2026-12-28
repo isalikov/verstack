@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: planned. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. No code exists yet.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments and TOML (sections 1 to 4). Until section 5 is done, these files edit as plain text. A file above its limit of section 6 opens as plain text, without the banner. YAML, Markdown and the rest of sections 5 to 7 are planned.
 
 ## Purpose
 
@@ -80,6 +80,7 @@ The values are those of One Dark Pro 3.20.7 with the grammars that VS Code users
 | Code blocks, HTML, tables, strikethrough, front matter | none: editor text | `#abb2bf` |
 
 - JSON, TOML and YAML need no new kind. A key is red and a string value green, as in One Dark Pro, so a key does not look like a value.
+- Known limit: in a JSON escape `\u00e9`, only `\u` has the escape colour, and the four digits have the string colour. The grammar makes only `\u` the escape node [JG], and a query cannot colour a part of a node.
 - Markdown needs eight new kinds. The GPUI Kit format has names for seven [KIT]; the quote goes into the object `verstack`, as theme.md says for colours that the Kit lacks.
 - **Bold.** One Dark Pro has no bold by default. Its own option "bold" makes headings and bold text bold [ODPB]. Verstack shows them bold (decision of the lead; the owner can change it when they see it).
 - The Kit style has a colour, a font style and a font weight, but no underline [KIT]. `app` reads bold from the theme file and underlines link URLs by its own rule. The style of a kind in the editor grows from colour and italics to colour, italics, bold and underline.

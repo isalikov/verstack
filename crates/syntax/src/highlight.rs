@@ -5,7 +5,7 @@ use std::{cmp::Reverse, ops::Range, sync::LazyLock};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 use verstack_text::Snapshot;
 
-use crate::{Highlight, Language};
+use crate::{Highlight, Language, languages};
 
 pub(crate) struct Rules {
     query: Query,
@@ -19,11 +19,13 @@ static RUST: LazyLock<Rules> =
 pub(crate) fn rules(language: Language) -> &'static Rules {
     match language {
         Language::Rust => &RUST,
+        Language::Json | Language::JsonWithComments => &languages::JSON,
+        Language::Toml => &languages::TOML,
     }
 }
 
 impl Rules {
-    fn new(language: Language, source: &str) -> Self {
+    pub(crate) fn new(language: Language, source: &str) -> Self {
         let query = Query::new(&language.grammar(), source).expect("the query fits the grammar");
         let kinds = query
             .capture_names()

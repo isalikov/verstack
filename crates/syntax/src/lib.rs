@@ -5,6 +5,7 @@
 //! uses the old one, moved through the edits, until the new one comes.
 
 mod highlight;
+mod languages;
 mod parse;
 mod select;
 mod tokens;
@@ -12,37 +13,20 @@ mod tokens;
 #[cfg(test)]
 mod tests;
 
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use verstack_text::{Patch, Snapshot, Version};
 
 pub use tokens::{Context, Tokens};
 
+/// The table of what each language has is in `languages.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,
-}
-
-impl Language {
-    /// `None`: Verstack does not know this language, and the file is plain text.
-    pub fn of_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()? {
-            "rs" => Some(Language::Rust),
-            _ => None,
-        }
-    }
-
-    pub fn tokens(self) -> &'static Tokens {
-        match self {
-            Language::Rust => &tokens::RUST,
-        }
-    }
-
-    fn grammar(self) -> tree_sitter::Language {
-        match self {
-            Language::Rust => tree_sitter_rust::LANGUAGE.into(),
-        }
-    }
+    Json,
+    /// JSON that allows comments, as `tsconfig.json`. It has the grammar and the colours of JSON.
+    JsonWithComments,
+    Toml,
 }
 
 /// Makes the syntax of one document. It keeps the last tree, so the next one needs only the changed parts.

@@ -34,9 +34,12 @@ impl<'a> Code<'a> {
         syntax: Option<&'a Syntax>,
         snapshot: &Snapshot,
     ) -> Self {
+        // A language without its own rules yet edits as a file without a language.
+        let tokens = language.and_then(Language::tokens);
         Self {
-            tokens: language.map(Language::tokens),
-            syntax: syntax.filter(|syntax| syntax.version() == snapshot.version()),
+            tokens,
+            syntax: syntax
+                .filter(|syntax| tokens.is_some() && syntax.version() == snapshot.version()),
         }
     }
 }

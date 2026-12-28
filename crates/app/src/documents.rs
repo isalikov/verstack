@@ -228,8 +228,10 @@ impl Documents {
                     open.update(cx, |open, _| open.closing = false);
                     return open;
                 }
-                let language = Language::of_path(&path);
                 let saved = document.snapshot();
+                // A file above the limit opens as plain text.
+                let language = Language::of_path(&path, &saved)
+                    .filter(|language| saved.len() <= language.limit());
                 let buffer = cx.new(|cx| {
                     let mut buffer = Buffer::new(document, language, cx);
                     buffer.set_read_only(!may_write, cx);
