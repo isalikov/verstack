@@ -1,6 +1,6 @@
 use std::{
     fs, panic,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -235,4 +235,294 @@ fn watch_sees_a_replaced_file_and_a_replaced_root() {
     fs::rename(&real, dir.path().join("old")).unwrap();
     fs::create_dir(&real).unwrap();
     wait_for("the root", &|change| *change == Change::Everything);
+}
+
+/// The files and renames of a save, as the caller gives them.
+struct Plan {
+    writes: Vec<(PathBuf, String, Format, Option<DiskState>)>,
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Plan {
+    fn writes(&self) -> Vec<NewText<[&str; 1]>> {
+        (self.writes.iter())
+            .map(|(path, text, format, expected)| NewText {
+                path: path.clone(),
+                text: [text.as_str()],
+                format: *format,
+                expected: expected.clone(),
+            })
+            .collect()
+    }
+
+    fn moves(&self) -> Vec<Move> {
+        (self.moves.iter())
+            .map(|(from, to)| Move {
+                from: from.clone(),
+                to: to.clone(),
+            })
+            .collect()
+    }
+
+    fn save(&self) -> Result<Vec<DiskState>, CommitError> {
+        let prepared = prepare(self.writes(), self.moves());
+        let prepared = prepared.map_err(|failed| CommitError {
+            failed,
+            kept: Vec::new(),
+        })?;
+        prepared.commit()
+    }
+}
+
+/// An edit of each file adds a line.
+fn edited(root: &Path, names: &[&str]) -> Vec<(PathBuf, String, Format, Option<DiskState>)> {
+    (names.iter())
+        .map(|name| {
+            let path = root.join(name);
+            let file = read(&path).unwrap();
+            (path, file.text + "// new\n", file.format, Some(file.disk))
+        })
+        .collect()
+}
+
+/// Each entry of a folder with its mode and its bytes, or the target of a link.
+#[cfg(unix)]
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut entries = std::collections::BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let bytes = if meta.is_symlink() {
+                fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else if meta.is_dir() {
+                folders.push(path.clone());
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            let relative = path.strip_prefix(root).unwrap().to_owned();
+            entries.insert(relative, (meta.permissions().mode(), bytes));
+        }
+    }
+    entries
+}
+
+/// A save of many files must change all of them or none. A failure or a panic at any point of the three phases
+/// must leave each byte, mode and name as it was, and no temporary file. A take-back that misses one step, or a
+/// temporary file that a rename of its folder moved, shows here.
+#[cfg(unix)]
+#[test]
+fn a_failure_at_any_point_of_a_save_leaves_the_folder_as_it_was() {
+    use std::{cell::Cell, os::unix::fs::PermissionsExt, rc::Rc};
+
+    let fixture = |root: &Path| {
+        fs::create_dir(root.join("m")).unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("run.sh"), "echo 1\n").unwrap();
+        fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o754)).unwrap();
+        std::os::unix::fs::symlink("run.sh", root.join("link.sh")).unwrap();
+        fs::write(root.join("m/f0.rs"), "pub fn g() {}\n").unwrap();
+        fs::write(root.join("d/x.rs"), b"\xEF\xBB\xBFfn x() {\r\n}\r\n").unwrap();
+        let mut writes = edited(root, &["link.sh", "m/f0.rs", "d/x.rs"]);
+        let format = Format {
+            line_ending: LineEnding::Lf,
+            bom: false,
+        };
+        writes.push((root.join("m/new.rs"), "new\n".into(), format, None));
+        let moves = vec![
+            (root.join("m/f0.rs"), root.join("m/g0.rs")),
+            (root.join("d"), root.join("e")),
+        ];
+        Plan { writes, moves }
+    };
+    for panics in [false, true] {
+        for point in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let plan = fixture(&root);
+            let before = tree(&root);
+            let passed = Rc::new(Cell::new(0));
+            let count = passed.clone();
+            save::HOOK.set(Some(Box::new(move |name, _| {
+                count.set(count.get() + 1);
+                match count.get() == point + 1 {
+                    true if panics => panic!("a panic at point {point}, {name}"),
+                    true => Err(io::Error::other("a failure")),
+                    false => Ok(()),
+                }
+            })));
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(|| plan.save()));
+            save::HOOK.set(None);
+            if passed.get() <= point {
+                assert!(matches!(result, Ok(Ok(_))), "{result:?}");
+                break;
+            }
+            if let Ok(result) = result {
+                assert!(result.is_err_and(|error| error.kept.is_empty()));
+            }
+            assert_eq!(tree(&root), before, "point {point}, panics {panics}");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fixture(&root).save().unwrap();
+    let text = |name: &str| fs::read(root.join(name)).unwrap();
+    assert_eq!(text("run.sh"), b"echo 1\n// new\n");
+    assert_eq!(text("m/g0.rs"), b"pub fn g() {}\n// new\n");
+    assert_eq!(text("e/x.rs"), b"\xEF\xBB\xBFfn x() {\r\n}\r\n// new\r\n");
+    assert_eq!(text("m/new.rs"), b"new\n");
+    assert!(
+        fs::symlink_metadata(root.join("link.sh"))
+            .unwrap()
+            .is_symlink()
+    );
+    let mode = |name: &str| fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("run.sh"), 0o754);
+    assert_eq!(names(&root), ["e", "link.sh", "m", "run.sh"]);
+    assert_eq!(names(&root.join("m")), ["g0.rs", "new.rs"]);
+    assert_eq!(names(&root.join("e")), ["x.rs"]);
+}
+
+/// A change that another program makes after phase 2 must stay: before a file takes its place, and also after,
+/// while the save takes the file back. If the step back fails, the temporary file keeps that text, and the error
+/// of `write` names it.
+#[test]
+fn a_change_by_another_program_is_never_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let plan = || {
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(name), "old").unwrap();
+        }
+        Plan {
+            writes: edited(&root, &["a", "b", "c"]),
+            moves: Vec::new(),
+        }
+    };
+    let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+
+    let first = plan();
+    let prepared = prepare(first.writes(), []).unwrap();
+    fs::write(root.join("b"), "own").unwrap();
+    let error = prepared.commit().unwrap_err();
+    assert!(matches!(error.failed.error, WriteError::Changed));
+    assert_eq!(error.failed.path, root.join("b"));
+    assert!(error.kept.is_empty());
+    assert_eq!([text("a"), text("b"), text("c")], ["old", "own", "old"]);
+    assert_eq!(names(&root), ["a", "b", "c"]);
+
+    let second = plan();
+    let other = root.join("a");
+    save::HOOK.set(Some(Box::new(move |name, path| {
+        match name == "swapped" && path.ends_with("c") {
+            true => {
+                fs::write(&other, "them")?;
+                Err(io::Error::other("a failure"))
+            }
+            false => Ok(()),
+        }
+    })));
+    let error = second.save().unwrap_err();
+    save::HOOK.set(None);
+    assert_eq!(error.failed.path, root.join("c"));
+    let [kept] = &error.kept[..] else {
+        panic!("{:?}", error.kept)
+    };
+    assert!(matches!(kept.error, WriteError::Changed));
+    assert_eq!(kept.path, root.join("a"));
+    assert_eq!([text("a"), text("b"), text("c")], ["them", "old", "old"]);
+    assert_eq!(names(&root), ["a", "b", "c"]);
+
+    let third = plan();
+    let prepared = prepare(third.writes(), []).unwrap();
+    fs::write(root.join("b"), "own").unwrap();
+    save::HOOK.set(Some(Box::new(|name, path| {
+        match name == "swapping back" && path.ends_with("b") {
+            true => Err(io::Error::other("a failure")),
+            false => Ok(()),
+        }
+    })));
+    let error = prepared.commit().unwrap_err();
+    save::HOOK.set(None);
+    let [kept] = &error.kept[..] else {
+        panic!("{:?}", error.kept)
+    };
+    assert_eq!(fs::read_to_string(&kept.path).unwrap(), "own");
+    assert_eq!(text("b"), "old// new\n");
+    fs::remove_file(&kept.path).unwrap();
+
+    let file = read(&root.join("a")).unwrap();
+    let other = root.join("a");
+    save::HOOK.set(Some(Box::new(move |name, _| match name {
+        "compared" => fs::write(&other, "own"),
+        "swapping back" => Err(io::Error::other("a failure")),
+        _ => Ok(()),
+    })));
+    let result = write(&root.join("a"), ["new"], file.format, Some(&file.disk));
+    save::HOOK.set(None);
+    let Err(WriteError::Io(error)) = result else {
+        panic!("{result:?}")
+    };
+    let temp = (fs::read_dir(&root).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".tmp"))
+        .unwrap();
+    assert!(
+        error.to_string().contains(&*temp.to_string_lossy()),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&temp).unwrap(), "own");
+}
+
+/// A rename must never replace a file or a folder, but a change of the letter case is a rename of the same one.
+/// Two paths of one file in a save would write it twice.
+#[cfg(unix)]
+#[test]
+fn a_rename_never_replaces_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "a").unwrap();
+    fs::write(root.join("b.rs"), "b").unwrap();
+    fs::create_dir(root.join("m")).unwrap();
+    fs::create_dir(root.join("n")).unwrap();
+    let moved = |from: &str, to: &str| {
+        let plan = Plan {
+            writes: Vec::new(),
+            moves: vec![(root.join(from), root.join(to))],
+        };
+        plan.save().map_err(|error| error.failed)
+    };
+    let before = tree(&root);
+    let refused = |result: Result<_, SaveError>, path: &str| matches!(result, Err(SaveError { path: at, error: WriteError::Changed }) if at == root.join(path));
+    assert!(refused(moved("a.rs", "b.rs"), "b.rs"));
+    assert!(refused(moved("m", "n"), "n"));
+    assert_eq!(tree(&root), before);
+
+    fs::hard_link(root.join("a.rs"), root.join("h.rs")).unwrap();
+    assert!(refused(moved("a.rs", "h.rs"), "h.rs"));
+    fs::remove_file(root.join("h.rs")).unwrap();
+
+    moved("a.rs", "A.rs").unwrap();
+    moved("m", "M").unwrap();
+    assert_eq!(names(&root), ["A.rs", "M", "b.rs", "n"]);
+
+    std::os::unix::fs::symlink("b.rs", root.join("l.rs")).unwrap();
+    let plan = Plan {
+        writes: edited(&root, &["b.rs", "l.rs"]),
+        moves: Vec::new(),
+    };
+    let error = plan.save().unwrap_err();
+    assert!(
+        matches!(error.failed.error, WriteError::Io(error) if error.kind() == io::ErrorKind::InvalidInput)
+    );
+    assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "b");
+    assert_eq!(names(&root), ["A.rs", "M", "b.rs", "l.rs", "n"]);
 }

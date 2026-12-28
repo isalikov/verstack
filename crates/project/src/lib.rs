@@ -2,9 +2,10 @@
 //!
 //! Every function here can block. Call it from a background thread.
 //!
-//! Two promises:
+//! Three promises:
 //! - A file that is opened and saved without an edit keeps its bytes.
 //! - A write never replaces a state of the file that the caller has not seen.
+//! - A save of many files changes all of them or none (module `save`).
 
 use std::{
     cmp::Ordering,
@@ -20,6 +21,9 @@ use std::{
 };
 
 use notify::Watcher as _;
+pub use save::{CommitError, Move, NewText, Prepared, SaveError, prepare};
+
+mod save;
 
 /// A file as text. Lines end with `\n`, whatever the file uses.
 #[derive(Debug)]
@@ -135,7 +139,7 @@ pub fn read(path: &Path) -> Result<TextFile, ReadError> {
 
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Writes the text to a temporary file next to `path`, then renames it.
+/// Writes the text to a temporary file next to `path`, then puts it in place: a save of one file.
 ///
 /// `expected` is the state that the caller saw last. `None` means that there must be no file.
 /// To replace a newer state on purpose, read it first and pass its state: there is no way to write blindly.
@@ -143,6 +147,9 @@ pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// Keeps the permissions. If `path` is a symbolic link, writes to its target.
 /// After an error, the old file is whole and no temporary file stays.
 /// A file that the user cannot write gives [`WriteError::Io`], and the file stays as it is.
+///
+/// On APFS a change by another program up to the moment when the new file takes its place is never lost.
+/// A volume without swaps, such as exFAT or a network volume, loses a change in the last 0.03 ms for 100 KB.
 ///
 /// The watcher can report this write before `write` returns. Compare the file with the state
 /// that `write` returns, not with the state before it. Do not run two writes of one file at the same time.
@@ -152,72 +159,22 @@ pub fn write<'a>(
     format: Format,
     expected: Option<&DiskState>,
 ) -> Result<DiskState, WriteError> {
-    // Replace the target of a symbolic link, not the link. A new file has no target yet.
-    let path = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(err) => return Err(WriteError::Io(err)),
+    let file = NewText {
+        path: path.to_owned(),
+        text,
+        format,
+        expected: expected.cloned(),
     };
-    let folder = match path.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => folder,
-        _ => Path::new("."),
-    };
-
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".verstack-").suffix(".tmp");
-    // A new file gets the usual mode after the umask. For an existing file, the temporary file
-    // stays 0600 until it gets the mode of the old file.
-    #[cfg(unix)]
-    if expected.is_none() {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    // From here, each return with an error drops `temp`, and the drop deletes the file.
-    let temp = builder.tempfile_in(folder).map_err(WriteError::Io)?;
-    let state = write_text(temp.as_file(), text, format).map_err(WriteError::Io)?;
-    temp.as_file().sync_all().map_err(WriteError::Io)?;
-
-    match expected {
-        // The rename itself refuses an existing file, so nothing can come between. exFAT and FAT
-        // have neither this rename nor hard links, so there a new file fails with `Unsupported`.
-        // We accept this for now.
-        None => {
-            temp.persist_noclobber(&path).map_err(|err| {
-                if err.error.kind() == io::ErrorKind::AlreadyExists {
-                    WriteError::Changed
-                } else {
-                    WriteError::Io(err.error)
-                }
-            })?;
-        }
-        // The check is the last step before the rename. A change that another program makes
-        // after the check starts and before the rename ends is lost. This window is the time to
-        // read and hash the file, plus one `open`, one `fchmod` and one `rename`. On an M2 Pro,
-        // with the file in the page cache, the check takes 0.03 ms for 100 KB and 17 ms for
-        // `MAX_FILE_BYTES` in a release build, ten times more in a debug build.
-        Some(known) => {
-            let (DiskStatus::Same, Some(meta)) = compare(&path, known).map_err(WriteError::Io)?
-            else {
-                return Err(WriteError::Changed);
-            };
-            // The rename needs only the right to write the folder. Thus it would replace a file
-            // with mode 0444, or a file of root in the folder of the user.
-            File::options()
-                .write(true)
-                .open(&path)
-                .map_err(WriteError::Io)?;
-            let permissions = meta.permissions();
-            temp.as_file()
-                .set_permissions(permissions)
-                .map_err(WriteError::Io)?;
-            temp.persist(&path)
-                .map_err(|err| WriteError::Io(err.error))?;
-        }
-    }
-    // The rename is done. If the folder cannot sync, only a power loss can undo the rename,
-    // so this is not an error of the write.
-    let _ = File::open(folder).and_then(|folder| folder.sync_all());
-    Ok(state)
+    let prepared = prepare([file], []).map_err(|failed| failed.error)?;
+    // A text that the take-back kept in a temporary file is named in the error.
+    let mut states = prepared.commit().map_err(|failed| {
+        let kept = failed
+            .kept
+            .into_iter()
+            .find(|kept| matches!(kept.error, WriteError::Io(_)));
+        kept.map_or(failed.failed.error, |kept| kept.error)
+    })?;
+    Ok(states.remove(0))
 }
 
 fn write_text<'a>(
@@ -292,7 +249,10 @@ pub fn status(path: &Path, known: &DiskState) -> io::Result<DiskStatus> {
 }
 
 /// Also gives the metadata of the file, if it exists.
-fn compare(path: &Path, known: &DiskState) -> io::Result<(DiskStatus, Option<fs::Metadata>)> {
+pub(crate) fn compare(
+    path: &Path,
+    known: &DiskState,
+) -> io::Result<(DiskStatus, Option<fs::Metadata>)> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         // A folder above the file that became a file gives `NotADirectory`.

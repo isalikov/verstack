@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 notify.workspace = true
+# Swaps of two files. `tempfile` builds it with this feature already.
+rustix = { workspace = true, features = ["fs"] }
 tempfile.workspace = true
 
 [lints]

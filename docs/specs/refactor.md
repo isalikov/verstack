@@ -1,6 +1,6 @@
 # Refactoring: Reformat Code, Context Actions, Rename, one undo in all files
 
-State: in work. The lead accepted it on 2026-12-28, with one change in 5.2. Done: `lsp` runs rustfmt by 2.1 to 2.3. `language` has the type of a change (section 5). `lsp` gives context actions with their resolve and Rename as such changes, by sections 3.3, 4.5 and 6; it applies nothing. `refactor` and the interface do not exist yet.
+State: in work. The lead accepted it on 2026-12-28, with one change in 5.2. Done: `lsp` runs rustfmt by 2.1 to 2.3. `language` has the type of a change (section 5). `lsp` gives context actions with their resolve and Rename as such changes, by sections 3.3, 4.5 and 6; it applies nothing. `project` saves many files in the three phases of 5.2 and renames files and folders, with the take-back. `refactor` and the interface do not exist yet.
 
 Stage 2, step 6 of the [roadmap](../ROADMAP.md). The person formats a file, applies a quick fix or an assist, and renames a name in all files. Each change is one transaction (D7) and one undo step, also when it changes 100 files. This is the first step that changes files that the person does not see. So the main subject is the safety of the person's text.
 
@@ -226,17 +226,19 @@ All checks run first. If one fails for a row, the row cannot change (section 4.3
 Proposal: **a change writes its files at once, as a Save of exactly these files, and is all or nothing.**
 
 1. `refactor` computes the new text of each file from the snapshots of the documents, or from the text on disk. The documents do not change yet.
-2. **Phase 1.** For each changed file, `project` writes a temporary file in its folder and syncs it to the disk. An open document writes its full text, also earlier unsaved edits, as Save All does. A new file is written the same way.
+2. **Phase 1.** For each changed file, `project` writes a temporary file in its folder and syncs it to the disk: a plain `fsync` of each file, then one `F_FULLFSYNC` for each volume. git does the same with `core.fsyncMethod=batch`, and its documentation says that this is as safe as an `F_FULLFSYNC` of each file on APFS and HFS+ [GITFS]. The syncs of the folders in phase 3 work the same way. An open document writes its full text, also earlier unsaved edits, as Save All does. A new file is written the same way.
 3. **Phase 2.** `project` compares each file with the disk state that Verstack saw last (D9).
 4. **The documents.** On the UI thread, in one go, `refactor` checks the version of each open document again and applies the edits. All documents get the same step, so the step is one undo step in each of them. If the person typed during phases 1 and 2, a version differs: the temporary files go, nothing changes, and the hint says "The code changed. Try again."
-5. **Phase 3.** `project` renames each temporary file over its file, then syncs the folders. Then it does the file renames in the order of the change.
+5. **Phase 3.** `project` swaps each temporary file with its file in one step (`RENAME_SWAP`). The old file is then at the temporary path, and `project` compares it with the expected state again. If another program changed the file after phase 2, a second swap puts that change back, and the change fails. Then `project` syncs the folders and does the file renames in the order of the change. A rename never replaces a file or a folder (`RENAME_EXCL`).
 6. The tabs and documents of renamed files take the new paths. Places in the Back history and in Find results move with them.
 
-If a write fails in phase 1, or a file changed before phase 2, nothing changes, on disk or in memory. The temporary files go. The warning says: "Rename failed: cannot write m/f17.rs: permission denied. Nothing changed." If something fails in phase 3, Verstack takes back what it did, as Undo does, and says so. Most failures cannot happen here, because the checks of 5.1 ran first. A document with text that the person typed after point 4 keeps that text and the edits of the change, as unsaved changes, and the warning names it: Verstack never throws away typed text.
+If a write fails in phase 1, or a file changed before phase 2, nothing changes, on disk or in memory. The temporary files go. The warning says: "Rename failed: cannot write m/f17.rs: permission denied. Nothing changed." If something fails in phase 3, Verstack takes back what it did, as Undo does, and says so. `project` takes back its steps in the reverse order, with the same swaps and checks. A file that another program changed after its step keeps that change, and the failure names it. If a step back fails and the temporary file holds the text of another program, the temporary file stays, and the failure names it; a failed `write` names it in its error. Most failures cannot happen here, because the checks of 5.1 ran first. A document with text that the person typed after point 4 keeps that text and the edits of the change, as unsaved changes, and the warning names it: Verstack never throws away typed text.
 
 The order is a decision of the lead: a document changes only when all temporary files are on the disk. So the most likely failures need no take-back in memory.
 
-**What the disk can still show.** Each file is always whole: old or new. macOS cannot change 40 files at one moment. A power loss in phase 3 can leave some files new and some old; phase 3 takes milliseconds. A power loss in phase 1 can leave temporary files `.verstack-*.tmp`, and the files themselves stay old. Verstack does not repair this after a restart: git shows the state. The sync of 101 small files cost 292–301 ms on this Mac, because Rust syncs with `F_FULLFSYNC` on macOS [measured] [STD].
+**What the disk can still show.** Each file is always whole: old or new. macOS cannot change 40 files at one moment. A power loss in phase 3 can leave some files new and some old; phase 3 takes milliseconds. A crash or a power loss in phases 1 and 2 can leave temporary files `.verstack-*.tmp` with the new texts, and the files themselves stay old. In phase 3 the temporary files hold the old texts until the end. Verstack does not repair this after a restart: git shows the state. An `F_FULLFSYNC` of each of 101 small files cost 292–301 ms on this Mac, because Rust syncs so on macOS [measured] [STD]; one for each volume takes 40–66 ms for all of the save.
+
+**Volumes without swaps.** exFAT gives "not supported" for a swap. FAT on macOS answers a swap with success, but it replaces the second file with the first and the old file is gone [measured]. So `project` tries a swap on two temporary files of each volume that is not APFS (0.4–0.5 ms); any failure of this probe means "no swaps". APFS needs no probe, so a usual save makes one temporary file, as before. On a volume without swaps a change of more than one file is refused before anything changes. A save of one file works as before: the last check, then a plain rename, so a change in the last 0.03 ms is lost. On exFAT a new file and a rename are not possible at all, because it has no rename that refuses an existing target [measured].
 
 ### 5.3 Undo and Redo
 
@@ -357,6 +359,18 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a scratch w
 
 The safe write of 101 files of 1.8 KB took 292–301 ms with `F_FULLFSYNC`. Each write had a temporary file, a sync, a rename and a sync of the folder. With a plain `fsync` it took 19 ms, and without a sync 15 ms.
 
+The save of `project` (5.2), in a release build, with files of 1.8 KB:
+
+| Save | All | Where the time goes |
+|---|---|---|
+| 101 files in 1 or 10 folders | 38–66 ms | phases 1 and 2 15–23 ms; swaps and checks about 22 ms; the rest the syncs of the folders and the deletes of the old files |
+| 1,001 files in 1 or 10 folders | 0.40–1.15 s | phases 1 and 2 0.17–0.48 s; phase 3 0.22–0.67 s, of it swaps and checks 172–190 ms and deletes about 60 ms |
+| one file with `write` | 5.9 ms | one `F_FULLFSYNC` for the file and one for its folder, about 2.6 ms each |
+
+With an `F_FULLFSYNC` of each file, as Rust's `sync_all` does, 101 files took 291–307 ms and 1,001 files 2.9–3.2 s: phase 1 was nearly all of it.
+
+Other programs see a file that a swap saved as they saw a renamed one [measured]: the watcher of `project` reports the file, rust-analyzer with its own watcher finds a new function in it after 0.11 s, and chokidar 3 and 4 (with `fs.watch`) and `fs.watch` of a folder in Node report a change of the file. Only `fs.watch` of one file in Node gives the name of the temporary file in its event, because it follows the old file.
+
 ## Step 6 and later
 
 | Later | What the person loses |
@@ -439,4 +453,5 @@ The lead accepted all of them on 2026-12-28.
 - rust-analyzer 1.101.0, under https://github.com/rust-lang/rust/tree/1.101.0/src/tools/rust-analyzer/: [RAfmt] `crates/rust-analyzer/src/handlers/request.rs`, the run of rustfmt: folder, edition, range refusal, null on failures, diff; [RAca] the same file, code actions, resolve, the check of resource operations, and the comment on server edits; [RAren] the same file, rename and the work-around for `willRename`, and `crates/ide-db/src/rename.rs`; [RAproto] `crates/rust-analyzer/src/lsp/to_proto.rs`, workspace edits, file operations without options, annotations; [RAsc] `crates/ide-db/src/source_change.rs`, file operations: create, move file, move folder; [RAasst] `crates/ide-assists/src/lib.rs`; [RAext] `docs/book/src/contributing/lsp-extensions.md`; `crates/rust-analyzer/src/lsp/capabilities.rs`, the client capabilities that it reads; `crates/rust-analyzer/src/main_loop.rs`, format on its own thread, rename and code actions without retry, resolve with retry; `crates/toolchain/src/lib.rs`, how it finds rustfmt.
 - LSP 3.17 and 3.18: workspace edits, resource operations and their options, failure handling, change annotations, `workspace/applyEdit`: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/.
 - [STD] Rust 1.101.0 standard library, `library/std/src/sys/fs/unix.rs`: `File::sync_all` uses `F_FULLFSYNC` on Apple systems.
+- [GITFS] git-config documentation, `core.fsyncMethod`: "`batch` enables a mode that uses writeout-only flushes to stage multiple updates in the disk writeback cache and then does a single full fsync of a dummy file to trigger the disk cache flush at the end of the operation. … This mode is expected to be as safe as `fsync` on macOS for repos stored on HFS+ or APFS filesystems." https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsyncMethod
 - [LS] [language-server.md](language-server.md), sections 2, 4, 6 and 7. Also [navigation.md](navigation.md), [completion.md](completion.md), [window.md](window.md), [editor.md](editor.md), [actions.md](actions.md), [diagnostics.md](diagnostics.md).
