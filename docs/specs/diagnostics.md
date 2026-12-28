@@ -127,8 +127,8 @@ Users see what goes wrong: misplaced and old problems [Z31259]; a cargo problem 
 3. A refresh does not pull at once. It marks all open documents as old. 300 ms after the last edit or refresh, `lsp` pulls the old documents one at a time: the last edited first.
 4. One pull per document waits at a time. If a new pull is due, `lsp` cancels the old one.
 5. "Server cancelled" or "content modified": `lsp` keeps the old set and pulls again by rule 2 or 3. Another error: it keeps the old set and writes the log.
-6. While the state is Loading, `lsp` does not pull, and it holds the edits (language-server.md, section 4). A pull in that time waits until the indexing ends. Old sets stay. When loading ends, rust-analyzer sends a refresh, and rule 3 pulls all open documents.
-7. A set stays on the screen until a new answer replaces it. No edit clears a set.
+6. While the state is Loading, `lsp` does not pull, and it holds the edits (language-server.md, section 4). A pull in that time waits until the indexing ends. Old sets stay. An answer that arrives in that time is dropped, because it can be a false "no problems". When loading ends, the held edits go first, and 300 ms later `lsp` pulls all open documents, also without a refresh of the server.
+7. A set stays on the screen until a new answer replaces it. No edit clears a set. An answer belongs to the text that the server had when it got the question. `lsp` reads the positions with that text and moves them to the newest one. If it cannot, it drops the answer and pulls again.
 8. A closed document loses its native problems.
 9. In the state Ready, the pull after an edit replaces the ping of language-server.md section 3.
 
