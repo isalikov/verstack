@@ -149,6 +149,17 @@ impl Tree {
         &self.rows
     }
 
+    /// The paths in the tree of the file at a real path: the path itself, and its paths behind links.
+    pub fn paths_of(&self, real: &Path) -> Vec<PathBuf> {
+        let mut paths = vec![real.to_path_buf()];
+        for (link, trees) in &self.links {
+            if let Ok(rest) = real.strip_prefix(link) {
+                paths.extend(trees.iter().map(|tree| tree.join(rest)));
+            }
+        }
+        paths
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
         self.selected_ix
     }

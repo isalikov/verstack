@@ -1,20 +1,24 @@
-//! The close of a tab, of a window and of Verstack, with questions Q2 and Q3: section 5.4, cases 9 to 11, of
-//! `docs/specs/window.md`. Each path closes only documents without unsaved changes, and asks about the others
-//! (rule 10). It asks the document after its save, not a list of cases. The close of a tab closes its document
-//! only if no other view of the document stays (section 4).
+//! The close of tabs, of a window and of Verstack, with the save question, Q2 and Q3: section 5.4, cases 9 to 12, of
+//! `docs/specs/window.md`. No path saves without the person (principle 5 of `docs/PRODUCT.md`). Each path closes only
+//! documents without unsaved changes, and asks about the others (rule 10). It asks the document, not a list of
+//! cases. The close of a tab closes its document only if no other view of the document stays (section 4).
 //!
 //! The rule of each path (rule 13): the check "no unsaved changes" and the act that closes are in one update, with
 //! no await between them. Between two updates the person can type, an open can give the file again, a file can
 //! open, and another view can close. The count of the other views is a part of the check. A question shows in the
 //! update of its check, from the same state that the answer is compared with later.
 //!
-//! A window shows one native question at a time, and the others wait for their turn in [`Questions`]. A path
-//! saves again when its turn comes, because the state can change while it waits. An answer fits only the state
-//! that its question showed (rule 11): if the state changed before the answer, the path saves and asks again.
+//! A window shows one native question at a time, and the others wait for their turn in [`Questions`]. A path checks
+//! again when its turn comes, because the state can change while it waits. An answer fits only the state that its
+//! question showed (rule 11): if the state changed before the answer, the path asks again.
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use futures::{FutureExt as _, channel::oneshot};
+use futures::{
+    FutureExt as _,
+    channel::oneshot,
+    future::{self, LocalBoxFuture},
+};
 use gpui_kit::*;
 use verstack_text::Version;
 
@@ -83,135 +87,151 @@ impl Drop for Turn {
 }
 
 /// Closes tabs: ⌘W, the close button, a middle click, Close Others, Close All, and Close Tab of banner B2. A tab
-/// from an old frame that is no longer in the window is skipped.
+/// from an old frame that is no longer in the window is skipped. A tab whose document another view shows goes at
+/// once. The documents of the other tabs close when they have no unsaved changes; one question asks about the rest.
 pub fn close_tabs(
     workspace: &mut Workspace,
     tabs: Vec<Entity<Tab>>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let mut closing = Vec::new();
     for tab in tabs {
-        if workspace.has_tab(&tab) {
-            close_tab(workspace, tab, window, cx);
+        if !workspace.has_tab(&tab) || tab.read(cx).closing {
+            continue;
+        }
+        match tab.read(cx).file().cloned() {
+            // Message B4 has no document.
+            None => workspace.remove_tab(&tab, window, cx),
+            Some(_) if workspace.has_other_view(&tab, cx) => workspace.remove_tab(&tab, window, cx),
+            Some(file) => {
+                tab.update(cx, |tab, _| tab.closing = true);
+                closing.push((tab, file));
+            }
         }
     }
-}
-
-/// The next step of a close, decided in the update of its check.
-enum Step<S> {
-    Closed,
-    /// An open of the file stopped the close, or the person chose Cancel.
-    Keep,
-    /// Nothing blocks the save; the person typed during it.
-    SaveAgain,
-    /// A question is necessary: wait for the turn, then save again.
-    Turn,
-    Ask(S, oneshot::Receiver<usize>),
-}
-
-/// Case 9. If another view of the document stays, removes the tab at once. Else saves the document, then removes
-/// the tab, or asks Q2 if the document still has unsaved changes. An open that shows the tab again keeps it.
-fn close_tab(
-    workspace: &mut Workspace,
-    tab: Entity<Tab>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    if tab.read(cx).closing {
+    if closing.is_empty() {
         return;
     }
-    let Some(file) = tab.read(cx).file().cloned() else {
-        // Message B4 has no document.
-        workspace.remove_tab(&tab, window, cx);
-        return;
-    };
-    if workspace.has_other_view(&tab, cx) {
-        workspace.remove_tab(&tab, window, cx);
-        return;
-    }
-    tab.update(cx, |tab, _| tab.closing = true);
     let documents = workspace.documents.clone();
     let questions = workspace.questions.clone();
-    let mut save = documents.update(cx, |documents, cx| documents.close(&file, cx));
+    let files: Vec<_> = closing.iter().map(|(_, file)| file.clone()).collect();
+    let wait = documents.update(cx, |documents, cx| documents.close(&files, cx));
     cx.spawn_in(window, async move |this, cx| -> Option<()> {
+        let mut wait = wait.boxed_local();
         let mut turn = None;
+        let mut saving = false;
         loop {
-            save.await;
+            wait.await;
+            wait = future::ready(()).boxed_local();
             let step = this
                 .update_in(cx, |this, window, cx| {
-                    if let Some(step) = view_step(this, &tab, window, cx) {
-                        return step;
-                    }
-                    match documents.update(cx, |documents, cx| documents.finish_close(&file, cx)) {
-                        Ok(true) => {
-                            this.remove_views(&file, window, cx);
-                            Step::Closed
+                    // Case 9 for each tab, in the update of its check (rule 13).
+                    closing.retain(|(tab, file)| {
+                        if view_step(this, tab, window, cx).is_some() {
+                            return false;
                         }
-                        Ok(false) => Step::Keep,
-                        Err(Reason::ChangedDuringSave) => Step::SaveAgain,
-                        Err(_) if turn.is_none() => Step::Turn,
-                        Err(reason) => {
-                            let name = file.read(cx).name();
-                            let answer = window.prompt(
-                                PromptLevel::Warning,
-                                &format!("Close “{name}” and lose your changes?"),
-                                Some(&q2_detail(&reason)),
-                                &["Cancel", "Close and Lose Changes"],
-                                cx,
-                            );
-                            Step::Ask((reason, now(&file, cx)), answer)
+                        match documents.update(cx, |documents, cx| documents.finish_close(file, cx))
+                        {
+                            Ok(true) => this.remove_views(file, window, cx),
+                            Ok(false) => tab.update(cx, |tab, _| tab.closing = false),
+                            Err(_) => return true,
                         }
+                        false
+                    });
+                    let shown = shown(closing.iter().map(|(_, file)| file), cx);
+                    if shown.is_empty() {
+                        return Step::Closed;
                     }
+                    if saving
+                        && shown
+                            .iter()
+                            .any(|(_, reason, _)| *reason == Reason::Modified)
+                    {
+                        return Step::SaveAgain;
+                    }
+                    if turn.is_none() {
+                        return Step::Turn;
+                    }
+                    let save = !saving && shown.iter().any(|(_, reason, _)| savable(reason));
+                    let answer = ask(save, None, &shown, window, cx);
+                    Step::Ask((save, shown), answer)
                 })
                 .ok()?;
-            match step {
+            let ((save, shown), answer) = match step {
                 Step::Closed => return None,
-                Step::Keep => return keep(&tab, cx),
-                Step::SaveAgain => {}
-                Step::Turn => turn = Some(questions.turn().await),
-                Step::Ask(shown, answer) => {
-                    if answer.await != Ok(1) {
-                        return keep(&tab, cx);
+                Step::Keep => return None,
+                Step::SaveAgain => {
+                    wait = save_files(&documents, &closing, cx);
+                    continue;
+                }
+                Step::Turn => {
+                    turn = Some(questions.turn().await);
+                    continue;
+                }
+                Step::Ask(shown, answer) => (shown, answer),
+            };
+            match choice(save, answer.await) {
+                Choice::Save => {
+                    saving = true;
+                    wait = save_files(&documents, &closing, cx);
+                }
+                Choice::Cancel => {
+                    for (tab, _) in &closing {
+                        tab.update(cx, |tab, _| tab.closing = false);
                     }
-                    let step: Step<()> = this
+                    return None;
+                }
+                Choice::Lose => {
+                    let lost = this
                         .update_in(cx, |this, window, cx| {
-                            if let Some(step) = view_step(this, &tab, window, cx) {
-                                return step;
+                            // Rule 11: the answer fits only the state that the question showed.
+                            closing.retain(|(tab, _)| view_step(this, tab, window, cx).is_none());
+                            if self::shown(closing.iter().map(|(_, file)| file), cx) != shown {
+                                return false;
                             }
-                            let state = file.read(cx).unsaved(cx);
-                            if state.map(|reason| (reason, now(&file, cx))) != Some(shown) {
-                                return Step::SaveAgain;
+                            for (tab, file) in closing.drain(..) {
+                                if documents
+                                    .update(cx, |documents, cx| documents.discard(&file, cx))
+                                {
+                                    this.remove_views(&file, window, cx);
+                                } else {
+                                    tab.update(cx, |tab, _| tab.closing = false);
+                                }
                             }
-                            if !documents.update(cx, |documents, cx| documents.discard(&file, cx)) {
-                                return Step::Keep;
-                            }
-                            this.remove_views(&file, window, cx);
-                            Step::Closed
+                            true
                         })
                         .ok()?;
-                    match step {
-                        Step::Closed => return None,
-                        Step::SaveAgain => {}
-                        _ => return keep(&tab, cx),
+                    if lost {
+                        return None;
                     }
                 }
             }
-            save = documents.update(cx, |documents, cx| {
-                documents.save(std::slice::from_ref(&file), cx)
-            });
         }
     })
     .detach();
 }
 
+/// The next step of a close, decided in the update of its check.
+enum Step<S> {
+    Closed,
+    /// An open of the file stopped the close.
+    Keep,
+    /// The person chose to save, and typed during the save.
+    SaveAgain,
+    /// A question is necessary: wait for the turn, then check again.
+    Turn,
+    Ask(S, oneshot::Receiver<usize>),
+}
+
 /// The step that the views alone decide, before the document is asked: the tab is gone with its document, an open
 /// showed it again, or another view stays and the tab goes without its document. `None`: the close goes on.
-fn view_step<S>(
+fn view_step(
     workspace: &mut Workspace,
     tab: &Entity<Tab>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> Option<Step<S>> {
+) -> Option<Step<()>> {
     if !workspace.has_tab(tab) {
         return Some(Step::Closed);
     }
@@ -225,10 +245,18 @@ fn view_step<S>(
     None
 }
 
-/// Ends a close that keeps the tab.
-fn keep(tab: &Entity<Tab>, cx: &mut AsyncWindowContext) -> Option<()> {
-    tab.update(cx, |tab, _| tab.closing = false);
-    None
+/// Saves the documents of the tabs that still close, on the answer of the person.
+fn save_files(
+    documents: &Entity<Documents>,
+    closing: &[(Entity<Tab>, Entity<OpenFile>)],
+    cx: &mut AsyncWindowContext,
+) -> LocalBoxFuture<'static, ()> {
+    let files: Vec<_> = closing.iter().map(|(_, file)| file.clone()).collect();
+    let save = documents.update(cx, |documents, cx| documents.save(&files, cx));
+    async move {
+        save.await;
+    }
+    .boxed_local()
 }
 
 /// What the person ends. It gives the words of Q3.
@@ -238,9 +266,9 @@ pub enum Ending {
     Quit,
 }
 
-/// Case 10: ⌘⇧W and the close button of the window. Saves all documents, then closes the window, or asks Q3 if
-/// documents still have unsaved changes. `workspace.closing` then tells whether the window closed. A second request
-/// while one runs does nothing.
+/// Cases 10 to 12: ⌘⇧W, the close button of the window, and a quit. Closes the window if no document has unsaved
+/// changes, else asks once about all of them. `workspace.closing` then tells whether the window closed. A second
+/// request while one runs does nothing.
 pub fn close_window(
     workspace: &mut Workspace,
     ending: Ending,
@@ -273,11 +301,24 @@ async fn ask_window(
     cx: &mut AsyncWindowContext,
 ) -> Option<bool> {
     let _turn = questions.turn().await;
+    let save_all = |cx: &mut AsyncWindowContext| {
+        let save = documents.update(cx, |documents, cx| documents.save_all(cx));
+        async move {
+            save.await;
+        }
+        .boxed_local()
+    };
+    // A save that the person started before ends first, so ⌘S and then ⌘Q at once ask nothing.
+    let mut wait = documents
+        .update(cx, |documents, cx| {
+            let files = documents.files().to_vec();
+            documents.wait_for_saves(&files, cx)
+        })
+        .boxed_local();
+    let mut saving = false;
     loop {
-        // Documents::save also waits for the saves that run.
-        documents
-            .update(cx, |documents, cx| documents.save_all(cx))
-            .await;
+        wait.await;
+        wait = future::ready(()).boxed_local();
         let step = this
             .update_in(cx, |this, window, cx| {
                 let shown = state(documents, cx);
@@ -285,60 +326,68 @@ async fn ask_window(
                     this.remove_window(ending, window, cx);
                     return Step::Closed;
                 }
-                if shown
-                    .iter()
-                    .any(|(_, reason, _)| *reason == Reason::ChangedDuringSave)
+                if saving
+                    && shown
+                        .iter()
+                        .any(|(_, reason, _)| *reason == Reason::Modified)
                 {
                     return Step::SaveAgain;
                 }
                 window.activate_window();
-                let names: Vec<_> = shown
-                    .iter()
-                    .map(|(file, reason, _)| (file.read(cx).name(), reason.clone()))
-                    .collect();
-                let (message, button) = q3(ending, shown.len());
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    &message,
-                    Some(&q3_detail(&names)),
-                    &["Cancel", button],
-                    cx,
-                );
-                Step::Ask(shown, answer)
+                let save = !saving && shown.iter().any(|(_, reason, _)| savable(reason));
+                let answer = ask(save, Some(ending), &shown, window, cx);
+                Step::Ask((save, shown), answer)
             })
             .ok()?;
-        let (shown, answer) = match step {
+        let ((save, shown), answer) = match step {
             Step::Closed => return Some(true),
             Step::Ask(shown, answer) => (shown, answer),
-            _ => continue,
+            _ => {
+                wait = save_all(cx);
+                continue;
+            }
         };
-        let answer = answer.await;
-        let closed = this
-            .update_in(cx, |this, window, cx| {
-                if answer != Ok(1) {
-                    // ⎋: the tab of the first file becomes active.
-                    this.activate_file(&shown[0].0, window, cx);
-                    return Some(false);
+        match choice(save, answer.await) {
+            Choice::Save => {
+                saving = true;
+                wait = save_all(cx);
+            }
+            Choice::Cancel => {
+                // ⎋: the tab of the first file becomes active.
+                this.update_in(cx, |this, window, cx| {
+                    this.activate_file(&shown[0].0, window, cx)
+                })
+                .ok()?;
+                return Some(false);
+            }
+            Choice::Lose => {
+                let closed = this
+                    .update_in(cx, |this, window, cx| {
+                        // Rule 11: the answer fits only the state that the question showed.
+                        if state(documents, cx) != shown {
+                            return false;
+                        }
+                        this.remove_window(ending, window, cx);
+                        true
+                    })
+                    .ok()?;
+                if closed {
+                    return Some(true);
                 }
-                if state(documents, cx) != shown {
-                    return None;
-                }
-                this.remove_window(ending, window, cx);
-                Some(true)
-            })
-            .ok()?;
-        if let Some(closed) = closed {
-            return Some(closed);
+            }
         }
     }
 }
 
 /// The documents with unsaved changes, with their reasons and versions: what a question shows.
-fn state(documents: &Entity<Documents>, cx: &App) -> Vec<(Entity<OpenFile>, Reason, Version)> {
-    documents
-        .read(cx)
-        .files()
-        .iter()
+type Shown = Vec<(Entity<OpenFile>, Reason, Version)>;
+
+fn state(documents: &Entity<Documents>, cx: &App) -> Shown {
+    shown(documents.read(cx).files().iter(), cx)
+}
+
+fn shown<'a>(files: impl Iterator<Item = &'a Entity<OpenFile>>, cx: &App) -> Shown {
+    files
         .filter_map(|file| {
             let reason = file.read(cx).unsaved(cx)?;
             Some((file.clone(), reason, now(file, cx)))
@@ -348,6 +397,77 @@ fn state(documents: &Entity<Documents>, cx: &App) -> Vec<(Entity<OpenFile>, Reas
 
 fn now(file: &Entity<OpenFile>, cx: &App) -> Version {
     file.read(cx).buffer().read(cx).document().version()
+}
+
+/// A save can help: nothing blocks it, or the last write failed and can work now.
+fn savable(reason: &Reason) -> bool {
+    matches!(reason, Reason::Modified | Reason::CannotSave(_))
+}
+
+/// The answer of the person.
+enum Choice {
+    Save,
+    Lose,
+    Cancel,
+}
+
+/// The answer to the question of [`ask`].
+fn choice(save: bool, answer: Result<usize, oneshot::Canceled>) -> Choice {
+    match (save, answer) {
+        (true, Ok(0)) => Choice::Save,
+        (true, Ok(1)) | (false, Ok(1)) => Choice::Lose,
+        _ => Choice::Cancel,
+    }
+}
+
+/// The question about the documents that a close would lose. With `save`, at least one of them can be saved:
+/// Save (⏎), Don't Save, Cancel (⎋), as in macOS programs. Else a save cannot help, and question Q2 or Q3 tells why:
+/// Cancel (⏎ and ⎋), and the button that loses the changes. `ending` is `None` for tabs.
+fn ask(
+    save: bool,
+    ending: Option<Ending>,
+    shown: &Shown,
+    window: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<usize> {
+    let names: Vec<_> = (shown.iter())
+        .map(|(file, reason, _)| (file.read(cx).name(), reason.clone()))
+        .collect();
+    let (message, detail, buttons) = match (save, &names[..]) {
+        (true, [(name, _)]) => (
+            format!("Do you want to save the changes you made to “{name}”?"),
+            LOST.to_owned(),
+            vec!["Save", "Don't Save", "Cancel"],
+        ),
+        (true, _) => (
+            format!(
+                "Do you want to save the changes you made to {}?",
+                files(names.len())
+            ),
+            format!("{}\n\n{LOST}", list(&names)),
+            vec!["Save All", "Don't Save", "Cancel"],
+        ),
+        (false, [(name, reason)]) if ending.is_none() => (
+            format!("Close “{name}” and lose your changes?"),
+            q2_detail(reason),
+            vec!["Cancel", "Close and Lose Changes"],
+        ),
+        (false, _) => {
+            let (message, button) = q3(ending, names.len());
+            (message, list(&names), vec!["Cancel", button])
+        }
+    };
+    window.prompt(PromptLevel::Warning, &message, Some(&detail), &buttons, cx)
+}
+
+/// The second line of the save question.
+const LOST: &str = "If you don't save, your changes are lost.";
+
+fn files(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        count => format!("{count} files"),
+    }
 }
 
 /// Case 11: ⌘Q closes the windows one after another, as ⌘⇧W does, with the words of a quit. The first Cancel stops
@@ -398,30 +518,31 @@ fn q2_detail(reason: &Reason) -> String {
         Reason::ReadOnly => "The file is read-only.".into(),
         Reason::Unreadable(reason) => format!("Verstack cannot read the file on disk: {reason}."),
         Reason::CannotSave(reason) => format!("Verstack cannot save it: {reason}."),
-        // The paths save again instead of asking.
-        Reason::ChangedDuringSave => "You typed during the save.".into(),
+        // A save can help, so the save question asks instead.
+        Reason::Modified => "The file has unsaved changes.".into(),
     }
 }
 
-fn q3(ending: Ending, files: usize) -> (String, &'static str) {
-    let files = match files {
-        1 => "1 file".to_owned(),
-        files => format!("{files} files"),
-    };
+fn q3(ending: Option<Ending>, count: usize) -> (String, &'static str) {
+    let files = files(count);
     match ending {
-        Ending::Window => (
+        None => (
+            format!("Close the tabs and lose changes in {files}?"),
+            "Close and Lose Changes",
+        ),
+        Some(Ending::Window) => (
             format!("Close the window and lose changes in {files}?"),
             "Close and Lose Changes",
         ),
-        Ending::Quit => (
+        Some(Ending::Quit) => (
             format!("Quit Verstack and lose changes in {files}?"),
             "Quit and Lose Changes",
         ),
     }
 }
 
-/// One line for each file, at most 10.
-fn q3_detail(files: &[(String, Reason)]) -> String {
+/// One line for each file, at most 10. A file that a save can help has only its name.
+fn list(files: &[(String, Reason)]) -> String {
     const SHOWN: usize = 10;
     let mut lines: Vec<String> = files
         .iter()
@@ -433,7 +554,7 @@ fn q3_detail(files: &[(String, Reason)]) -> String {
                 Reason::ReadOnly => "read-only".to_owned(),
                 Reason::Unreadable(reason) => format!("cannot read, {reason}"),
                 Reason::CannotSave(reason) => format!("cannot save, {reason}"),
-                Reason::ChangedDuringSave => "typed during the save".to_owned(),
+                Reason::Modified => return name.clone(),
             };
             format!("{name}: {reason}")
         })

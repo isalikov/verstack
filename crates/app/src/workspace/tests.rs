@@ -56,10 +56,12 @@ fn check_all(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Rule 10 of section 5.4: no path closes a document with unsaved text without a question. The mistakes that lose
-/// text: a close path that does not ask, an answer that closes a document that an open gave back, an answer that
-/// no longer fits the state (rule 11), and a tab or an index from an old frame that brings back a closed tab without
-/// its document, or crashes.
+/// Rule 10 of section 5.4: no path closes a document with unsaved text without a question, and no path saves without
+/// the person (principle 5 of `docs/PRODUCT.md`). The mistakes that lose or write text: a save when the window stops
+/// being active, a close path that does not ask or that saves, Don't Save that writes, Cancel that closes, one
+/// question for each of many tabs, an answer that closes a document that an open gave back, an answer that no longer
+/// fits the state (rule 11), and a tab or an index from an old frame that brings back a closed tab without its
+/// document, or crashes.
 #[test]
 fn closes_lose_no_text_without_a_question() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,8 +102,15 @@ fn closes_lose_no_text_without_a_question() {
         cx.run_until_parked();
     };
 
-    // ⌘W in a conflict asks; a second ⌘W while the question is open asks nothing more; Cancel keeps the text.
+    // A window that stops being active writes nothing.
     cx.simulate_input("x");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(fs::read(&a).unwrap(), b"one\n");
+
+    // ⌘W in a conflict asks; a second ⌘W while the question is open asks nothing more; Cancel keeps the text.
     fs::write(&a, "two\n").unwrap();
     check(cx);
     cx.dispatch_action(CloseTab);
@@ -150,7 +159,7 @@ fn closes_lose_no_text_without_a_question() {
     assert_eq!(text("a.txt", cx), "xone\n");
 
     // The question was about a deleted file, but the file came back with the content seen last (case 6). The answer
-    // no longer fits: the close saves the text instead of losing it.
+    // no longer fits: the close asks again, now whether to save, and Save writes the text.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open(b.clone(), true, false, None, window, cx)
     });
@@ -176,6 +185,7 @@ fn closes_lose_no_text_without_a_question() {
     fs::write(&b, "b\n").unwrap();
     check(cx);
     answer("Close and Lose Changes", cx);
+    answer("Save", cx);
     assert_eq!(tabs(cx), ["a.txt"]);
     assert_eq!(fs::read(&b).unwrap(), b"yb\n");
 
@@ -208,6 +218,7 @@ fn closes_lose_no_text_without_a_question() {
     cx.simulate_input("z");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     cx.dispatch_action(CloseTab);
+    answer("Save", cx);
     answer("Close and Lose Changes", cx);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
@@ -217,6 +228,42 @@ fn closes_lose_no_text_without_a_question() {
     assert_eq!(
         (tabs(cx), fs::read(&c).unwrap()),
         (vec!["a.txt".to_owned()], b"c\n".to_vec())
+    );
+
+    // A close of two tabs asks once about both. Cancel keeps their text; Don't Save closes them, and the disk stays as
+    // it was.
+    let (d, e) = (dir.path().join("d.txt"), dir.path().join("e.txt"));
+    let mut closed = Vec::new();
+    for path in [&d, &e] {
+        fs::write(path, "d\n").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open(path.clone(), true, false, None, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("w");
+        closed.extend(workspace.read_with(cx, |workspace, _| workspace.active().cloned()));
+    }
+    let close_two = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            close::close_tabs(workspace, closed.clone(), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    close_two(cx);
+    answer("Cancel", cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(tabs(cx), ["a.txt", "d.txt", "e.txt"]);
+    assert_eq!(
+        (text("d.txt", cx), text("e.txt", cx)),
+        ("wd\n".into(), "wd\n".into())
+    );
+    close_two(cx);
+    answer("Don't Save", cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(tabs(cx), ["a.txt"]);
+    assert_eq!(
+        (fs::read(&d).unwrap(), fs::read(&e).unwrap()),
+        (b"d\n".to_vec(), b"d\n".to_vec())
     );
 
     // The close button of the window asks Q3; Cancel keeps the window.
@@ -264,8 +311,9 @@ fn a_letter_typed_during_a_close_is_not_lost() {
     }
 }
 
-/// Starts the close, types a letter after `step` steps of the executor, answers "Close and Lose Changes" to each
-/// question, and gives the text and the disk of the file with the letter. `None` if the close ended earlier.
+/// Starts the close, types a letter after `step` steps of the executor, answers Save to the save question and "Close
+/// and Lose Changes" to Q2 and Q3, and gives the text and the disk of the file with the letter. `None` if the close
+/// ended earlier.
 fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
@@ -309,10 +357,15 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
     cx.update(|window, cx| window.dispatch_keystroke(Keystroke::parse("y").unwrap(), cx));
     cx.run_until_parked();
     for _ in 0..3 {
-        if !cx.has_pending_prompt() {
+        let Some((question, _)) = cx.pending_prompt() else {
             break;
-        }
-        cx.simulate_prompt_answer("Close and Lose Changes");
+        };
+        let button = match question {
+            _ if !question.starts_with("Do you want to save") => "Close and Lose Changes",
+            _ if question.ends_with("files?") => "Save All",
+            _ => "Save",
+        };
+        cx.simulate_prompt_answer(button);
         cx.run_until_parked();
     }
     let closed = match close {
@@ -505,6 +558,8 @@ fn a_preview_tells_the_services_only_what_they_know() {
         let tab = workspace.active().unwrap().clone();
         close::close_tabs(workspace, vec![tab], window, cx)
     });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Don't Save");
     cx.run_until_parked();
     assert_eq!(calls(&d).last(), Some(&close));
     assert_eq!(calls(&d).iter().filter(|call| **call == close).count(), 1);
@@ -705,9 +760,9 @@ fn the_trust_question_waits_for_its_turn_and_trusts_the_chosen_folder() {
     assert_eq!(trusted, format!("{}\n", parent.display()));
 }
 
-/// ⌘Q while the trust question is open, with a change that Verstack cannot save. Mistakes: Q3 shows while the trust
-/// question is open, and a window shows only one; Q3 does not come after the answer, so the quit hangs; the quit
-/// writes the file or leaves the window.
+/// ⌘Q while the trust question is open, with a change that Verstack cannot save. Mistakes: the save question shows
+/// while the trust question is open, and a window shows only one; it does not come after the answer, so the quit
+/// hangs; a failed save quits without Q3; the quit writes the file or leaves the window.
 #[test]
 fn a_quit_waits_for_the_trust_question_and_then_asks_about_lost_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -754,8 +809,10 @@ fn a_quit_waits_for_the_trust_question_and_then_asks_about_lost_changes() {
     cx.simulate_prompt_answer("Safe Mode");
     assert!(
         !cx.has_pending_prompt(),
-        "Q3 showed during the trust question"
+        "the save question showed during the trust question"
     );
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
     assert_eq!(
         question(cx).as_deref(),

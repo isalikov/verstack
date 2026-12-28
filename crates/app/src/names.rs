@@ -16,7 +16,7 @@ use crate::tool_window::OpenInRightSplit;
 use crate::workspace::{
     ActivateFindToolWindow, ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseAllTabs,
     CloseOtherTabs, CloseTab, CloseWindow, HideActiveToolWindow, JumpToLastToolWindow, New,
-    NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn,
+    NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk, Save, SaveAll, SelectIn,
     SelectNextTab, SelectPreviousTab, ShowMinimap, SplitDown, SplitRight,
 };
 
@@ -89,7 +89,8 @@ pub fn table() -> Vec<Name> {
         // Open… has no key: ⌘O is Go to Class in the JetBrains keymap (decision 2 of window.md).
         menu("File", "New…", New),
         menu("File", "Open…", Open),
-        menu("File", "Save All", SaveAll).separated(),
+        menu("File", "Save", Save).separated(),
+        menu("File", "Save All", SaveAll),
         menu("File", "Reload All from Disk", ReloadAllFromDisk),
         menu("File", "Trust Project…", TrustProject).separated(),
         menu("File", "Close Tab", CloseTab)

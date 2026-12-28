@@ -52,6 +52,7 @@ gpui_kit::actions!(
         CloseWindow,
         SelectNextTab,
         SelectPreviousTab,
+        Save,
         SaveAll,
         SplitRight,
         SplitDown,
@@ -186,7 +187,8 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.set_style(&style, cx));
                 }
             }),
-            // Section 5.2: save when the window stops being active, check when it becomes active.
+            // Section 5.2: check when the window becomes active. Only the person saves, so nothing happens when it
+            // stops being active.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.documents
@@ -194,10 +196,6 @@ impl Workspace {
                     if this.root.is_some() {
                         this.check_root(cx);
                     }
-                } else {
-                    this.documents
-                        .update(cx, |documents, cx| documents.save_all(cx))
-                        .detach();
                 }
             }),
         ];
@@ -212,6 +210,10 @@ impl Workspace {
         });
 
         let documents = cx.new(|_| Documents::default());
+        // The dots of unsaved files come from the documents, also of files without a tab.
+        subscriptions.push(cx.observe_in(&documents, window, |this, _, window, cx| {
+            this.file_changed(window, cx)
+        }));
         let workspace = cx.entity().downgrade();
         let problems = cx.new(|cx| ProblemsWindow::new(documents.clone(), workspace.clone(), cx));
         subscriptions.push(cx.subscribe_in(
@@ -1298,7 +1300,7 @@ impl Workspace {
         }
     }
 
-    /// A file or a tab changed: the marks, the dot of the close button, message N1.
+    /// A file or a tab changed: the marks, the dots of the close button and of the tree, message N1.
     fn file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A preview tab with unsaved changes stays (3.1).
         let edited: Vec<_> = (self.layout.tabs())
@@ -1308,13 +1310,15 @@ impl Workspace {
         for tab in edited {
             tab.update(cx, |tab, cx| tab.keep(cx));
         }
-        let files: Vec<_> = self
-            .layout
-            .tabs()
-            .filter_map(|tab| tab.read(cx).file().cloned())
+        let files = self.documents.read(cx).files().to_vec();
+        let unsaved: Vec<_> = (files.iter())
+            .filter(|file| file.read(cx).state(cx).modified)
+            .map(|file| file.read(cx).real().to_path_buf())
             .collect();
-        let edited = files.iter().any(|file| file.read(cx).state(cx).modified);
-        window.set_window_edited(edited);
+        window.set_window_edited(!unsaved.is_empty());
+        if let Some(tool_window) = &self.tool_window {
+            tool_window.update(cx, |tool_window, cx| tool_window.set_unsaved(unsaved, cx));
+        }
         for file in files {
             let id = file.entity_id();
             let Some(error) = file.read(cx).state(cx).save_error else {
@@ -1323,7 +1327,7 @@ impl Workspace {
                 }
                 continue;
             };
-            // N1 shows once, until a save of the file works or the person presses ⌘S.
+            // N1 shows once, until a save of the file works or the person saves it again.
             if !self.cannot_save.insert(id) {
                 continue;
             }
@@ -1368,16 +1372,36 @@ impl Workspace {
         .detach();
     }
 
-    /// ⌘S: saves all documents. Message N2 names the files that a change on disk blocks, and N1
-    /// shows again for the files that cannot be saved.
+    /// Save ⌘S: saves the document of the active tab.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = self.active().and_then(|tab| tab.read(cx).file().cloned()) {
+            self.save_files(vec![file], window, cx);
+        }
+    }
+
+    /// Save All ⌥⌘S: saves all documents of the window, also the ones without a tab.
     fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for id in self.cannot_save.drain() {
-            window.remove_notification1::<CannotSave>(("n1", id), cx);
+        let files = self.documents.read(cx).files().to_vec();
+        self.save_files(files, window, cx);
+    }
+
+    /// Message N2 names the files that a change on disk blocks, and N1 shows again for the files that cannot be
+    /// saved.
+    fn save_files(
+        &mut self,
+        files: Vec<Entity<OpenFile>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for file in &files {
+            if self.cannot_save.remove(&file.entity_id()) {
+                window.remove_notification1::<CannotSave>(("n1", file.entity_id()), cx);
+            }
         }
         window.remove_notification::<NotSaved>(cx);
         let save = self
             .documents
-            .update(cx, |documents, cx| documents.save_all(cx));
+            .update(cx, |documents, cx| documents.save(&files, cx));
         cx.spawn_in(window, async move |this, cx| {
             let unsaved = save.await;
             this.update_in(cx, |this, window, cx| {
@@ -1402,8 +1426,8 @@ impl Workspace {
                     Reason::Unreadable(_) => {
                         format!("“{name}” changed on disk, and Verstack cannot read it")
                     }
-                    // N1 tells about these, and a typed letter goes with the next save.
-                    Reason::CannotSave(_) | Reason::ChangedDuringSave => return None,
+                    // N1 tells about these, and a letter typed during the save waits for the next save.
+                    Reason::CannotSave(_) | Reason::Modified => return None,
                 };
                 Some((unsaved.file, why))
             })
@@ -1809,6 +1833,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 close::close_window(this, Ending::Window, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
             .on_action(
                 cx.listener(|this, _: &FindAction, window, cx| find_action::open(this, window, cx)),

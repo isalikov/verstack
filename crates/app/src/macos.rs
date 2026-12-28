@@ -1,6 +1,7 @@
 //! Quit in the Dock menu, a log out and a shut down send the Apple event "quit". AppKit answers it with
-//! `terminate:`, and GPUI then gives Verstack 200 ms without a save. Verstack answers it as ⌘Q instead: with saves,
-//! questions and the ends of the servers. A log out then waits for Verstack, or macOS says that Verstack stopped it.
+//! `terminate:`, and GPUI then gives Verstack 200 ms without a question. Verstack answers it as ⌘Q instead: with the
+//! questions about unsaved text and the ends of the servers. A log out then waits for Verstack, or macOS says that
+//! Verstack stopped it.
 #![expect(
     unsafe_code,
     reason = "AppKit has no safe interface for the handler of an Apple event"

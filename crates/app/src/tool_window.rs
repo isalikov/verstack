@@ -56,6 +56,8 @@ pub struct ToolWindow {
     /// The project folder is not on disk now.
     gone: bool,
     scroll: UniformListScrollHandle,
+    /// The real paths of the open files with unsaved changes (2.2).
+    unsaved: Vec<PathBuf>,
 }
 
 /// The tool window asks the workspace to show a file in the preview tab (3.1). Focus stays in the tree.
@@ -74,6 +76,7 @@ impl ToolWindow {
             tree: None,
             gone: false,
             scroll: UniformListScrollHandle::new(),
+            unsaved: Vec::new(),
         };
         if let Some(root) = root {
             let (tree, job) = Tree::new(root);
@@ -92,6 +95,14 @@ impl ToolWindow {
         if let Some(tree) = &mut self.tree {
             let jobs = tree.changed(change);
             self.run(jobs, cx);
+            cx.notify();
+        }
+    }
+
+    /// The open files with unsaved changes, by real path. They and their collapsed folders show a dot.
+    pub fn set_unsaved(&mut self, unsaved: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.unsaved != unsaved {
+            self.unsaved = unsaved;
             cx.notify();
         }
     }
@@ -264,8 +275,23 @@ impl ToolWindow {
         }
     }
 
-    fn render_row(&self, ix: usize, row: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_row(
+        &self,
+        ix: usize,
+        row: &Row,
+        focused: bool,
+        unsaved: &[PathBuf],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::global(cx);
+        // A file with unsaved changes has a dot, as its tab has. A collapsed folder has one if such a file is in it.
+        let dot = match row.kind {
+            Kind::File => unsaved.iter().any(|path| path.as_path() == &*row.path),
+            Kind::Folder { expanded: false } => {
+                unsaved.iter().any(|path| path.starts_with(&row.path))
+            }
+            _ => false,
+        };
         let selected = self.tree.as_ref().and_then(Tree::selected_index) == Some(ix);
         let (chevron, icon) = match row.kind {
             Kind::Folder { expanded } => (
@@ -335,7 +361,16 @@ impl ToolWindow {
                         label.text_color(theme.muted_foreground)
                     })
                     .child(label),
-            );
+            )
+            .when(dot, |content| {
+                content.child(
+                    div()
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.foreground),
+                )
+            });
         // The whole width of the row takes clicks, as in JetBrains IDEs.
         div()
             .id(ix)
@@ -367,10 +402,13 @@ impl ToolWindow {
         let Some(tree) = &self.tree else {
             return Vec::new();
         };
+        let unsaved: Vec<PathBuf> = (self.unsaved.iter())
+            .flat_map(|real| tree.paths_of(real))
+            .collect();
         let rows = &tree.rows()[range.start..range.end.min(tree.rows().len())];
         rows.iter()
             .enumerate()
-            .map(|(i, row)| self.render_row(range.start + i, row, focused, cx))
+            .map(|(i, row)| self.render_row(range.start + i, row, focused, &unsaved, cx))
             .collect()
     }
 }

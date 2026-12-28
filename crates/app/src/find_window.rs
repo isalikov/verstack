@@ -1016,12 +1016,19 @@ impl FindWindow {
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
-        // The column of the line numbers has the width of the longest number of the group.
+        // The column of the line numbers has the width of the longest number of the group. The digits of the font
+        // can have different widths, so each digit takes the width of the widest one.
         let font = window
             .text_system()
             .resolve_font(&window.text_style().font());
-        let digit = (window.text_system())
-            .ch_advance(font, group_list::FONT_SIZE)
+        let digit = ('0'..='9')
+            .filter_map(|c| {
+                (window.text_system())
+                    .advance(font, group_list::FONT_SIZE, c)
+                    .ok()
+            })
+            .map(|size| size.width)
+            .max()
             .unwrap_or(px(8.));
         let end = range.end.min(self.lines.len());
         (range.start..end)
@@ -1066,6 +1073,7 @@ impl FindWindow {
                                 div()
                                     .flex_none()
                                     .w(digit * digits as f32)
+                                    .whitespace_nowrap()
                                     .text_color(muted)
                                     .child(number),
                             )

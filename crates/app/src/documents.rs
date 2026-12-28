@@ -11,7 +11,6 @@ use std::{
     fmt, io, mem,
     path::{Path, PathBuf},
     rc::Rc,
-    slice,
     sync::Arc,
 };
 
@@ -180,8 +179,8 @@ pub enum Reason {
     Unreadable(SharedString),
     ReadOnly,
     CannotSave(SharedString),
-    /// Nothing blocks the file, but the person typed during the write. The next save writes it.
-    ChangedDuringSave,
+    /// Nothing blocks a save: the person did not save yet, or typed during the write.
+    Modified,
 }
 
 /// Why a file cannot be opened. `Display` gives the reason of message B4.
@@ -364,6 +363,9 @@ impl Documents {
                     open.wanted.check = true;
                     open.run(cx);
                 });
+                // The workspace learns from the documents which files have unsaved changes, also files without a
+                // tab.
+                cx.observe(&open, |_, _, cx| cx.notify()).detach();
                 this.files.push(open.clone());
                 this.generation += 1;
                 open
@@ -475,12 +477,33 @@ impl Documents {
         }
     }
 
-    /// Call it when the last view of the file closes: starts the close and saves the file. An open of the file after
-    /// this call stops the close. When the save ends, call [`Self::finish_close`]; a caller that saves again uses
-    /// [`Self::save`], so that an open in between still counts.
-    pub fn close(&mut self, file: &Entity<OpenFile>, cx: &mut Context<Self>) -> Task<Vec<Unsaved>> {
-        file.update(cx, |file, _| file.closing = true);
-        self.save(slice::from_ref(file), cx)
+    /// Call it when the last views of these files close: starts their close, and waits for a save that the person
+    /// started before. It saves nothing itself (principle 5 of `docs/PRODUCT.md`). An open of a file after this call
+    /// stops its close. When the task ends, call [`Self::finish_close`]; a caller that saves on the answer of the
+    /// person uses [`Self::save`], so that an open in between still counts.
+    pub fn close(&mut self, files: &[Entity<OpenFile>], cx: &mut Context<Self>) -> Task<()> {
+        for file in files {
+            file.update(cx, |file, _| file.closing = true);
+        }
+        self.wait_for_saves(files, cx)
+    }
+
+    /// Waits for the saves of these files that run or wait in their queues, and starts none. Thus ⌘S and then ⌘W at
+    /// once ask nothing.
+    pub fn wait_for_saves(
+        &mut self,
+        files: &[Entity<OpenFile>],
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let saves: Vec<_> = files
+            .iter()
+            .filter_map(|file| file.update(cx, |file, _| file.wait_for_save()))
+            .collect();
+        cx.background_spawn(async move {
+            for save in saves {
+                save.await.ok();
+            }
+        })
     }
 
     /// Closes the file if it has no unsaved changes now. Call it in the update that removes the view, with no await
@@ -498,7 +521,7 @@ impl Documents {
         Ok(true)
     }
 
-    /// Closes the file without a save: the answer "Close and Lose Changes" of Q2 and Q3 after a close. Gives
+    /// Closes the file without a save: the answers "Don't Save" and "Close and Lose Changes" after a close. Gives
     /// `false` and keeps the file if an open gave it after the close started.
     pub fn discard(&mut self, file: &Entity<OpenFile>, cx: &mut Context<Self>) -> bool {
         if !file.read(cx).closing {
@@ -812,6 +835,20 @@ impl OpenFile {
         self.run(cx);
     }
 
+    /// A receiver that ends with the save that runs or waits in the queue. `None` if no save runs or waits: then the
+    /// call adds none.
+    fn wait_for_save(&mut self) -> Option<oneshot::Receiver<()>> {
+        let (sender, receiver) = oneshot::channel();
+        if !self.wanted.save.is_empty() {
+            self.wanted.save.push(sender);
+        } else if !self.saving.is_empty() {
+            self.saving.push(sender);
+        } else {
+            return None;
+        }
+        Some(receiver)
+    }
+
     /// Why the file still has unsaved changes, if it has them.
     pub fn unsaved(&self, cx: &App) -> Option<Reason> {
         if !self.buffer.read(cx).is_modified() {
@@ -823,7 +860,7 @@ impl OpenFile {
             (Disk::Unreadable(reason), _) => Reason::Unreadable(reason.clone()),
             (Disk::Seen, _) if self.read_only => Reason::ReadOnly,
             (Disk::Seen, Some(error)) => Reason::CannotSave(error.clone()),
-            (Disk::Seen, None) => Reason::ChangedDuringSave,
+            (Disk::Seen, None) => Reason::Modified,
         })
     }
 
@@ -884,8 +921,8 @@ impl OpenFile {
                 },
             });
         }
-        // Automatic saves and ⌘S skip a file in conflict, deleted or read-only; the person decides. Then the callers
-        // learn at once that no save runs.
+        // Save and Save All skip a file in conflict, deleted or read-only; the person decides with a banner. Then the
+        // callers learn at once that no save runs.
         let save = mem::take(&mut self.wanted.save);
         if !save.is_empty() && modified && self.disk == Disk::Seen && !self.read_only {
             self.saving = save;

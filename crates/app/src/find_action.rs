@@ -54,15 +54,22 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
             continue;
         }
         // The keys and the state on the element behind the list: GPUI answers them from the last frame.
-        let bindings = window.bindings_for_action_in(&*name.action, &target);
-        let keys = (bindings.iter())
-            .filter_map(|binding| binding.keystrokes().first())
-            .map(|stroke| Keystroke {
+        // One key can be bound in two contexts on the path of the focus, as ⌥F7 is in the editor and in the chooser.
+        // It shows once.
+        let mut keys: Vec<Keystroke> = Vec::new();
+        for binding in window.bindings_for_action_in(&*name.action, &target) {
+            let Some(stroke) = binding.keystrokes().first() else {
+                continue;
+            };
+            let key = Keystroke {
                 modifiers: *stroke.modifiers(),
                 key: stroke.key().into(),
                 key_char: None,
-            })
-            .collect();
+            };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
         items.push(Item {
             name: name.name,
             group: name.group,

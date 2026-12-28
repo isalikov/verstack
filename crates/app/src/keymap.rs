@@ -21,7 +21,8 @@ use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
     ActivateFindToolWindow, ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseTab,
     CloseWindow, FocusEditor, HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter,
-    PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab,
+    PreviousSplitter, Quit, ReloadAllFromDisk, Save, SaveAll, SelectIn, SelectNextTab,
+    SelectPreviousTab,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -36,7 +37,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-right", SelectNextTab, None),
         KeyBinding::new("cmd-shift-[", SelectPreviousTab, None),
         KeyBinding::new("ctrl-left", SelectPreviousTab, None),
-        KeyBinding::new("cmd-s", SaveAll, None),
+        // ⌘S saves the current file and ⌥⌘S saves all (decision of the owner, 2026-12-28). JetBrains has only
+        // Save All, on ⌘S.
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("alt-cmd-s", SaveAll, None),
         KeyBinding::new("alt-tab", NextSplitter, None),
         KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),

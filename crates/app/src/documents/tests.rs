@@ -46,7 +46,7 @@ enum Step {
     Close,
     /// Another view opens the path. The state at the end is the state of the file that the last open gave.
     Open,
-    /// The answer "Close and Lose Changes" to question Q2.
+    /// The answer "Don't Save" or "Close and Lose Changes" to a question at a close.
     Discard,
     LoadDiskVersion,
     SaveMyVersion,
@@ -198,7 +198,9 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
                 tasks.push(wait(reasons.boxed_local(), cx));
             }
             Close => {
-                let close = documents.update(cx, |documents, cx| documents.close(&file, cx));
+                let close = documents.update(cx, |documents, cx| {
+                    documents.close(std::slice::from_ref(&file), cx)
+                });
                 let (documents, file, mut app) = (documents.clone(), file.clone(), cx.to_async());
                 let reasons = async move {
                     close.await;
@@ -294,7 +296,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Save, Type("b"), Settle],
             "abone\n",
             Some(b"aone\n"),
-            "modified; not saved: ChangedDuringSave",
+            "modified; not saved: Modified",
         ),
         (
             "an own save is seen as a conflict: the report comes during the save",
@@ -302,7 +304,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             &[Type("a"), Save, Type("b"), Report, Settle],
             "abone\n",
             Some(b"aone\n"),
-            "modified; not saved: ChangedDuringSave",
+            "modified; not saved: Modified",
         ),
         (
             "an own save is seen as a conflict: the report comes after it",
@@ -392,7 +394,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "",
         ),
         (
-            "an automatic save creates a deleted file again",
+            "Save All creates a deleted file again",
             b"one\n",
             &[Type("a"), Remove, Report, Settle, Save, Settle],
             "aone\n",
@@ -509,7 +511,7 @@ fn saves_and_changes_on_disk_lose_no_text() {
         (
             "a close loses the text of a file that cannot be saved",
             b"one\n",
-            &[Type("a"), FolderMode(0o555), Close, Settle],
+            &[Type("a"), FolderMode(0o555), Save, Settle, Close, Settle],
             "aone\n",
             Some(b"one\n"),
             "modified, cannot save; not saved: CannotSave(\"Permission denied\")",
@@ -539,9 +541,25 @@ fn saves_and_changes_on_disk_lose_no_text() {
             "; not saved: CannotSave(\"Permission denied\")",
         ),
         (
-            "a close does not save",
+            "a close saves without the person (principle 5 of PRODUCT.md)",
             b"one\n",
             &[Type("a"), Close, Settle],
+            "aone\n",
+            Some(b"one\n"),
+            "modified; not saved: Modified",
+        ),
+        (
+            "Don't Save writes the text",
+            b"one\n",
+            &[Type("a"), Close, Settle, Discard],
+            "aone\n",
+            Some(b"one\n"),
+            "modified, closed; not saved: Modified",
+        ),
+        (
+            "a close asks while the save that the person started runs: ⌘S and then ⌘W",
+            b"one\n",
+            &[Type("a"), Save, Close, Settle],
             "aone\n",
             Some(b"aone\n"),
             "closed",
@@ -549,26 +567,18 @@ fn saves_and_changes_on_disk_lose_no_text() {
         (
             "a close removes a file that an open gave during the close",
             b"one\n",
-            &[Type("a"), Close, Open, Settle],
+            &[Type("a"), Save, Close, Open, Settle],
             "aone\n",
             Some(b"aone\n"),
             "",
         ),
         (
-            "Close and Lose Changes removes a file that an open gave after the question",
+            "Don't Save removes a file that an open gave after the question",
             b"one\n",
-            &[
-                Type("a"),
-                FolderMode(0o555),
-                Close,
-                Settle,
-                Open,
-                Settle,
-                Discard,
-            ],
+            &[Type("a"), Close, Settle, Open, Settle, Discard],
             "aone\n",
             Some(b"one\n"),
-            "modified, cannot save; not saved: CannotSave(\"Permission denied\")",
+            "modified; not saved: Modified",
         ),
         (
             "Load Disk Version keeps the text of the person, or its undo loses it",

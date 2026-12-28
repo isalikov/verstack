@@ -130,8 +130,9 @@ Verstack highlights the usages of the name at the caret and marks them on the sc
 
 ### Safety of files
 
-- Today Verstack still saves by itself. It saves when another program or window becomes active, when the last tab of a file closes, and when the window closes. ⌘S saves all files. This changes next: only you will save files (see [Planned](#stage-2-rust-for-a-full-day-in-progress)).
-- If text can be lost when a tab, the window or Verstack closes, Verstack asks first. Quit in the Dock menu asks too.
+- Only you save files. ⌘S saves the current file, and ⌥⌘S saves all files. Verstack does not save when another program becomes active, when a tab or the window closes, or when it quits.
+- When you close a tab with unsaved changes, Verstack asks: Save, Don't Save or Cancel. A close of many tabs, of the window, ⌘Q, Quit in the Dock menu and a log out ask once, with the list of files. Don't Save leaves the file on disk as it was.
+- A dot shows unsaved files on their tabs and in the tree, also at a collapsed folder.
 - A save writes a temporary file, and then the new file and the old one swap places. Verstack compares the old file again, so a change that another program made in the last moment is not lost. On a volume without swaps, such as exFAT, a very small risk stays.
 - A save keeps the line ends, the byte order mark and the permissions of the file. It does not change your text.
 - If a file changed on disk and in Verstack, a banner asks: Load Disk Version or Save My Version.
@@ -169,7 +170,6 @@ The order is that of the [roadmap](docs/ROADMAP.md). There are no dates.
 
 Stage 2 is done when a full day of work in Rust needs no other editor.
 
-- **Only you save files.** No automatic save. ⌘S saves the current file, ⌥⌘S saves all files, and Verstack asks at a close.
 - **Refactoring.** Reformat Code ⌥⌘L with rustfmt, Show Context Actions ⌥⏎ with the quick fixes and assists of rust-analyzer, and Rename ⇧F6 with a preview. A change of many files stays in memory, unsaved, until you save. One ⌘Z takes it back in all files. Save All writes the files of one change together, all or none. Verstack already gets these changes from rust-analyzer. The part that applies them is in work, and the interface is planned.
 - **File icons** in the tree and in the tabs, from Material Icon Theme. Our own pictures replace the logos that their owners do not allow to change.
 - **Git status.** Changed and new files get their own colour in the tree and in the tabs. Marks beside the line numbers show added, changed and deleted lines, also before a save. A click on a mark shows the old text and can put it back.

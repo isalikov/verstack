@@ -32,7 +32,7 @@ Lessons from issues:
 | [I33964], [I104208], [I57448] | Undo of a completion left broken code, undid all the typing, or put the caret at the start | The accept is one undo step of its own and restores the typed text and the caret |
 | [I252417], [I42708], [I178445], [I27308] | The list selected a random item, or not the first one | The first row is always selected |
 | [I54561] | The list blocked `[` typed with ⌥ on a Finnish layout | The list takes only its own keys |
-| [I123164] | A save on loss of focus failed while the list was open | Loss of focus closes the list before the save |
+| [I123164] | A save on loss of focus failed while the list was open | Loss of focus closes the list. Verstack does not save on loss of focus (the owner, 2026-12-28) |
 | [I28059] | Users got `()()` | No parentheses before an existing `(` |
 | [I28711] | ⇥ typed a tab when it had to act on the completion | ⇥ belongs to the list while the list is open |
 | [I238819] | The list blinked while the person typed | The open list changes its rows in place |
@@ -85,7 +85,7 @@ The list closes on:
 4. ⌫ before the start of the word. The list also closes when the word becomes empty, except when it opened after `.`, `::` or with ⌃Space.
 5. No row matches after the newest answer.
 6. Any edit that is not typing at the caret: a paste, undo, redo, a reload, an edit in another view.
-7. A scroll, a click outside, loss of focus, and the end of the active state of the window. The list closes before the save of window.md.
+7. A scroll, a click outside, loss of focus, and the end of the active state of the window.
 8. A stop or restart of the server.
 
 ### 3.3 Comments, strings, several carets, input methods
@@ -351,7 +351,7 @@ Use a sample crate as in section 10. Each check runs in `mise run dev` with the 
 10. **Unicode.** Type `acc.größe(`: Parameter Info marks exactly `ä: u8`.
 11. **Many items.** Type `big::`: 2,000 rows show without a pause. Type `1999`: `function_1999` is the first row.
 12. **Loading.** Restart the server and type `acc.` at once: no list and no error. ⌃Space shows the text about loading.
-13. **Focus.** With the list open, switch to another application: the list closes, and the file is saved.
+13. **Focus.** With the list open, switch to another application: the list closes, and the file stays unsaved (the owner, 2026-12-28: only the person saves).
 14. **Several carets.** Add a caret with ⌥⇧ and a click, type `ac`: no list. ⌃Space shows the hint.
 
 ## Proposals

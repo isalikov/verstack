@@ -59,6 +59,7 @@ When the tool window gets focus, the selected row stays selected. If no row is s
 - **Proposal:** show `target`, `node_modules` and the files that Git ignores, and draw them like other files. A hidden file that a person needs is worse than a long folder. Folders start collapsed, so a large folder costs nothing until the person expands it. Git rules come with Git in stage 3: then dim the ignored entries and keep them out of search (Later). See decision 5.
 - **A link to a folder** is a folder and can expand. A mark for links is Later.
 - **A folder that cannot be read** gets one row under it: "Cannot read: Permission denied", with the reason from the system (proposal).
+- **Unsaved files** have a dot after the name, as their tabs have. A collapsed folder has the dot if an unsaved file is in it, so each unsaved file shows at its deepest visible row. The dots come from the open documents, not from the tabs: a document without a tab can have unsaved changes too (refactor.md, section 5). A file behind a link to a folder has the dot at its path in the tree. Decision of the owner, 2026-12-28.
 
 #### 2.3 Keys and mouse
 
@@ -202,7 +203,7 @@ Verstack also selects rows by itself: Select In, New File, ⌘1 without a select
 | Split Right or Split Down on it | yes, the old tab and the new one (proposal) |
 | Pin Tab | Later |
 | A click on the tab, focus in its text, caret moves, a scroll, Copy, Select All, Find ⌘F | no |
-| ⌘S and the automatic saves | no: a preview has nothing to save |
+| Save ⌘S, Save All ⌥⌘S | no: a preview has nothing to save |
 | A reload from disk (5.4, case 3) | no. A change that the person did not make never makes the tab stay [I118447] [WEB48672]. |
 
 So **a preview tab never shows a document with unsaved changes**. A replacement closes the old view as ⌘W does (5.4, case 9), and it never saves or asks. If a letter comes in the same moment as a click on another file, the letter wins: the tab stays, and the click opens a new preview tab (5.6, rule 13).
@@ -256,7 +257,7 @@ Rules:
 - Focus in a view makes its split active.
 - Two views of one document share the text, the undo history and the saved state ([editor.md](editor.md), section 8). Their tabs show the same marks. The banner of section 5 shows in each view of the document.
 - When the last tab of a split closes, the split goes away, and focus goes to the split that was active before it (proposal). An empty split that stays [I59331] is Later.
-- A tab can close while another view of its document stays open. Then the document stays, and nothing is saved or asked.
+- A tab can close while another view of its document stays open. Then the document stays, and nothing is asked.
 - New splits share the space equally. A drag of the divider changes it.
 
 ### 5. Saving and changes on disk
@@ -275,23 +276,26 @@ Rules:
 
 #### 5.2 When Verstack saves
 
-See decision 1. Verstack saves by itself like JetBrains, with fewer triggers in stage 1, and each save checks the disk (D9).
+See decision 1. **Only the person saves** (principle 5 of [PRODUCT.md](../PRODUCT.md), decision of the owner on 2026-12-28). Verstack never writes a document by itself: not when the window stops being active, not at a close or a quit, not for Open…. Each save checks the disk (D9).
 
 | Trigger | Verstack saves | Stage |
 |---|---|---|
-| Save All ⌘S | all documents with unsaved changes | S1 |
-| The window stops being active: another application or another window gets the focus | all documents of the window with unsaved changes | S1 |
-| The last view of a document closes | that document | S1 |
-| The window closes, or Verstack quits | all documents of the window, or of all windows | S1 |
-| No input for N seconds; before a run, a build or a Git command | | Later |
+| Save ⌘S | the document of the active tab, if it has unsaved changes | S1 |
+| Save All ⌥⌘S | all documents of the window with unsaved changes, also the ones without a tab | S1 |
+| Save or Save All in the question at a close (5.5) | the documents that the question names | S1 |
+| Try Again of N1; Save My Version of B1; Save Again of B2b | that document | S1 |
+| The window stops being active; a close of a tab or of the window; a quit; Open… | nothing | S1 |
 | File \| Reload All from Disk ⌥⌘Y | nothing; it checks all open documents and lists the listed folders again at once [I2188] | S1 |
+
+JetBrains has only Save All, on ⌘S [KM]. Verstack gives ⌘S to Save, as other macOS programs do, and ⌥⌘S to Save All, as Xcode does. Both are in the File menu and in Find Action.
 
 - A save writes only a document with unsaved changes. Verstack never writes a document that the person did not change [Z63409].
 - A save does not change the text: it removes no spaces and adds no line break (proposal). Options for this are Later.
 - A save keeps the line ends, the BOM and the permissions of the file (`project::write`).
 - A save first commits the marked text of an input method ([editor.md](editor.md), section 6, item 9).
 - One save of a file runs at a time. A ⌘S during a save of that file runs once more after it, if the document changed in the meantime.
-- Automatic saves skip a document in conflict, deleted on disk, read-only or not readable (5.4, cases 4, 6, 7 and 13). After a failed write they try again (case 8).
+- Save and Save All skip a document in conflict, deleted on disk, read-only or not readable (5.4, cases 4, 6, 7 and 13), and message N2 names it. After a failed write, the next save tries again (case 8).
+- Unsaved text stays in Verstack for as long as the person wants, so conflicts with the disk come more often than with automatic saves: `git checkout` or an agent changes a file while the person edits it. Cases 4 and 6 handle them, and no case depends on a save that the person did not start.
 
 **Checks.** Verstack checks the open documents:
 
@@ -316,15 +320,15 @@ A check compares the file with the disk state that Verstack saw last, on a backg
 | 1 | Saved, not changed on disk | Nothing. | Nothing. |
 | 2 | Unsaved changes, not changed on disk | A save writes with the known disk state. Then the state that the write returned becomes the known one, and the document is saved at the version that was written. Text typed during the write stays unsaved. | The dot goes away. |
 | 3 | Changed only on disk | Read the file in the background. Apply the difference as one transaction of small edits, so carets, scroll and anchors in unchanged parts stay ([editor.md](editor.md), "Edges"). It is one undo step if the document has history (section 6). If the person types before it applies, it does not apply, and case 4 follows. | The new text, within 1 s, without a question. Also in a tab that is not active. |
-| 4 | Changed on disk and in Verstack | No reload and no write. If the text on disk is the same as the document, this is no conflict: the disk state becomes the known one, and the document is saved [I2214] [I3141]. Else the document is in conflict. If the person then undoes all changes, it is case 3 again. Automatic saves skip it. ⌘S skips it and shows message N2. | Banner B1 in each view, the conflict mark on the tab. |
+| 4 | Changed on disk and in Verstack | No reload and no write. If the text on disk is the same as the document, this is no conflict: the disk state becomes the known one, and the document is saved [I2214] [I3141]. Else the document is in conflict. If the person then undoes all changes, it is case 3 again. Save and Save All skip it and show message N2. | Banner B1 in each view, the conflict mark on the tab. |
 | 5 | Deleted on disk, no unsaved changes | Keep the tab and the text (decision 4). If a file comes back at the path, check it as in case 3. | The name struck through, banner B2a. |
-| 6 | Deleted on disk, unsaved changes | Never close the tab. Automatic saves skip it, because a save would create the file again. If a file comes back at the path with the content that Verstack saw last, it is case 2 again. With other content, it is case 4. | The name struck through, banner B2b. |
-| 7 | Read-only: the person may not write the file | The view refuses edits. Verstack checks the permission when the file opens and when the window becomes active. If the document already has unsaved changes, they stay in Verstack: automatic saves skip it, ⌘S skips it and shows N2, and a close asks (cases 9 to 11). | A lock on the tab, banner B3. |
-| 8 | The write fails: no space, no permission for the folder, a disk error | The file on disk stays as it was, and no temporary file stays (D9). The document keeps its unsaved changes. The next trigger tries again. | Message N1, once per file until a save of it works or the person presses ⌘S. The error mark on the tab. |
-| 9 | The last view of a document with unsaved changes closes | Save it. If it still has unsaved changes after that, for any reason (cases 4, 6, 7, 8, 13), ask question Q2. The tab closes only after the save or the answer. | Q2, or nothing. |
-| 10 | The window closes | Wait for running saves. Save all documents of the window. If a document still has unsaved changes after that, for any reason, ask Q3. | Q3, or nothing. |
-| 11 | Verstack quits with ⌘Q | The same as case 10, for one window after another. A Cancel stops the quit. The windows that closed before it stay closed. | Q3 for quit, or nothing. |
-| 12 | Quit in the Dock menu, log out, shut down | macOS sends the event "quit". Verstack answers it as ⌘Q: it saves, and asks if text would be lost. A log out waits for the answer. If macOS or the person stops the process without this event, the text since the last save is lost. Copies of unsaved text for recovery are Later. | Q3, if text would be lost. |
+| 6 | Deleted on disk, unsaved changes | Never close the tab. Save and Save All skip it, because a save would create the file again. If a file comes back at the path with the content that Verstack saw last, it is case 2 again. With other content, it is case 4. | The name struck through, banner B2b. |
+| 7 | Read-only: the person may not write the file | The view refuses edits. Verstack checks the permission when the file opens and when the window becomes active. If the document already has unsaved changes, they stay in Verstack: Save and Save All skip it and show N2, and a close asks Q2 or Q3 (cases 9 to 12). | A lock on the tab, banner B3. |
+| 8 | The write fails: no space, no permission for the folder, a disk error | The file on disk stays as it was, and no temporary file stays (D9). The document keeps its unsaved changes. The next save tries again. | Message N1, once per file until a save of it works or the person saves again. The error mark on the tab. |
+| 9 | The last view of a document with unsaved changes closes | No save. Wait for a save that the person started before, so ⌘S and then ⌘W ask nothing. If the document still has unsaved changes, ask the save question S. Save saves it, and the tab closes; if the save leaves unsaved changes, Q2 asks why. Don't Save closes the tab and drops the text; the file on disk does not change. Cancel keeps the tab and the text. If a save cannot help (cases 4, 6, 7, 13), Q2 asks at once. A close of many tabs (Close Other Tabs, Close All Tabs) asks once about all of their documents. | S, Q2, or nothing. |
+| 10 | The window closes | No save. Wait for saves that the person started before. If documents of the window have unsaved changes, also documents without a tab, ask S once with the list: Save All, Don't Save, Cancel. If a save leaves unsaved changes, or no save can help, Q3 asks and says why for each file; the window stays until the answer. | S, Q3, or nothing. |
+| 11 | Verstack quits with ⌘Q | The same as case 10, for one window after another. A Cancel stops the quit. The windows that closed before it stay closed. | S or Q3 for each window with unsaved changes, or nothing. |
+| 12 | Quit in the Dock menu, log out, shut down | macOS sends the event "quit". Verstack answers it as ⌘Q: it asks if text would be lost. A log out waits for the answer. If macOS or the person stops the process without this event, the text since the last save of the person is lost. Copies of unsaved text for recovery are Later. | S or Q3, if text would be lost. |
 | 13 | The file exists but Verstack cannot read it now: not UTF-8 text, too large, no permission to read | Keep the text and the tab. Saves skip it. A later check that can read the file continues with case 3 or 4. | A warning mark on the tab, banner B5. |
 
 #### 5.5 Questions and messages
@@ -390,6 +394,16 @@ N1 and N2 show at the bottom right, because at the top they cover the buttons of
 
 A click on it activates the tab of the first file.
 
+**S. Save before a close** (a native question), for cases 9 to 12, when a save can help at least one of the documents:
+
+> **Do you want to save the changes you made to “‹name›”?**
+>
+> If you don't save, your changes are lost.
+>
+> [Save] [Don't Save] [Cancel]
+
+For more files the first line is "Do you want to save the changes you made to 3 files?", the second lists the files, at most 10, as Q3 does, and the first button is Save All. Return chooses Save, ⎋ chooses Cancel, as in macOS programs; the native question of GPUI gives Space to Don't Save. Save saves only the documents of the question; Don't Save closes them without a write. An answer fits only the state that the question showed (rule 11): if a document changed before the answer, the question asks again. Decision of the owner, 2026-12-28.
+
 **Q2. Close a tab that Verstack cannot save** (a native question):
 
 > **Close “‹name›” and lose your changes?**
@@ -398,9 +412,9 @@ A click on it activates the tab of the first file.
 >
 > [Cancel] [Close and Lose Changes]
 
-The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot read the file on disk: ‹reason›.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes". The native question of GPUI gives Space to that button; we accept this in stage 1.
+Q2 asks when a save cannot help, or after Save of question S left unsaved changes. The second line is one of: "The file changed on disk after you started to edit it.", "The file was deleted on disk.", "The file is read-only.", "Verstack cannot read the file on disk: ‹reason›.", "Verstack cannot save it: ‹reason›." ⎋ chooses Cancel. Return does not choose "Close and Lose Changes". The native question of GPUI gives Space to that button; we accept this in stage 1. For a close of many tabs the words are "Close the tabs and lose changes in 2 files?", with the list of Q3.
 
-**Q3. Close a window or quit with documents that Verstack cannot save** (a native question):
+**Q3. Close a window or quit with documents that Verstack cannot save** (a native question), when a save cannot help, or after Save All of question S left unsaved changes:
 
 > **Close the window and lose changes in 2 files?**
 >
@@ -415,7 +429,7 @@ For ⌘Q the words are "Quit Verstack and lose changes in 2 files?" and "Quit an
 
 1. A document with unsaved changes never reloads by itself.
 2. A save never writes over a disk state that Verstack has not seen (D9). Only "Save My Version" and "Save Again" write after a change on disk, and both are answers of the person.
-3. Automatic saves never write a document that the person did not change [Z63409].
+3. A save never writes a document that the person did not change [Z63409]. Verstack never saves without the person.
 4. Verstack compares content, not times (D9) [IDEABKL-6752].
 5. A save of Verstack is not a change from outside. The watcher can report it before the write returns. So reports for a file wait while its save runs, and then Verstack compares the file with the state that the save returned [Z5713].
 6. The same text on disk and in the document is never a conflict [I2214].
@@ -455,12 +469,12 @@ From [editor.md](editor.md), section 5:
 | Project tool window | Kit Dock: a left dock with panels; show, hide, a drag of the border; an event when the person opens or closes the dock [KD] | showing, hiding and resizing | ⌘1 with its three states, ⎋, ⇧⎋, F12 and the return of focus |
 | Tabs and splits | Kit Dock center: tab groups in nested splits. Each tab has a title element, a close button, a close by middle click and a menu. A drag reorders tabs or splits at an edge. The tab row scrolls and lists hidden tabs. A group without tabs goes away. The layout can be saved and loaded [KD] [KT] | the tab row, splits, drags, marks in the title | A click on the close button, a middle click and the close action of the kit close the tab at once; there is no step to ask first, only a yes or no flag per tab. After a close the kit activates the tab that takes the place, on the right. No keys for tabs or splits. No second view of a document. No short paths for equal names. |
 | Tree | Kit Tree: rows drawn only when visible, folders that load on expand, ↑ and ↓ (they wrap at the ends), → expands, ← collapses, ⏎ toggles a folder, a click selects and toggles a folder, a reveal that expands the parents and scrolls, a row menu [KTR] | rows, the expanded state, reveal | New items clear the selection and keep the scroll offset in pixels, so `app` keeps the selection by path and the first visible row (2.5). ← to the parent, → to the first row. ⏎, double click and F4 on a file. JetBrains needs a double click or the arrow for a folder, and the kit toggles it on one click. No speed search, no name field in the tree. |
-| Questions Q1 to Q3 | GPUI: a native macOS alert as a sheet, with a message, a detail and buttons. The first button answers Return, a Cancel button answers ⎋. One alert at a time [GP]. The kit also has modal dialogs inside the window [KDL] | the questions | Proposal: use the native alert, which has the macOS keys. |
+| Questions Q1 to Q3 and S | GPUI: a native macOS alert as a sheet, with a message, a detail and buttons. The first button answers Return, a Cancel button answers ⎋. One alert at a time [GP]. The kit also has modal dialogs inside the window [KDL] | the questions | Proposal: use the native alert, which has the macOS keys. |
 | Banners B1 to B4 | Kit Alert in its banner style: an icon, a title, a message, a close button [KA] | the text | The buttons of a banner |
 | Messages N1, N2 | Kit notifications: a type, a title, a message, one action, a click handler, auto hide on or off, an id to replace or remove one [KN] | all | |
 | Name field for New File | Kit Input inside a dialog or a popover | all | |
 | Open… | GPUI: the native panel to choose folders or files [GP] | all | |
-| Close and quit | GPUI: a window can refuse to close. A handler on quit cannot stop the quit and gets 200 ms. The macOS part of GPUI does not ask the app before macOS ends it [GP] | Q3 for a window and for ⌘Q; our own handler of the event "quit" of macOS | Case 12: the event quits as ⌘Q |
+| Close and quit | GPUI: a window can refuse to close. A handler on quit cannot stop the quit and gets 200 ms. The macOS part of GPUI does not ask the app before macOS ends it [GP] | S and Q3 for a window and for ⌘Q; our own handler of the event "quit" of macOS | Case 12: the event quits as ⌘Q |
 | Window state | GPUI: the title, the "edited" dot, the file path of the window, an event when the window becomes active or not [GP] | section 1, the checks of 5.2 | |
 | Compare | Kit Diff: a read-only view of a patch | | Compare is Later |
 
@@ -523,7 +537,7 @@ All of them block, so they run on a background thread.
 - A view that refuses edits, for read-only files. `accepts_text_input` is false in it.
 - The commit of marked text before a save.
 
-**From GPUI 0.3.0:** `Window::prompt` for Q1 to Q3; `App::prompt_for_paths` for Open…; `Window::on_window_should_close` for Q3 at a window close; `observe_window_activation` for saves and checks; `set_window_title`, `set_window_edited`, `set_document_path`. `App::on_app_quit` cannot stop a quit and waits at most 200 ms (`SHUTDOWN_TIMEOUT`), so ⌘Q runs the questions in the action of `app` before it calls quit.
+**From GPUI 0.3.0:** `Window::prompt` for Q1 to Q3 and S; `App::prompt_for_paths` for Open…; `Window::on_window_should_close` for S and Q3 at a window close; `observe_window_activation` for checks; `set_window_title`, `set_window_edited`, `set_document_path`. `App::on_app_quit` cannot stop a quit and waits at most 200 ms (`SHUTDOWN_TIMEOUT`), so ⌘Q runs the questions in the action of `app` before it calls quit.
 
 **What `app` keeps per document:** the real path, the disk state seen last, the format, whether a save runs, and the blocked state.
 
@@ -557,13 +571,13 @@ mkdir -p /tmp/vs-big/many && (cd /tmp/vs-big/many && seq -f 'f%g.txt' 1 50000 | 
 6. **50,000 files.** `mise run dev /tmp/vs-big`, expand `many`: no frame freezes; a fast scroll to the end is smooth. Run `touch /tmp/vs-big/many/new.txt`: the row appears without a visible pause.
 7. **Tabs.** In `/tmp/vs`, open `a.txt` and `sub/a.txt`: the tabs show `a.txt vs` and `a.txt sub`. Open `a.txt` again: no new tab. Open `l.txt`: it opens right of the active tab. ⌃→ and ⌘⇧] go right and wrap; ⌃← and ⌘⇧[ go left. Activate the first tab, then the third tab, and press ⌘W: the first tab becomes active, not a neighbour of the closed tab.
 8. **Split.** On `a.txt` choose Split Right: typing in one view shows in the other. ⌥⇥ moves focus between the splits. With focus on the right, open `ro.txt` from the tree: it opens on the right. Select `sub/a.txt` in the tree, press ⇧⏎: it opens on the right. ⌘W on all tabs on the right: the split goes away.
-9. **Save.** Type in `a.txt`: a dot shows on the tab and in the close button of the window. ⌘S: the dots go, and `cat /tmp/vs/a.txt` shows the text. Type again and press ⌘⇥ to the terminal: `cat` shows the new text. Type without a pause and press ⌘S ten times in between: no banner appears.
+9. **Save.** Type in `a.txt`: a dot shows on the tab, at `a.txt` in the tree and in the close button of the window. ⌘S: the dots go, and `cat /tmp/vs/a.txt` shows the text. Type again and press ⌘⇥ to the terminal: `cat` shows the old text, and the dots stay. Type in `sub/a.txt`, collapse `sub`: `sub` has a dot. ⌥⌘S saves both. Type without a pause and press ⌘S ten times in between: no banner appears.
 10. **Changed only on disk.** `echo three >> /tmp/vs/a.txt`: `three` appears within 1 s without a question. ⌘Z asks "Undo Reload from Disk?"; Undo Reload removes `three`; ⌘⇧Z brings it back.
 11. **Conflict.** Type `X` in `a.txt` without a save. Run `echo four >> /tmp/vs/a.txt`: banner B1 shows, `X` stays, `four` does not appear. Press ⌘⇥ to the terminal: `cat` shows `four` and no `X`. Back in Verstack, Load Disk Version shows `four`; ⌘Z and Undo Reload bring back `X`. Save My Version: `cat` shows `X` and no `four`.
 12. **Equal text.** At the end of `a.txt` type `five` and ⏎ without a save. Run `echo five >> /tmp/vs/a.txt`: no banner, and the dot goes away.
 13. **Deleted.** Without unsaved changes, `rm /tmp/vs/a.txt`: the name is struck through, the text stays. `printf 'back\n' > /tmp/vs/a.txt`: the tab shows `back`, the mark goes. Type `Y`, `rm /tmp/vs/a.txt`, press ⌘⇥ to the terminal: `ls /tmp/vs` has no `a.txt`. Save Again: `cat /tmp/vs/a.txt` shows the text with `Y`.
 14. **Read-only and errors.** `ro.txt` has a lock, and typing changes nothing. Run `chmod 555 /tmp/vs`, type in `a.txt`, ⌘S: "Cannot save “a.txt”" appears, the dot stays, `cat` shows the old text. Run `chmod 755 /tmp/vs`, click Try Again: the dot goes.
-15. **Questions.** Make a conflict in `a.txt` as in check 11. ⌘W asks "Close “a.txt” and lose your changes?"; Cancel keeps the tab. The close button of the window and ⌘Q ask Q3; Cancel keeps the window. Quit and Lose Changes ends Verstack, and `cat` shows the text on disk.
+15. **Questions.** Type in `a.txt` and press ⌘W: "Do you want to save the changes you made to “a.txt”?". Cancel keeps the tab and the text; Don't Save closes it, and `cat` shows the old text; Save writes it. Type in `a.txt` and `l.txt`, then Close All Tabs: one question lists both. Make a conflict in `a.txt` as in check 11. ⌘W asks "Close “a.txt” and lose your changes?"; Cancel keeps the tab. The close button of the window and ⌘Q ask Q3; Cancel keeps the window. Quit and Lose Changes ends Verstack, and `cat` shows the text on disk.
 16. **Links and names.** Open `l.txt`. In the terminal run `echo y >> /tmp/vs-out/l.txt`, then return: `y` shows. Open `é.txt`, run `sleep 3; echo y >> "/tmp/vs/$(printf 'e\xcc\x81').txt"` and click into Verstack before the 3 s end. Then only the watcher can see the write: `y` shows without a tab switch.
 17. **This repository.** `mise run dev "$PWD"` in the repository. Open `docs/ROADMAP.md`, add a space at the end of a line, press ⌘S: `git diff` shows only that change. Run `git checkout -- docs/ROADMAP.md`: the editor shows the old text without a question.
 
@@ -579,7 +593,7 @@ Checks 18 to 22 are for the preview tab (B). Before 18 and before 22, make the t
 
 The lead decided these by the first principle of [PRODUCT.md](../PRODUCT.md): familiar, and different only if the old habit is clearly worse. The owner can change each of them.
 
-1. **Verstack saves by itself**, as JetBrains does, with the checks of 5.2. A quit by macOS loses less, and agents in the terminal read saved text.
+1. **Only the person saves** (the owner, 2026-12-28; principle 5 of [PRODUCT.md](../PRODUCT.md)). JetBrains saves by itself. Verstack saves on ⌘S, ⌥⌘S and the answers of the person, and asks at each close that would lose text (5.2, 5.5). The cost: agents in the terminal read only saved text, and conflicts with the disk come more often (cases 4 and 6).
 2. **⌘O stays for Go to Class and File** (stage 3). Open… has no key, as in the JetBrains keymap [KM].
 3. **⌘W without tabs does nothing**, and ⌘⇧W closes the window. We think that JetBrains does the same (not checked).
 4. **A file that is deleted on disk keeps its tab**, with the name struck through. This is different from JetBrains, which closes the tab [IDEA-90145]; Zed can do both [ZS]. `git checkout`, `git stash` and some formatters delete a file and write it again, and a closed tab loses its scroll and its undo.
