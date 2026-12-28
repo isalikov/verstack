@@ -145,7 +145,7 @@ Users see what goes wrong: misplaced and old problems [Z31259]; a cargo problem 
 
 ### 6.4 One mistake, one mark
 
-1. A native problem and a cargo problem are one mistake if they are in the same file, and either they have the same code and their ranges overlap or touch, or both are errors with equal ranges. Both cases are real: for an argument too many (E0061), rustc marks the name of the function and rust-analyzer the brackets after it; for a field that does not exist, rust-analyzer says E0559 and rustc says E0609 at the same place.
+1. A native problem and a cargo problem are one mistake if they are in the same file, and either they have the same code and their ranges overlap or touch, or both are errors with equal ranges. For a field that does not exist, rust-analyzer says E0559 and rustc says E0609 at the same place. There is one more case. For an argument too many (E0061), rustc marks the name of the function and rust-analyzer the argument, and the two do not touch. So a cargo problem without such a twin is also one mistake with a native problem of the same code that starts on the line where the cargo problem starts, but only if that native problem has no other twin. A wrong join hides a real mistake, which is worse than two marks for one mistake.
 2. The native one shows: its range follows each pull. It takes the full text and the related places of the cargo one, and the higher kind of the two. The counts see one problem.
 3. If a newer native answer no longer has that mistake, the cargo copy also goes. It stays away until the next check of the file. The person fixed the mistake, and the live analysis agrees.
 4. A cargo problem without a native twin, for example a borrow error, stays by section 6.3.
