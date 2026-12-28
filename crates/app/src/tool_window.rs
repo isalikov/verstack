@@ -58,7 +58,13 @@ pub struct ToolWindow {
     scroll: UniformListScrollHandle,
 }
 
+/// The tool window asks the workspace to show a file in the preview tab (3.1). Focus stays in the tree.
+pub struct Show {
+    pub path: PathBuf,
+}
+
 impl EventEmitter<Open> for ToolWindow {}
+impl EventEmitter<Show> for ToolWindow {}
 
 impl ToolWindow {
     /// `root` must be a real path, because the watcher reports real paths.
@@ -234,6 +240,28 @@ impl ToolWindow {
             tree.select(path);
             None
         });
+        self.show_selected(None, cx);
+    }
+
+    /// ↑, ↓ and →.
+    fn step(&mut self, cx: &mut Context<Self>, command: impl FnOnce(&mut Tree) -> Option<Job>) {
+        self.sync();
+        let before = self.selected_row().map(|row| row.path.clone());
+        self.command(cx, command);
+        self.show_selected(before, cx);
+    }
+
+    /// A click on a file row, or a key that selects another file row, shows the file in the preview tab. The
+    /// selections that Verstack makes by itself show nothing.
+    fn show_selected(&self, before: Option<Arc<Path>>, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected_row()
+            && matches!(row.kind, Kind::File)
+            && before.as_ref() != Some(&row.path)
+        {
+            cx.emit(Show {
+                path: row.path.to_path_buf(),
+            });
+        }
     }
 
     fn render_row(&self, ix: usize, row: &Row, focused: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -389,18 +417,18 @@ impl Render for ToolWindow {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
-                this.command(cx, |tree| {
+                this.step(cx, |tree| {
                     tree.select_previous();
                     None
                 })
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.command(cx, |tree| {
+                this.step(cx, |tree| {
                     tree.select_next();
                     None
                 })
             }))
-            .on_action(cx.listener(|this, _: &Expand, _, cx| this.command(cx, Tree::right)))
+            .on_action(cx.listener(|this, _: &Expand, _, cx| this.step(cx, Tree::right)))
             .on_action(cx.listener(|this, _: &Collapse, _, cx| {
                 this.command(cx, |tree| {
                     tree.left();

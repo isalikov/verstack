@@ -180,6 +180,16 @@ fn tab_row(
                     close_middle(window, cx);
                 }
             })
+            // A double click makes a preview tab stay (3.1). The tab of the kit stops each press, so the release
+            // counts the clicks.
+            .on_mouse_up(MouseButton::Left, {
+                let tab = tab.clone();
+                move |event, _, cx| {
+                    if event.click_count == 2 {
+                        tab.update(cx, |tab, cx| tab.keep(cx));
+                    }
+                }
+            })
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(drop_color))

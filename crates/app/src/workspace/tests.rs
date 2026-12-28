@@ -1,4 +1,12 @@
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures::{channel::mpsc, future::BoxFuture};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::{Cancel, Confirm};
@@ -6,6 +14,13 @@ use gpui_kit::{
     Action, AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
     base,
 };
+
+use verstack_editor::actions::{QuickDocumentation, TextEnd};
+use verstack_language::{
+    Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Question, State,
+    Status, Unavailable,
+};
+use verstack_text::Snapshot;
 
 use super::{CloseTab, CloseWindow, SplitRight, Start, Workspace, close};
 use crate::services::{Paths, READ_TIME, Rust, Trust, TrustProject};
@@ -97,7 +112,7 @@ fn closes_lose_no_text_without_a_question() {
     cx.dispatch_action(CloseTab);
     assert!(cx.has_pending_prompt());
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(a.clone(), true, false, window, cx)
+        workspace.open(a.clone(), true, false, None, window, cx)
     });
     cx.run_until_parked();
     answer("Close and Lose Changes", cx);
@@ -133,7 +148,7 @@ fn closes_lose_no_text_without_a_question() {
     // The question was about a deleted file, but the file came back with the content seen last (case 6). The answer
     // no longer fits: the close saves the text instead of losing it.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(b.clone(), true, false, window, cx)
+        workspace.open(b.clone(), true, false, None, window, cx)
     });
     cx.run_until_parked();
     let tab_b = workspace.read_with(cx, |workspace, _| workspace.active().cloned().unwrap());
@@ -180,7 +195,7 @@ fn closes_lose_no_text_without_a_question() {
     fs::create_dir(&folder).unwrap();
     fs::write(&c, "c\n").unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(c.clone(), true, false, window, cx)
+        workspace.open(c.clone(), true, false, None, window, cx)
     });
     cx.run_until_parked();
     let file_c = workspace.read_with(cx, |workspace, cx| {
@@ -265,7 +280,7 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
             fs::write(&a, "two\n").unwrap();
             check_all(&workspace, cx);
             workspace.update_in(cx, |workspace, window, cx| {
-                workspace.open(b.clone(), true, false, window, cx)
+                workspace.open(b.clone(), true, false, None, window, cx)
             });
             cx.run_until_parked();
             b
@@ -311,6 +326,238 @@ fn close_with_a_letter(close: Close, step: usize) -> Option<(String, String)> {
         snapshot.text(0..snapshot.len()).into_owned()
     });
     Some((typed, fs::read_to_string(&path).unwrap()))
+}
+
+/// Sections 3 and 9 of `docs/specs/diagnostics.md`: a popup belongs to one version of the text. The mistake: a reload
+/// to a shorter text keeps the popup, and the next frame asks for the place of an offset after the end of the text.
+#[test]
+fn a_reload_to_a_shorter_text_closes_the_popup() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    fs::write(
+        &a,
+        "one two three four five six seven eight nine ten\n".repeat(2),
+    )
+    .unwrap();
+    let (app, workspace, window) = window(&a);
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    cx.dispatch_action(TextEnd);
+    // Without a language service, F1 shows a note at the caret.
+    cx.dispatch_action(QuickDocumentation);
+    cx.run_until_parked();
+    let tab = workspace.read_with(cx, |workspace, _| workspace.active().unwrap().clone());
+    assert!(tab.read_with(cx, |tab, _| tab.has_popup()));
+    fs::write(&a, "x\n").unwrap();
+    check_all(&workspace, cx);
+    assert!(!tab.read_with(cx, |tab, _| tab.has_popup()));
+}
+
+/// The calls about documents that a fake service heard, in order: the call, the real path, and the text of an open.
+type Heard = Arc<Mutex<Vec<(&'static str, PathBuf, String)>>>;
+
+/// A language service that only writes down the calls about documents.
+struct Fake(Heard);
+
+impl Fake {
+    fn write(&self, call: &'static str, path: &Path, text: String) {
+        self.0.lock().unwrap().push((call, path.to_owned(), text));
+    }
+}
+
+fn not_supported<T: Send + 'static>() -> Ask<T> {
+    Box::pin(futures::future::ready(Err(Unavailable::NotSupported)))
+}
+
+impl LanguageService for Fake {
+    fn name(&self) -> &str {
+        "fake"
+    }
+    fn handles(&self, _: &Path) -> bool {
+        true
+    }
+    fn status(&self) -> Status {
+        Status {
+            state: State::Stopped,
+            progress: None,
+            message: None,
+        }
+    }
+    fn subscribe(&self) -> mpsc::Receiver<()> {
+        mpsc::channel(1).1
+    }
+    fn take_messages(&self) -> Vec<Message> {
+        Vec::new()
+    }
+    fn take_diagnostics(&self) -> Diagnostics {
+        Diagnostics::default()
+    }
+    fn can(&self, _: Question) -> Can {
+        Can::No
+    }
+    fn documentation(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Documentation>> {
+        not_supported()
+    }
+    fn open(&self, path: &Path, snapshot: &Snapshot, _: &Snapshot) {
+        self.write("open", path, snapshot.text(0..snapshot.len()).into_owned());
+    }
+    fn edit(&self, path: &Path, _: &Edited) {
+        self.write("edit", path, String::new());
+    }
+    fn saved(&self, path: &Path, _: &Snapshot) {
+        self.write("saved", path, String::new());
+    }
+    fn close(&self, path: &Path) {
+        self.write("close", path, String::new());
+    }
+    fn start(&self) {}
+    fn install(&self) {}
+    fn restart(&self) {}
+    fn stop(&self) {}
+    fn shut_down(&self, _: End) -> BoxFuture<'static, ()> {
+        Box::pin(futures::future::ready(()))
+    }
+}
+
+/// Section 3.1: the services get a document that only a preview tab shows after 500 ms, or at once when the tab
+/// stays, and nothing about a preview that went away earlier. The mistake gives rust-analyzer a text that it does
+/// not have, or an edit of a document that it never opened, and nobody sees why its answers are wrong.
+#[test]
+fn a_preview_tells_the_services_only_what_they_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c, d] = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|name| dir.path().join(name));
+    for path in [&a, &b, &c, &d] {
+        fs::write(path, "one\n").unwrap();
+    }
+    let (app, workspace, window) = window(&a);
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    let heard = Heard::default();
+    workspace.update(cx, |workspace, cx| {
+        let fake = Arc::new(Fake(heard.clone()));
+        (workspace.documents).update(cx, |documents, cx| documents.add_service(fake, cx));
+    });
+    let preview = |path: &Path, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.preview(path.to_owned(), window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let calls = |path: &Path| -> Vec<(&'static str, String)> {
+        let real = path.canonicalize().unwrap();
+        let heard = heard.lock().unwrap();
+        (heard.iter())
+            .filter(|(_, path, _)| *path == real)
+            .map(|(call, _, text)| (*call, text.clone()))
+            .collect()
+    };
+    let open = |text: &str| ("open", text.to_owned());
+    let close = ("close", String::new());
+
+    // A replacement before 500 ms: nothing about b.
+    preview(&b, cx);
+    preview(&c, cx);
+    assert_eq!(calls(&b), []);
+    assert_eq!(calls(&c), []);
+    // The preview of c stays for more than 500 ms: one open.
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(calls(&c), [open("one\n")]);
+    // A letter before 500 ms: the open has the text after the letter, and no edit comes before it.
+    preview(&d, cx);
+    assert_eq!(calls(&c), [open("one\n"), close.clone()]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let tab = workspace.active().unwrap().clone();
+        tab.update(cx, |tab, cx| tab.focus(window, cx));
+    });
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(calls(&d), [open("xone\n")]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let tab = workspace.active().unwrap().clone();
+        close::close_tabs(workspace, vec![tab], window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(calls(&d).last(), Some(&close));
+    assert_eq!(calls(&d).iter().filter(|call| **call == close).count(), 1);
+
+    // For each path, open and close alternate, and nothing comes outside them.
+    for path in [&a, &b, &c, &d] {
+        let mut opened = false;
+        for (call, _) in calls(path) {
+            match call {
+                "open" => assert!(!opened, "{path:?}: open twice"),
+                "close" => assert!(opened, "{path:?}: close without open"),
+                _ => assert!(opened, "{path:?}: {call} outside open and close"),
+            }
+            opened = match call {
+                "open" => true,
+                "close" => false,
+                _ => opened,
+            };
+        }
+    }
+}
+
+/// Section 3.1: a preview tab never shows a document with unsaved changes, and a replaced preview leaves no document
+/// open. The mistakes: a letter typed into the preview a moment before the next file replaces it, and the view with
+/// the unsaved text goes away; a replaced or dropped preview keeps its document open without a view.
+#[test]
+fn a_letter_in_a_preview_tab_is_not_lost() {
+    for step in 0.. {
+        if !preview_with_a_letter(step) {
+            break;
+        }
+    }
+}
+
+/// Shows b.txt in the preview tab, types a letter in it `step` steps after the tree asks for c.txt, then checks the
+/// documents. `false` if the preview of c.txt ended earlier.
+fn preview_with_a_letter(step: usize) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|name| dir.path().join(name));
+    for path in [&a, &b, &c] {
+        fs::write(path, "one\n").unwrap();
+    }
+    let (app, workspace, window) = window(&a);
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.preview(b.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    let b_file = workspace.update_in(cx, |workspace, window, cx| {
+        let tab = workspace.active().unwrap().clone();
+        assert!(tab.read(cx).is_preview());
+        tab.update(cx, |tab, cx| tab.focus(window, cx));
+        tab.read(cx).file().unwrap().clone()
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.preview(c.clone(), window, cx)
+    });
+    for _ in 0..step {
+        if !cx.executor().tick() {
+            return false;
+        }
+    }
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let shown = |file| workspace.views(file, cx).next().is_some();
+        let modified = b_file.read(cx).state(cx).modified;
+        assert!(
+            !modified || shown(&b_file),
+            "step {step}: b.txt lost its letter"
+        );
+        for file in workspace.documents.read(cx).files() {
+            let name = file.read(cx).name();
+            assert!(shown(file), "step {step}: {name} is open without a view");
+        }
+        let names: Vec<_> = workspace
+            .layout
+            .tabs()
+            .map(|tab| tab.read(cx).name())
+            .collect();
+        assert!(names.contains(&"c.txt".into()), "step {step}: {names:?}");
+    });
+    true
 }
 
 /// Section 2.7. The mistake: ⎋ while New… writes closes the dialog, then the write ends, and the file that the person
@@ -464,7 +711,7 @@ fn a_quit_waits_for_the_trust_question_and_then_asks_about_lost_changes() {
     assert_eq!(question(cx).as_deref(), Some("Trust the project “p”?"));
 
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open(note.clone(), true, false, window, cx)
+        workspace.open(note.clone(), true, false, None, window, cx)
     });
     cx.run_until_parked();
     cx.simulate_input("z");

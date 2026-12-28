@@ -189,6 +189,13 @@ impl<T: Clone + PartialEq> Layout<T> {
         true
     }
 
+    /// Makes the tab active in its split. The active split does not change.
+    pub fn show(&mut self, tab: &T) {
+        if let Some(split) = self.find(tab).and_then(|id| self.split_mut(id)) {
+            split.activate(tab);
+        }
+    }
+
     /// Removes the tab. A split without tabs goes away, unless it is the last one; then the split that was active
     /// before it is active.
     pub fn remove(&mut self, tab: &T) {

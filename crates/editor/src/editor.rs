@@ -8,12 +8,15 @@ use gpui_kit::{
     ParentElement as _, Pixels, Point, Render, ScrollEvent, Styled as _, Subscription, Task,
     UTF16Selection, Window, div, px, size,
 };
+use verstack_language::At;
 use verstack_syntax::plain_selection_steps;
 use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId, Version};
 
 mod find;
+mod hover;
 
 pub use find::{CloseFind, FindState, Notice, Seed};
+pub use hover::Hover;
 
 use crate::{
     KEY_CONTEXT,
@@ -27,7 +30,7 @@ use crate::{
     indent, lines,
     motion::{ExtendChain, Motion, follow_changes, move_carets, primary_index},
     pairs::{self, Remembered},
-    problems::{self, MARK_HEIGHT, StripeKey, StripeMark},
+    problems::{self, StripeKey, StripeMark},
     scroll::Scroll,
     style::EditorStyle,
 };
@@ -67,6 +70,12 @@ pub struct Editor {
     /// A press on a mark of the error stripe: where, and the start of its problem. A release at the same place is a
     /// click on the mark.
     mark_press: Option<(Point<Pixels>, usize)>,
+    /// What the mouse is over, and the wait until it rests there.
+    hover: Option<hover::Target>,
+    rest: Task<()>,
+    /// F2 or ⇧F2 went to this problem, in this version of the text. The owner learns it after the frame that scrolls
+    /// to it, if the text is still the same.
+    pub(crate) visited: Option<(usize, Version)>,
     /// The geometry of the last frame.
     pub(crate) frame: Option<Rc<Frame>>,
     /// The marks of the error stripe, and what they are for.
@@ -122,6 +131,7 @@ impl Editor {
             cx.on_blur(&focus, window, |this, _, cx| {
                 this.commit_composition(cx);
                 this.blink = Task::ready(());
+                this.close_popups(cx);
                 cx.notify();
             }),
         ];
@@ -144,6 +154,9 @@ impl Editor {
             mouse: None,
             scrollbar_drag: None,
             mark_press: None,
+            hover: None,
+            rest: Task::ready(()),
+            visited: None,
             frame: None,
             stripe: None,
             caret_visible: true,
@@ -214,6 +227,7 @@ impl Editor {
 
     /// Sets new selections after a command that is not an edit.
     fn select(&mut self, selections: Selections, cx: &mut Context<Self>) {
+        self.close_popups(cx);
         self.selections = selections;
         self.pairs.keep_around(&self.selections);
         self.grouping.end();
@@ -282,6 +296,7 @@ impl Editor {
         let caret = self.selections.primary().caret;
         if let Some(offset) = problems::next_stop(self.buffer.read(cx).problems(), caret, forward) {
             self.go_to_problem(offset, cx);
+            self.visited = Some((offset, self.buffer.read(cx).document().version()));
         }
     }
 
@@ -294,6 +309,14 @@ impl Editor {
         };
         self.select(Selections::new(vec![caret], 0), cx);
         self.center = true;
+    }
+
+    /// One caret at a place that a problem names, as [`Buffer::offset_of`] finds it, and its line in the middle if it
+    /// is not visible.
+    pub fn go_to_place(&mut self, at: &At, cx: &mut Context<Self>) {
+        self.sync(cx);
+        let offset = self.buffer.read(cx).offset_of(at);
+        self.go_to_problem(offset, cx);
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -394,6 +417,7 @@ impl Editor {
         if self.buffer.read(cx).is_read_only() {
             return false;
         }
+        self.close_popups(cx);
         self.pairs.edit(&transaction.edits);
         let step = self.grouping.step(kind);
         let before = self.selections.clone();
@@ -863,19 +887,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.sync(cx);
+        self.close_popups(cx);
         // The marked text stays as typed text, then the caret moves.
         self.commit_composition(cx);
         window.focus(&self.focus, cx);
-        // A mark of the error stripe is small: a click 2 px away from it still hits it.
         let mark = self.frame.as_ref().and_then(|frame| {
-            let y = f32::from(event.position.y - frame.track.top());
-            frame.track.contains(&event.position).then(|| {
-                frame
-                    .stripe
-                    .iter()
-                    .find(|mark| mark.top - 2. <= y && y < mark.top + MARK_HEIGHT + 2.)
-                    .map(|mark| mark.offset)
-            })?
+            let index = frame.mark_at(event.position)?;
+            Some(frame.stripe[index].offset)
         });
         self.mark_press = mark.map(|offset| (event.position, offset));
         // The thumb drags also over marks; else a file with many problems has no place to grab it.
@@ -1013,6 +1031,7 @@ impl Editor {
         let (Some(frame), Some(grab)) = (self.frame.clone(), self.scrollbar_drag) else {
             return;
         };
+        self.close_popups(cx);
         let Some(scrollbar) = frame.scrollbar else {
             return;
         };
@@ -1034,6 +1053,7 @@ impl Editor {
         let Some(frame) = self.frame.clone() else {
             return;
         };
+        self.close_popups(cx);
         let delta = event.delta.pixel_delta(frame.line_height);
         let (dx, dy) = if event.modifiers.shift && delta.x == px(0.) {
             (delta.y, px(0.))

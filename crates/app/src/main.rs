@@ -5,6 +5,7 @@ mod keymap;
 mod layout;
 mod macos;
 mod new_file;
+mod problems_window;
 mod services;
 mod split;
 mod status_bar;

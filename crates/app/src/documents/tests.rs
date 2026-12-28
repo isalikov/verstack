@@ -100,7 +100,9 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
 
     let mut app = TestAppContext::build(TestDispatcher::new(seed), None);
     let documents = app.new(|_| Documents::default());
-    let open = documents.update(&mut app, |documents, cx| documents.open(path.clone(), cx));
+    let open = documents.update(&mut app, |documents, cx| {
+        documents.open(path.clone(), false, cx)
+    });
     app.run_until_parked();
     let file = open.now_or_never().unwrap().unwrap();
     let buffer = file.read_with(&app, |file, _| file.buffer.clone());
@@ -199,8 +201,9 @@ fn run(seed: u64, content: &[u8], steps: &[Step]) -> (String, Option<Vec<u8>>, S
                 tasks.push(wait(reasons.boxed_local(), cx));
             }
             Open => {
-                opened =
-                    Some(documents.update(cx, |documents, cx| documents.open(path.clone(), cx)))
+                opened = Some(
+                    documents.update(cx, |documents, cx| documents.open(path.clone(), false, cx)),
+                )
             }
             Discard => drop(documents.update(cx, |documents, cx| documents.discard(&file, cx))),
             LoadDiskVersion => file.update(cx, |file, cx| file.load_disk_version(cx)),
@@ -797,7 +800,7 @@ fn one_real_path_is_one_document() {
     let paths = [target, link, dir.path().join("\u{e9}.txt")];
     let opens: Vec<_> = paths
         .into_iter()
-        .map(|path| documents.update(&mut app, |documents, cx| documents.open(path, cx)))
+        .map(|path| documents.update(&mut app, |documents, cx| documents.open(path, false, cx)))
         .collect();
     app.run_until_parked();
     let files: Vec<_> = opens

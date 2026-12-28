@@ -8,29 +8,31 @@ use std::{
     os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use futures::{StreamExt as _, channel::mpsc, future::Shared};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::empty::{Empty, EmptyContent, EmptyHeader, EmptyTitle};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Theme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{Editor, EditorStyle, KindStyle};
+use verstack_editor::{Editor, EditorStyle};
+use verstack_language::At;
 use verstack_project::Change;
-use verstack_syntax::Highlight;
 
 use crate::close::{self, Ending, Questions};
-use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
+use crate::documents::{Documents, OpenError, OpenFile, Reason, Unsaved, reason};
 use crate::find_bar;
 use crate::layout::{Layout, Node, Side, SplitId};
 use crate::new_file::{self, Kind};
+use crate::problems_window::{ProblemsWindow, Which};
 use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, TrustProject};
 use crate::split::{self, Drop};
 use crate::status_bar;
-use crate::tab::{self, Tab};
+use crate::tab::{self, Tab, WindowParts};
 use crate::theme;
 use crate::tool_window::{self, ToolWindow};
 
@@ -48,6 +50,8 @@ gpui_kit::actions!(
         NextSplitter,
         PreviousSplitter,
         ActivateProjectToolWindow,
+        ActivateProblemsToolWindow,
+        ShowFileProblems,
         JumpToLastToolWindow,
         HideActiveToolWindow,
         FocusEditor,
@@ -57,6 +61,19 @@ gpui_kit::actions!(
         ReloadAllFromDisk
     ]
 );
+
+/// A preview tab shows the name of the new file and "Loading…" if the read takes longer (3.1).
+pub const LOADING: Duration = Duration::from_millis(300);
+
+/// The read for the preview tabs (3.1): at most one runs, and only the newest file waits.
+#[derive(Default)]
+struct Preview {
+    /// The file that the tree selected last, until its read ends.
+    wanted: Option<PathBuf>,
+    reading: Option<Task<()>>,
+    /// Puts "Loading…" in the preview tab when the read takes longer than [`LOADING`].
+    loading: Option<Task<()>>,
+}
 
 /// What the command line asks for.
 pub enum Start {
@@ -90,6 +107,12 @@ struct NotSaved;
 /// Where messages N1 and N2 show. At the top they hide the buttons of the banners.
 const MESSAGES: Anchor = Anchor::BottomRight;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Project,
+    Problems,
+}
+
 pub struct Workspace {
     focus_handle: FocusHandle,
     pub documents: Entity<Documents>,
@@ -105,6 +128,13 @@ pub struct Workspace {
     /// The start path is not known yet, so the window is not empty for Open….
     starting: bool,
     tool_window_shown: bool,
+    problems: Entity<ProblemsWindow>,
+    problems_shown: bool,
+    /// The heights of the editor area and the Problems tool window, from its first show. The kit would show a panel
+    /// that was hidden from the start at its smallest height: so the state gets the first height before.
+    problems_split: Option<Entity<ResizableState>>,
+    /// The tool window that F12 shows.
+    last_tool: Tool,
     /// The real path of the project folder, and its identity when the watch started.
     root: Option<(PathBuf, Option<FolderId>)>,
     /// The splits and their tabs.
@@ -113,6 +143,7 @@ pub struct Workspace {
     pub drop: Option<Drop>,
     /// The subscriptions to each tab.
     tab_subscriptions: HashMap<EntityId, Vec<Subscription>>,
+    preview: Preview,
     /// The files that show message N1 now.
     cannot_save: HashSet<EntityId>,
     /// The language services of the project. `None` without a project.
@@ -129,7 +160,7 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             // Each change of the theme gives the editors new colours.
             cx.observe_global::<Theme>(|this, cx| {
                 let style = editor_style(cx);
@@ -162,9 +193,20 @@ impl Workspace {
             .is_err()
         });
 
+        let documents = cx.new(|_| Documents::default());
+        let workspace = cx.entity().downgrade();
+        let problems = cx.new(|cx| ProblemsWindow::new(documents.clone(), workspace, cx));
+        subscriptions.push(cx.subscribe_in(
+            &problems,
+            window,
+            |this, _, open: &tab::OpenPlace, window, cx| {
+                let place = open.0.clone();
+                this.open(place.path, true, false, Some(place.at), window, cx)
+            },
+        ));
         let mut this = Self {
             focus_handle,
-            documents: cx.new(|_| Documents::default()),
+            documents,
             questions: Questions::default(),
             find: find_bar::Memory::default(),
             closing: None,
@@ -172,10 +214,15 @@ impl Workspace {
             tool_window: None,
             starting: false,
             tool_window_shown: true,
+            problems,
+            problems_shown: false,
+            problems_split: None,
+            last_tool: Tool::Project,
             root: None,
             layout: Layout::new(),
             drop: None,
             tab_subscriptions: HashMap::new(),
+            preview: Preview::default(),
             cannot_save: HashSet::new(),
             services: None,
             _watch: Task::ready(()),
@@ -227,7 +274,7 @@ impl Workspace {
                     Ok(None) => {
                         let tool_window = cx.new(|cx| ToolWindow::new(None, cx));
                         this.set_tool_window(tool_window, window, cx);
-                        this.open(path, true, false, window, cx);
+                        this.open(path, true, false, None, window, cx);
                     }
                     Err(error) => {
                         let text = format!("Cannot open “{}”: {}.", path.display(), reason(&error));
@@ -299,10 +346,17 @@ impl Workspace {
             &tool_window,
             window,
             |this, _, open: &tool_window::Open, window, cx| {
-                this.open(open.path.clone(), open.focus, open.right, window, cx)
+                this.open(open.path.clone(), open.focus, open.right, None, window, cx)
             },
         );
-        self._subscriptions.push(open);
+        let show = cx.subscribe_in(
+            &tool_window,
+            window,
+            |this, _, show: &tool_window::Show, window, cx| {
+                this.preview(show.path.clone(), window, cx)
+            },
+        );
+        self._subscriptions.extend([open, show]);
         self.tool_window = Some(tool_window);
     }
 
@@ -381,7 +435,7 @@ impl Workspace {
         let services = self.services.as_ref().map(|services| services.read(cx));
         if let Some(server) = services.and_then(|services| services.server()) {
             let log = server.log_path().to_path_buf();
-            self.open(log, true, false, window, cx);
+            self.open(log, true, false, None, window, cx);
         }
     }
 
@@ -448,12 +502,13 @@ impl Workspace {
         path: PathBuf,
         focus: bool,
         right: bool,
+        at: Option<At>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let read = self
             .documents
-            .update(cx, |documents, cx| documents.open(path.clone(), cx));
+            .update(cx, |documents, cx| documents.open(path.clone(), false, cx));
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -473,13 +528,33 @@ impl Workspace {
                         let tab = match found(this, cx, &|tab| tab.file() == Some(&file)) {
                             Some(tab) => tab,
                             None => {
+                                // The first click of a double click asked for a preview of the file, and its read
+                                // did not end yet: the tab takes the place of the preview tab.
+                                let preview = (target == Some(active)
+                                    && this.preview.wanted.as_ref() == Some(&path))
+                                .then(|| this.preview_tab(cx))
+                                .flatten();
                                 let tab = this.new_tab(path, file, window, cx);
-                                this.place(tab.clone(), target, window, cx);
+                                match preview {
+                                    Some(old) => {
+                                        this.preview.wanted = None;
+                                        this.replace_tab(&old, tab.clone(), window, cx);
+                                    }
+                                    None => this.place(tab.clone(), target, window, cx),
+                                }
                                 tab
                             }
                         };
-                        tab.update(cx, |tab, _| tab.closing = false);
+                        tab.update(cx, |tab, cx| {
+                            tab.closing = false;
+                            tab.keep(cx);
+                        });
                         this.activate(&tab, focus, window, cx);
+                        if let Some(at) = &at
+                            && let Some(editor) = tab.read(cx).editor().cloned()
+                        {
+                            editor.update(cx, |editor, cx| editor.go_to_place(at, cx));
+                        }
                     }
                     Err(error) => {
                         let reason: SharedString = error.to_string().into();
@@ -492,7 +567,7 @@ impl Workspace {
                             this.notice = Some(text.into());
                             cx.notify();
                         } else {
-                            let tab = cx.new(|_| Tab::failed(path, reason));
+                            let tab = cx.new(|cx| Tab::failed(path, reason, cx));
                             this.place(tab.clone(), target, window, cx);
                             this.activate(&tab, focus, window, cx);
                         }
@@ -502,6 +577,168 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows a file that the tree selected, by the rules of 3.1. Focus stays where it is.
+    pub fn preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_tab_of(&path, None, window, cx) {
+            self.preview.wanted = None;
+            return;
+        }
+        self.preview.wanted = Some(path);
+        if self.preview.reading.is_none() {
+            self.read_preview(window, cx);
+        }
+    }
+
+    /// Reads the file that the preview waits for. The result for a file that is no longer selected goes away, and
+    /// the read of the newest file starts.
+    fn read_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.preview.wanted.clone() else {
+            self.set_loading(None, cx);
+            return;
+        };
+        let name: SharedString = name(&path).into();
+        if self.layout.tabs().any(|tab| tab.read(cx).is_loading()) {
+            self.set_loading(Some(name), cx);
+        } else {
+            self.preview.loading = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOADING).await;
+                this.update(cx, |this, cx| this.set_loading(Some(name), cx))
+                    .ok();
+            }));
+        }
+        let read = self
+            .documents
+            .update(cx, |documents, cx| documents.open(path.clone(), true, cx));
+        self.preview.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            this.update_in(cx, |this, window, cx| {
+                this.preview.reading = None;
+                this.preview.loading = None;
+                if this.preview.wanted.as_ref() != Some(&path) {
+                    if let Ok(file) = &read {
+                        this.forget(file, cx);
+                    }
+                    return this.read_preview(window, cx);
+                }
+                this.preview.wanted = None;
+                this.set_loading(None, cx);
+                this.show_preview(path, read, window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Rules 3 and 4 of 3.1, or rules 1 and 2 if an open gave the file a tab during the read.
+    fn show_preview(
+        &mut self,
+        path: PathBuf,
+        read: Result<Entity<OpenFile>, OpenError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_tab_of(&path, read.as_ref().ok(), window, cx) {
+            return;
+        }
+        let tab = match read {
+            Ok(file) => self.new_tab(path, file, window, cx),
+            Err(error) => {
+                let reason = error.to_string().into();
+                cx.new(|cx| Tab::failed(path, reason, cx))
+            }
+        };
+        tab.update(cx, |tab, cx| tab.set_preview(cx));
+        let focus = match self.preview_tab(cx) {
+            Some(old) => {
+                let focus = old.read(cx).has_focus(window, cx);
+                self.replace_tab(&old, tab.clone(), window, cx);
+                focus
+            }
+            None => {
+                let id = self.layout.active_split().id;
+                self.place(tab.clone(), Some(id), window, cx);
+                false
+            }
+        };
+        self.activate(&tab, focus, window, cx);
+    }
+
+    /// The preview tab of the active split, which the next file replaces. A preview with unsaved changes stays as a
+    /// regular tab: a letter that came during the read wins (5.6, rule 13).
+    fn preview_tab(&self, cx: &mut App) -> Option<Entity<Tab>> {
+        let old = (self.layout.active_split().tabs.iter())
+            .find(|tab| tab.read(cx).is_preview())
+            .cloned()?;
+        if is_modified(&old, cx) {
+            old.update(cx, |old, cx| old.keep(cx));
+            return None;
+        }
+        Some(old)
+    }
+
+    /// Puts a new tab in the place of a preview tab. The document of the old tab closes if no view shows it.
+    fn replace_tab(
+        &mut self,
+        old: &Entity<Tab>,
+        tab: Entity<Tab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.replace(old, tab.clone());
+        self.tab_subscriptions.remove(&old.entity_id());
+        self.watch_tab(&tab, window, cx);
+        if let Some(file) = old.read(cx).file().cloned() {
+            self.forget(&file, cx);
+        }
+    }
+
+    /// Rules 1 and 2 of 3.1: a tab of the file in the active split, else in another split, becomes active in its
+    /// split. The active split does not change. Gives `false` without such a tab.
+    fn show_tab_of(
+        &mut self,
+        path: &Path,
+        file: Option<&Entity<OpenFile>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let same = |tab: &&Entity<Tab>| {
+            let tab = tab.read(cx);
+            tab.path() == path || (file.is_some() && tab.file() == file)
+        };
+        let tab = (self.layout.active_split().tabs.iter().find(same))
+            .or_else(|| self.layout.tabs().find(same))
+            .cloned();
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.layout.show(&tab);
+        self.update_title(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// The name and "Loading…" in the preview tab of the active split. `None` takes them away from each tab.
+    fn set_loading(&self, name: Option<SharedString>, cx: &mut App) {
+        let tabs: Vec<_> = match &name {
+            Some(_) => (self.layout.active_split().tabs.iter())
+                .find(|tab| tab.read(cx).is_preview())
+                .into_iter()
+                .cloned()
+                .collect(),
+            None => self.layout.tabs().cloned().collect(),
+        };
+        for tab in tabs {
+            tab.update(cx, |tab, cx| tab.set_loading(name.clone(), cx));
+        }
+    }
+
+    /// Closes the document of a preview that went away, if no other view shows it.
+    fn forget(&mut self, file: &Entity<OpenFile>, cx: &mut Context<Self>) {
+        if self.views(file, cx).next().is_none() {
+            self.documents
+                .update(cx, |documents, cx| documents.forget(file, cx));
+        }
     }
 
     /// A tab of the file. If another split shows the file, the new view starts with its carets and
@@ -523,8 +760,8 @@ impl Workspace {
                 cx.new(|cx| Editor::new(buffer, style, window, cx))
             }
         };
-        let (questions, find) = (self.questions.clone(), self.find.clone());
-        cx.new(|cx| Tab::new(path, file, editor, questions, find, window, cx))
+        let parts = self.window_parts(cx);
+        cx.new(|cx| Tab::new(path, file, editor, parts, window, cx))
     }
 
     /// Puts a new tab into the split, right of its active tab, or in the place of message B4 of the
@@ -560,6 +797,15 @@ impl Workspace {
         self.watch_tab(&tab, window, cx);
     }
 
+    fn window_parts(&self, cx: &Context<Self>) -> WindowParts {
+        WindowParts {
+            questions: self.questions.clone(),
+            memory: self.find.clone(),
+            documents: self.documents.clone(),
+            workspace: cx.entity().downgrade(),
+        }
+    }
+
     fn watch_tab(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
         let mut subscriptions = vec![
             cx.observe_in(tab, window, |this, _, window, cx| {
@@ -568,6 +814,24 @@ impl Workspace {
             cx.subscribe_in(tab, window, |this, tab, _: &tab::Close, window, cx| {
                 close::close_tabs(this, vec![tab.clone()], window, cx)
             }),
+            cx.subscribe_in(
+                tab,
+                window,
+                |this, tab, open: &tab::OpenPlace, window, cx| {
+                    let place = open.0.clone();
+                    // A target in the same document only moves the caret, and the tab keeps its state (3.1).
+                    let editor = (tab.read(cx).file())
+                        .filter(|file| file.read(cx).real() == place.path)
+                        .and(tab.read(cx).editor().cloned());
+                    match editor {
+                        Some(editor) => {
+                            editor.update(cx, |editor, cx| editor.go_to_place(&place.at, cx));
+                            tab.update(cx, |tab, cx| tab.focus(window, cx));
+                        }
+                        None => this.open(place.path, true, false, Some(place.at), window, cx),
+                    }
+                },
+            ),
         ];
         // Focus in a view makes its tab and its split active (section 4).
         if let Some(editor) = tab.read(cx).editor() {
@@ -591,6 +855,10 @@ impl Workspace {
 
     pub fn has_tab(&self, tab: &Entity<Tab>) -> bool {
         self.layout.find(tab).is_some()
+    }
+
+    pub fn services(&self) -> Option<&Entity<Services>> {
+        self.services.as_ref()
     }
 
     pub fn root(&self) -> Option<&Path> {
@@ -709,8 +977,9 @@ impl Workspace {
             editor.clone(),
         );
         let editor = editor.update(cx, |editor, cx| editor.split(window, cx));
-        let (questions, find) = (self.questions.clone(), self.find.clone());
-        let new = cx.new(|cx| Tab::new(path, file, editor, questions, find, window, cx));
+        let parts = self.window_parts(cx);
+        let new = cx.new(|cx| Tab::new(path, file, editor, parts, window, cx));
+        tab.update(cx, |tab, cx| tab.keep(cx));
         self.layout.add_split(id, side, new.clone());
         self.watch_tab(&new, window, cx);
         self.activate(&new, true, window, cx);
@@ -729,6 +998,7 @@ impl Workspace {
         if self.layout.find(tab) != Some(to) && self.shows_file_of(to, tab, cx) {
             return;
         }
+        tab.update(cx, |tab, cx| tab.keep(cx));
         self.layout.move_tab(tab, to, ix);
         self.activate(tab, true, window, cx);
     }
@@ -746,6 +1016,7 @@ impl Workspace {
             Some(side) => self.layout.move_to_side(tab, beside, side),
             None => return self.move_tab(tab, beside, usize::MAX, window, cx),
         }
+        tab.update(cx, |tab, cx| tab.keep(cx));
         self.activate(tab, true, window, cx);
     }
 
@@ -844,7 +1115,7 @@ impl Workspace {
             });
         }
         if created.kind == Kind::File {
-            self.open(path, true, false, window, cx);
+            self.open(path, true, false, None, window, cx);
         }
     }
 
@@ -888,6 +1159,14 @@ impl Workspace {
 
     /// A file or a tab changed: the marks, the dot of the close button, message N1.
     fn file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A preview tab with unsaved changes stays (3.1).
+        let edited: Vec<_> = (self.layout.tabs())
+            .filter(|tab| tab.read(cx).is_preview() && is_modified(tab, cx))
+            .cloned()
+            .collect();
+        for tab in edited {
+            tab.update(cx, |tab, cx| tab.keep(cx));
+        }
         let files: Vec<_> = self
             .layout
             .tabs()
@@ -1031,39 +1310,79 @@ impl Workspace {
         }
     }
 
-    /// ⌘1 (2.1): a hidden tool window shows and gets focus; a tool window without focus gets it; a
-    /// focused one hides, and the editor gets focus.
-    fn activate_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tool_window) = &self.tool_window else {
+    /// The focus handle of a tool window, and whether it is shown. `None` without the tool window.
+    fn tool(&self, tool: Tool, cx: &App) -> Option<(FocusHandle, bool)> {
+        match tool {
+            Tool::Project => (self.tool_window.as_ref()).map(|window| {
+                (
+                    window.read(cx).focus_handle().clone(),
+                    self.tool_window_shown,
+                )
+            }),
+            Tool::Problems => Some((
+                self.problems.read(cx).focus_handle().clone(),
+                self.problems_shown,
+            )),
+        }
+    }
+
+    fn set_shown(&mut self, tool: Tool, shown: bool) {
+        match tool {
+            Tool::Project => self.tool_window_shown = shown,
+            Tool::Problems => self.problems_shown = shown,
+        }
+    }
+
+    /// ⌘1 and ⌘6 (2.1): a hidden tool window shows and gets focus; a tool window without focus gets
+    /// it; a focused one hides, and the editor gets focus.
+    fn activate_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((focus, shown)) = self.tool(tool, cx) else {
             return;
         };
-        let focus = tool_window.read(cx).focus_handle().clone();
-        if self.tool_window_shown && focus.contains_focused(window, cx) {
-            self.tool_window_shown = false;
+        if shown && focus.contains_focused(window, cx) {
+            self.set_shown(tool, false);
             self.focus_editor(window, cx);
         } else {
-            self.tool_window_shown = true;
+            self.set_shown(tool, true);
+            self.last_tool = tool;
             focus.focus(window, cx);
         }
         cx.notify();
     }
 
-    /// F12: the Project tool window is the only tool window of stage 1.
+    /// F12: the tool window that was shown last.
     fn jump_to_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tool_window) = &self.tool_window {
-            self.tool_window_shown = true;
-            tool_window
-                .read(cx)
-                .focus_handle()
-                .clone()
-                .focus(window, cx);
+        if let Some((focus, _)) = self.tool(self.last_tool, cx) {
+            self.set_shown(self.last_tool, true);
+            focus.focus(window, cx);
             cx.notify();
         }
     }
 
+    /// ⇧⎋: the tool window with focus hides.
     fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tool_window_shown = false;
+        for tool in [Tool::Project, Tool::Problems] {
+            if let Some((focus, _)) = self.tool(tool, cx)
+                && focus.contains_focused(window, cx)
+            {
+                self.set_shown(tool, false);
+            }
+        }
         self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    /// A click on the sign of the editor: the Problems tool window on the tab File.
+    fn show_file_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.problems
+            .update(cx, |problems, cx| problems.show(Which::File, cx));
+        self.problems_shown = true;
+        self.last_tool = Tool::Problems;
+        self.problems
+            .read(cx)
+            .focus_handle()
+            .clone()
+            .focus(window, cx);
         cx.notify();
     }
 
@@ -1156,55 +1475,6 @@ fn folder_id(path: &std::path::Path) -> Option<FolderId> {
 fn editor_style(cx: &App) -> EditorStyle {
     let theme = Theme::global(cx);
     let editor = &theme.highlight_theme.style;
-    let syntax = |names: &[&str]| {
-        let style = names.iter().find_map(|name| {
-            let style = theme.highlight_theme.style(name)?;
-            style.color.is_some().then_some(style)
-        })?;
-        Some(KindStyle {
-            color: style.color?,
-            italic: style.font_style == Some(FontStyle::Italic),
-            bold: style
-                .font_weight
-                .is_some_and(|weight| weight >= FontWeight::SEMIBOLD),
-            // The theme format has no underline, and One Dark Pro underlines only link URLs.
-            underline: false,
-        })
-    };
-    // The kinds of `docs/specs/theme.md`, section 3, and of `docs/specs/languages.md`, section 3, by the names of
-    // the theme.
-    let kinds: [(Highlight, &[&str]); 30] = [
-        (Highlight::Keyword, &["keyword"]),
-        (Highlight::String, &["string"]),
-        (Highlight::Escape, &["string.escape"]),
-        (Highlight::Number, &["number"]),
-        (Highlight::Boolean, &["boolean", "constant"]),
-        (Highlight::Comment, &["comment"]),
-        (Highlight::DocComment, &["comment.doc", "comment"]),
-        (Highlight::FunctionDeclaration, &["function"]),
-        (Highlight::FunctionCall, &["function"]),
-        (Highlight::Macro, &["preproc", "function"]),
-        (Highlight::Type, &["type"]),
-        (Highlight::TypeParameter, &["type"]),
-        (Highlight::Module, &["type"]),
-        (Highlight::Constant, &["constant"]),
-        (Highlight::Variant, &["variant", "constant"]),
-        (Highlight::Field, &["property"]),
-        (Highlight::Parameter, &["variable"]),
-        (Highlight::Variable, &["variable"]),
-        (Highlight::Receiver, &["variable.special", "keyword"]),
-        (Highlight::Lifetime, &["label", "keyword"]),
-        (Highlight::Attribute, &["attribute"]),
-        (Highlight::Operator, &["operator"]),
-        (Highlight::Punctuation, &["punctuation"]),
-        (Highlight::Heading, &["title"]),
-        (Highlight::Emphasis, &["emphasis"]),
-        (Highlight::Strong, &["emphasis.strong"]),
-        (Highlight::LinkText, &["link_text"]),
-        (Highlight::LinkUrl, &["link_uri"]),
-        (Highlight::Code, &["text.literal"]),
-        (Highlight::Marker, &["punctuation.special"]),
-    ];
     let font_size = theme.mono_font_size;
     let colors = theme::colors();
     EditorStyle {
@@ -1228,23 +1498,7 @@ fn editor_style(cx: &App) -> EditorStyle {
         error: colors.error,
         warning: colors.warning,
         weak_warning: colors.weak_warning,
-        highlights: kinds
-            .into_iter()
-            .filter_map(|(kind, names)| {
-                let style = syntax(names)?;
-                let underline = kind == Highlight::LinkUrl;
-                Some((kind, KindStyle { underline, ..style }))
-            })
-            .chain([(
-                Highlight::Quote,
-                KindStyle {
-                    color: colors.quote,
-                    italic: false,
-                    bold: false,
-                    underline: false,
-                },
-            )])
-            .collect(),
+        highlights: theme::highlights(cx),
         font: font(theme.mono_font_family.clone()),
         font_size,
         line_height: px((f32::from(font_size) * 1.5).round()),
@@ -1256,6 +1510,11 @@ pub fn open_button() -> Button {
     Button::new("open")
         .label("Open…")
         .on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx))
+}
+
+/// The document of the tab has unsaved changes.
+fn is_modified(tab: &Entity<Tab>, cx: &App) -> bool {
+    (tab.read(cx).file()).is_some_and(|file| file.read(cx).state(cx).modified)
 }
 
 /// The file name, or the path if it has none.
@@ -1310,7 +1569,7 @@ fn folders(paths: &[&Path], root: Option<&Path>) -> Vec<Option<String>> {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1339,9 +1598,17 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
-                    this.activate_project(window, cx)
+                    this.activate_tool(Tool::Project, window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &ActivateProblemsToolWindow, window, cx| {
+                    this.activate_tool(Tool::Problems, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowFileProblems, window, cx| {
+                this.show_file_problems(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &JumpToLastToolWindow, window, cx| {
                 this.jump_to_tool_window(window, cx)
             }))
@@ -1375,6 +1642,20 @@ impl Render for Workspace {
         let Some(tool_window) = &self.tool_window else {
             return root;
         };
+        if self.problems_shown && self.problems_split.is_none() {
+            // Section 5 of diagnostics.md: 30% of the height.
+            let height = window.viewport_size().height * 0.3;
+            self.problems_split = Some(cx.new(|cx| {
+                let mut state = ResizableState::default();
+                state.insert_panel(None, None, cx);
+                state.insert_panel(Some(height), None, cx);
+                state
+            }));
+        }
+        let mut problems_split = v_resizable("editor-and-problems");
+        if let Some(state) = &self.problems_split {
+            problems_split = problems_split.with_state(state);
+        }
         let status_bar =
             (self.services.as_ref()).and_then(|services| status_bar::render(services, cx));
         root.child(
@@ -1387,7 +1668,20 @@ impl Render for Workspace {
                             .visible(self.tool_window_shown)
                             .child(tool_window.clone()),
                     )
-                    .child(resizable_panel().child(self.render_editor_area(cx))),
+                    .child(
+                        resizable_panel().child(
+                            problems_split
+                                .child(resizable_panel().child(self.render_editor_area(cx)))
+                                .child(
+                                    // The state has the height; `fixed` needs a size to work.
+                                    resizable_panel()
+                                        .size(px(240.))
+                                        .fixed()
+                                        .visible(self.problems_shown)
+                                        .child(self.problems.clone()),
+                                ),
+                        ),
+                    ),
             ),
         )
         .children(status_bar)

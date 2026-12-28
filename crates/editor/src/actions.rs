@@ -67,6 +67,10 @@ gpui_kit::actions!(
         NextHighlightedError,
         /// ⇧F2.
         PreviousHighlightedError,
+        /// ⌘F1: the problem popup at the caret. The owner of the view shows it; a second ⌘F1 shows the full text.
+        ErrorDescription,
+        /// F1, ⌃J: Quick Documentation at the caret. The owner of the view shows it.
+        QuickDocumentation,
         /// Opens the panel of emoji and symbols of the system.
         ShowCharacterPalette,
     ]

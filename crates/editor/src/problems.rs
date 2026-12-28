@@ -143,6 +143,8 @@ pub(crate) struct StripeMark {
     pub severity: Severity,
     /// The start of its first problem.
     pub offset: usize,
+    /// The start of its last problem.
+    pub last: usize,
 }
 
 /// The marks of the counted problems on a stripe of `height` pixels, where a line takes `line_scale` pixels. One mark
@@ -173,11 +175,15 @@ pub(crate) fn stripe(
             .max(0.)
             .floor();
         match marks.last_mut() {
-            Some(last) if last.top == top => last.severity = last.severity.max(severity),
+            Some(mark) if mark.top == top => {
+                mark.severity = mark.severity.max(severity);
+                mark.last = offset;
+            }
             _ => marks.push(StripeMark {
                 top,
                 severity,
                 offset,
+                last: offset,
             }),
         }
     }

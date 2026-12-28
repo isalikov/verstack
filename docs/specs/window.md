@@ -64,13 +64,13 @@ When the tool window gets focus, the selected row stays selected. If no row is s
 
 | Action | Key or mouse | Behaviour | Stage |
 |---|---|---|---|
-| Move | ↑, ↓ | Select the row above or below. A file row shows in the preview tab (3.1). | S1; preview B |
+| Move | ↑, ↓ | Select the row above or below. A file row shows in the preview tab (3.1). | S1; preview B, done |
 | Expand | → | A collapsed folder expands. On an expanded folder, select its first row (not documented). | S1 |
 | Collapse | ← | An expanded folder collapses. On any other row, select its parent folder (not documented). | S1 |
 | Jump to Source | ⏎, F4, ⌘↓ | A file opens in the active split as a regular tab, and focus goes to its view [SP] [KM]. A folder expands or collapses. | S1 |
 | Show Source | ⌘⏎ | The file opens as a regular tab, and focus stays in the tree [KM]. | S1 |
 | Open in Right Split | ⇧⏎, ⌥ double click | Section 4 [KM] [EB]. | S1 |
-| Click | | Selects the row. A click on a file shows it in the preview tab, and focus stays in the tree (3.1). A click on the arrow of a folder expands or collapses it [PT]. | S1; preview B |
+| Click | | Selects the row. A click on a file shows it in the preview tab, and focus stays in the tree (3.1). A click on the arrow of a folder expands or collapses it [PT]. | S1; preview B, done |
 | Double click | | A file opens as a regular tab, and focus goes to its view. A folder expands or collapses. In JetBrains the options "Open Files with Single Click" and "Open Directories with Single Click" are off by default [PT]. | S1 |
 | New | ⌘N | Section 2.7 [KM]. | S1 |
 | Speed search | type a name, ⌘F | Select the first visible row that matches [SP]. | Later |
@@ -172,7 +172,7 @@ A new file closes the loop "create, edit, save" in the IDE. Rename and delete ne
 
 #### 3.1 Preview tab
 
-B, planned. The owner asked for the habit of Sublime Text: a click on a file shows it in a preview, and a click on another file shows that file in the same place. A double click or the first change makes the tab stay. The preview tab is on for everyone. No option turns it off in this stage. If options come, their JetBrains names are "Enable preview tab" and "Open Files with Single Click".
+B, done. The owner asked for the habit of Sublime Text: a click on a file shows it in a preview, and a click on another file shows that file in the same place. A double click or the first change makes the tab stay. The preview tab is on for everyone. No option turns it off in this stage. If options come, their JetBrains names are "Enable preview tab" and "Open Files with Single Click".
 
 **What others do.**
 
@@ -212,7 +212,7 @@ So **a preview tab never shows a document with unsaved changes**. A replacement 
 **Fast moves** (proposal). A person who holds ↓ passes many files each second. Each file is read and parsed. rust-analyzer gets each open Rust document with `didOpen` and its full text, and step 3 asks for its problems ([language-server.md](language-server.md), section 4).
 
 - The selection follows each key at once. At most one read for the preview runs. A new request replaces the request that waits, so only the newest file is read after a fast move. A result for a file that is no longer selected is dropped.
-- The preview keeps the old text until the new text is read, so a fast read does not blink. A new preview tab appears when its text is read. If a read takes more than 300 ms, the tab shows the new name and "Loading…", as in 2.6.
+- The preview keeps the old text until the new text is read, so a fast read does not blink. A new preview tab appears when its text is read. If a read takes more than 300 ms, a preview tab that exists shows the new name and "Loading…", as in 2.6.
 - `app` gives a document that only a preview tab shows to the language service after the preview has shown it for 500 ms, or at once when the tab becomes regular. A preview that goes away earlier sends no `didOpen` and no `didClose`. The users of an LSP client for Sublime Text asked not to start a server for a preview at all [SLSP]. We wait only 500 ms, so that problems and Quick Documentation work in a file that the person reads.
 - The parse of a preview document that goes away stops, or its result is dropped.
 

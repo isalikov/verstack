@@ -2,7 +2,10 @@
 //! in two splits can show one file. Sections 3, 4, 5.5 and 6 of `docs/specs/window.md`, and the find bar of
 //! `docs/specs/editing.md`.
 
+mod popup;
+
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
@@ -10,16 +13,32 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Notice};
+use verstack_editor::actions::{ErrorDescription, QuickDocumentation};
+use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Hover, Notice};
+use verstack_language::{Diagnostic, Place};
 use verstack_text::StepId;
 
 use crate::close::Questions;
-use crate::documents::{Disk, FileState, OpenFile, Sign};
+use crate::documents::{Disk, Documents, FileState, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
 use crate::theme;
+use crate::workspace::{ShowFileProblems, Workspace};
 
 /// Close Tab of banner B2: the window closes the tab on its usual path.
 pub struct Close;
+
+/// A click on a related place in the problem popup: the window opens the file there.
+pub struct OpenPlace(pub Place);
+
+/// What the tabs of one window share.
+#[derive(Clone)]
+pub struct WindowParts {
+    pub questions: Questions,
+    /// The last search of the window.
+    pub memory: Memory,
+    pub documents: Entity<Documents>,
+    pub workspace: WeakEntity<Workspace>,
+}
 
 pub struct Tab {
     /// The path as the person opened it.
@@ -32,8 +51,25 @@ pub struct Tab {
     find: Option<Entity<FindBar>>,
     /// The last search of the window.
     memory: Memory,
+    documents: Option<Entity<Documents>>,
+    workspace: Option<WeakEntity<Workspace>>,
+    /// The problem popup or Quick Documentation, and the messages of a stripe mark, over the view.
+    popup: Option<popup::Popup>,
+    tip: Option<(Vec<Diagnostic>, Point<Pixels>)>,
+    popup_focus: FocusHandle,
+    /// The question for Quick Documentation on its way.
+    asking: Option<popup::Asking>,
+    /// A preview tab (3.1 of `docs/specs/window.md`). The task gives the document to the services after
+    /// [`ANNOUNCE`].
+    preview: Option<Task<()>>,
+    /// The name of the file that the preview waits for, after [`crate::workspace::LOADING`].
+    loading: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A document that only a preview tab shows goes to the services after this time, so that a fast move through the
+/// tree does not open each file in them.
+const ANNOUNCE: Duration = Duration::from_millis(500);
 
 enum Content {
     File {
@@ -45,6 +81,7 @@ enum Content {
 }
 
 impl EventEmitter<Close> for Tab {}
+impl EventEmitter<OpenPlace> for Tab {}
 
 impl Tab {
     /// A tab with the view `editor` of the file.
@@ -52,12 +89,24 @@ impl Tab {
         path: PathBuf,
         file: Entity<OpenFile>,
         editor: Entity<Editor>,
-        questions: Questions,
-        memory: Memory,
+        parts: WindowParts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let WindowParts {
+            questions,
+            memory,
+            documents,
+            workspace,
+        } = parts;
+        let popup_focus = cx.focus_handle();
         let subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, hover: &Hover, window, cx| {
+                this.hover(hover, window, cx)
+            }),
+            cx.on_focus_out(&popup_focus, window, |this, _, window, cx| {
+                this.popup_focus_out(window, cx)
+            }),
             cx.subscribe_in(&editor, window, |this, _, _: &CloseFind, window, cx| {
                 this.close_find(window, cx)
             }),
@@ -80,17 +129,33 @@ impl Tab {
             closing: false,
             find: None,
             memory,
+            documents: Some(documents),
+            workspace: Some(workspace),
+            popup: None,
+            tip: None,
+            popup_focus,
+            asking: None,
+            preview: None,
+            loading: None,
             _subscriptions: subscriptions,
         }
     }
 
-    pub fn failed(path: PathBuf, reason: SharedString) -> Self {
+    pub fn failed(path: PathBuf, reason: SharedString, cx: &mut Context<Self>) -> Self {
         Self {
             path,
             content: Content::Failed(reason),
             closing: false,
             find: None,
             memory: Memory::default(),
+            documents: None,
+            workspace: None,
+            popup: None,
+            tip: None,
+            popup_focus: cx.focus_handle(),
+            asking: None,
+            preview: None,
+            loading: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -105,6 +170,50 @@ impl Tab {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    pub fn has_popup(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    pub fn is_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Makes a new tab a preview tab.
+    pub fn set_preview(&mut self, cx: &mut Context<Self>) {
+        let file = self.file().cloned();
+        self.preview = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(ANNOUNCE).await;
+            if let Some(file) = file {
+                file.update(cx, |file, cx| file.announce(cx));
+            }
+        }));
+        cx.notify();
+    }
+
+    /// The preview tab stays as a regular tab, and its document goes to the services at once.
+    pub fn keep(&mut self, cx: &mut Context<Self>) {
+        if self.preview.take().is_none() {
+            return;
+        }
+        if let Some(file) = self.file() {
+            file.update(cx, |file, cx| file.announce(cx));
+        }
+        cx.notify();
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// A preview tab shows the name of the file that it waits for, and "Loading…" in place of its text.
+    pub fn set_loading(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.loading != name {
+            self.loading = name;
+            cx.notify();
+        }
     }
 
     pub fn file(&self) -> Option<&Entity<OpenFile>> {
@@ -238,11 +347,13 @@ impl Tab {
                 div()
                     .when(conflict, |name| name.text_color(theme.warning))
                     .when(disk == Some(&Disk::Deleted), |name| name.line_through())
-                    .child(self.name()),
+                    .when(self.is_preview(), |name| name.italic())
+                    .child(self.loading.clone().unwrap_or_else(|| self.name().into())),
             )
-            .when_some(folder, |label, folder| {
-                label.child(div().text_color(theme.muted_foreground).child(folder))
-            })
+            .when_some(
+                folder.filter(|_| self.loading.is_none()),
+                |label, folder| label.child(div().text_color(theme.muted_foreground).child(folder)),
+            )
             .when(state.is_some_and(|state| state.modified), |label| {
                 label.child(
                     div()
@@ -425,6 +536,7 @@ fn sign_element(sign: Sign, cx: &App) -> impl IntoElement {
                 .children(count.map(|count| count.to_string()))
         }))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowFileProblems), cx))
 }
 
 /// Question Q1 of section 6. Only "Undo Reload" undoes the reload. While another question of the window is open,
@@ -461,19 +573,25 @@ fn ask_undo_reload(
 }
 
 impl Render for Tab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drop_old_popup(window, cx);
+        let message = |text: String| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(Theme::global(cx).muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        if self.loading.is_some() {
+            return message("Loading…".into());
+        }
         let (file, editor) = match &self.content {
             Content::File { file, editor } => (file.clone(), editor.clone()),
             Content::Failed(reason) => {
-                let text = format!("Cannot open “{}”: {reason}.", self.name());
-                return div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(Theme::global(cx).muted_foreground)
-                    .child(text)
-                    .into_any_element();
+                return message(format!("Cannot open “{}”: {reason}.", self.name()));
             }
         };
         v_flex()
@@ -495,6 +613,10 @@ impl Render for Tab {
             .on_action(
                 cx.listener(|this, _: &find_bar::Close, window, cx| this.close_find(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ErrorDescription, _, cx| this.error_description(cx)))
+            .on_action(
+                cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
+            )
             .children(self.banners(&file, cx))
             .children(self.find.clone())
             .child(
@@ -502,8 +624,10 @@ impl Render for Tab {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(editor)
-                    .children(file.read(cx).sign(cx).map(|sign| sign_element(sign, cx))),
+                    .child(editor.clone())
+                    .children(file.read(cx).sign(cx).map(|sign| sign_element(sign, cx)))
+                    .children(self.popup_element(&editor, window, cx))
+                    .children(self.tip_element(cx)),
             )
             .into_any_element()
     }

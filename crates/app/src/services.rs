@@ -179,6 +179,23 @@ impl Services {
         &self.root
     }
 
+    /// Why rust-analyzer gives no answers, in the words of section 7 of diagnostics.md. `None` while it starts or
+    /// runs.
+    pub fn not_running(services: Option<&Self>) -> Option<&'static str> {
+        match services.map(Self::rust) {
+            None | Some(Rust::None) => Some("No language service for this project."),
+            Some(Rust::SafeMode) => Some("rust-analyzer does not run in Safe Mode."),
+            Some(Rust::Starting) => None,
+            Some(Rust::Running { status, .. }) => match status.state {
+                State::NotInstalled(_)
+                | State::Installing
+                | State::Failed { .. }
+                | State::Stopped => Some("rust-analyzer is not running. The status bar tells why."),
+                _ => None,
+            },
+        }
+    }
+
     pub fn server(&self) -> Option<&Arc<Server>> {
         match &self.rust {
             Rust::Running { server, .. } => Some(server),
@@ -416,7 +433,7 @@ impl Services {
         *status = new;
         // In the same wake as the state: with Stop, the signs and the problems go together.
         self.documents.update(cx, |documents, cx| {
-            documents.take_diagnostics(server.as_ref(), cx)
+            documents.take_diagnostics(server.as_ref(), status, cx)
         });
         let messages = server.take_messages();
         let this = cx.entity().downgrade();

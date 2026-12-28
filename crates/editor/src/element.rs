@@ -17,7 +17,7 @@ use verstack_text::Snapshot;
 
 use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
-    editor::Editor,
+    editor::{Editor, Hover},
     pairs,
     problems::{self, MARK_HEIGHT, StripeMark},
     scroll::Scroll,
@@ -369,6 +369,18 @@ impl Frame {
     /// The window x of the start of each line.
     pub fn line_left(&self) -> Pixels {
         self.text_bounds.left() - self.left
+    }
+
+    /// The index of the mark of the error stripe at a point of the window. A mark is small: a point 2 px away from it
+    /// still hits it.
+    pub fn mark_at(&self, position: Point<Pixels>) -> Option<usize> {
+        if !self.track.contains(&position) {
+            return None;
+        }
+        let y = f32::from(position.y - self.track.top());
+        self.stripe
+            .iter()
+            .position(|mark| mark.top - 2. <= y && y < mark.top + MARK_HEIGHT + 2.)
     }
 
     pub fn shape(&self, line: usize) -> Option<&LineShape> {
@@ -965,6 +977,11 @@ fn layout(
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
     editor.find_frame(ask.unwrap_or_default(), &snapshot, cx);
+    if let Some((offset, version)) = editor.visited.take()
+        && version == snapshot.version()
+    {
+        cx.emit(Hover::Visited(offset));
+    }
     Prepaint {
         hitbox,
         text_hitbox,
@@ -1137,10 +1154,21 @@ fn listen(editor: &Entity<Editor>, prepaint: &Prepaint, window: &mut Window) {
     });
     window.on_mouse_event({
         let editor = editor.clone();
+        let hitbox = hitbox.clone();
         move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase.bubble() && event.dragging() && editor.read(cx).dragging() {
+            if !phase.bubble() {
+                return;
+            }
+            if event.dragging() && editor.read(cx).dragging() {
                 editor.update(cx, |editor, cx| {
                     editor.mouse_drag(event.position, window, cx)
+                });
+                return;
+            }
+            let hovered = hitbox.is_hovered(window) && !event.dragging();
+            if hovered || editor.read(cx).hovering() {
+                editor.update(cx, |editor, cx| {
+                    editor.mouse_move(event.position, hovered, window, cx)
                 });
             }
         }

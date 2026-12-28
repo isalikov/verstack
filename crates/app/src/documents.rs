@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt, io, mem,
     path::{Path, PathBuf},
     rc::Rc,
@@ -19,7 +19,8 @@ use futures::channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use verstack_editor::Buffer;
 use verstack_language::{
-    Diagnostic, Edited, FileDiagnostics, LanguageService, Languages, Severity, State,
+    Ask, At, Diagnostic, Documentation, Edited, FileDiagnostics, Health, LanguageService,
+    Languages, Place, Severity, State, Status,
 };
 use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
 use verstack_syntax::Language;
@@ -34,9 +35,51 @@ pub struct Documents {
     languages: Rc<RefCell<Languages>>,
     /// The problems of files that are not open, by service and real path, for the Problems tool window.
     closed: HashMap<(Arc<str>, PathBuf), ClosedSet>,
-    /// Whether each service answers now, by name.
-    answering: HashMap<Arc<str>, bool>,
+    /// Whether each service answers now, by name. The files share it for their signs.
+    answering: Answering,
+    /// What each service that answers said about the whole project, by name.
+    checks: HashMap<Arc<str>, Check>,
+    /// Grows when a set of problems, a check or the open files change.
+    generation: u64,
 }
+
+/// What a language service said about the whole project, for the Project tab of the Problems tool window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Check {
+    /// A cargo check ended since the start of the service.
+    pub checked: bool,
+    /// The message of a health that is a warning or an error: with it, no check runs.
+    pub trouble: Option<String>,
+}
+
+/// One problem in the Problems tool window.
+#[derive(Clone, Debug)]
+pub struct ProblemRow {
+    pub severity: Severity,
+    pub message: Arc<str>,
+    pub full_text: Option<Arc<str>>,
+    pub code: Option<Arc<str>>,
+    /// The line of the start, from 0.
+    pub line: usize,
+    /// The start, for the caret.
+    pub at: At,
+}
+
+impl ProblemRow {
+    fn new<P>(item: &Diagnostic<P>, line: usize, at: At) -> Self {
+        Self {
+            severity: item.severity,
+            message: item.message.clone(),
+            full_text: item.full_text.clone(),
+            code: item.code.as_ref().map(|code| code.name.clone()),
+            line,
+            at,
+        }
+    }
+}
+
+/// Whether each language service answers now, by name, as [`Services`](crate::services::Services) keeps the state.
+type Answering = Rc<RefCell<HashMap<Arc<str>, bool>>>;
 
 /// The problems of one service in a file that is not open.
 type ClosedSet = Arc<[Diagnostic<Point>]>;
@@ -81,6 +124,9 @@ pub struct OpenFile {
     /// A close started, and no open gave the file since. Only then a close or a discard removes the file.
     closing: bool,
     languages: Rc<RefCell<Languages>>,
+    answering: Answering,
+    /// The services do not know the document yet: only a preview tab shows it (3.1 of `docs/specs/window.md`).
+    quiet: bool,
     _buffer: Subscription,
     _edits: Subscription,
 }
@@ -202,10 +248,12 @@ enum Text {
 }
 
 impl Documents {
-    /// Reads the file in the background. If its real path is open, gives that file.
+    /// Reads the file in the background. If its real path is open, gives that file. A `quiet` new file does not go to
+    /// the services until [`OpenFile::announce`]; an open that is not quiet announces the file.
     pub fn open(
         &mut self,
         path: PathBuf,
+        quiet: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<OpenFile>, OpenError>> {
         cx.spawn(async move |this, cx| {
@@ -224,8 +272,13 @@ impl Documents {
             this.update(cx, |this, cx| {
                 let found = this.files.iter().find(|open| open.read(cx).real == real);
                 if let Some(open) = found.cloned() {
-                    // The open wins over a close that runs: a view shows the file again.
-                    open.update(cx, |open, _| open.closing = false);
+                    open.update(cx, |open, cx| {
+                        // The open wins over a close that runs: a view shows the file again.
+                        open.closing = false;
+                        if !quiet {
+                            open.announce(cx);
+                        }
+                    });
                     return open;
                 }
                 let saved = document.snapshot();
@@ -238,6 +291,7 @@ impl Documents {
                     buffer
                 });
                 let languages = this.languages.clone();
+                let answering = this.answering.clone();
                 let open = cx.new(|cx| OpenFile {
                     path,
                     real,
@@ -276,6 +330,8 @@ impl Documents {
                     modified: false,
                     closing: false,
                     languages,
+                    answering,
+                    quiet,
                 });
                 // A change after the read had no file to report to.
                 open.update(cx, |open, cx| {
@@ -285,6 +341,7 @@ impl Documents {
                     open.run(cx);
                 });
                 this.files.push(open.clone());
+                this.generation += 1;
                 open
             })
             .map_err(|_| OpenError(ReadError::Io(io::Error::other("the window is closed"))))
@@ -354,6 +411,32 @@ impl Documents {
                 }
             });
         }
+        // The problems of a deleted file go at once, not at the next check (section 5 of diagnostics.md).
+        let mut sets: Vec<PathBuf> = (self.closed.keys())
+            .filter(|(_, path)| paths.iter().any(|changed| path.starts_with(changed)))
+            .map(|(_, path)| path.clone())
+            .collect();
+        if sets.is_empty() {
+            return;
+        }
+        sets.dedup();
+        let gone = cx.background_spawn(async move {
+            sets.retain(|path| !path.exists());
+            sets
+        });
+        cx.spawn(async move |this, cx| {
+            let gone = gone.await;
+            this.update(cx, |this, cx| {
+                let count = this.closed.len();
+                this.closed.retain(|(_, path), _| !gone.contains(path));
+                if this.closed.len() != count {
+                    this.generation += 1;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Checks the content of each file and whether the person may write it: when the window becomes active, and
@@ -401,26 +484,56 @@ impl Documents {
         true
     }
 
+    /// Closes a file that no view shows any more, after a preview tab showed it. A file with unsaved changes stays.
+    pub fn forget(&mut self, file: &Entity<OpenFile>, cx: &App) {
+        if file.read(cx).unsaved(cx).is_none() {
+            self.remove(file, cx);
+        }
+    }
+
     fn remove(&mut self, file: &Entity<OpenFile>, cx: &App) {
         self.files.retain(|open| open != file);
+        self.generation += 1;
         let file = file.read(cx);
         if file.disk != Disk::Deleted {
             file.tell(|service, path| service.close(path));
         }
     }
 
-    /// Takes the sets of problems that `service` made since the last call: call it on each wake of the service. The
-    /// set of an open file goes to its buffer. A set of a document that closed a moment ago goes nowhere.
-    pub fn take_diagnostics(&mut self, service: &dyn LanguageService, cx: &mut Context<Self>) {
+    /// Takes the sets of problems that `service` made since the last call: call it on each wake of the service, with
+    /// its status. The set of an open file goes to its buffer. A set of a document that closed a moment ago goes
+    /// nowhere.
+    pub fn take_diagnostics(
+        &mut self,
+        service: &dyn LanguageService,
+        status: &Status,
+        cx: &mut Context<Self>,
+    ) {
         let name: Arc<str> = service.name().into();
-        let answers = answers(&service.status().state);
+        let answers = answers(&status.state);
         // The signs show or go.
-        if self.answering.insert(name.clone(), answers) != Some(answers) {
+        let before = self.answering.borrow_mut().insert(name.clone(), answers);
+        if before != Some(answers) {
             for file in &self.files {
                 file.update(cx, |_, cx| cx.notify());
             }
         }
-        for set in service.take_diagnostics().files {
+        let diagnostics = service.take_diagnostics();
+        let check = answers.then(|| Check {
+            checked: diagnostics.checked,
+            trouble: matches!(status.state, State::Ready(health) if health != Health::Ok)
+                .then(|| status.message.clone())
+                .flatten(),
+        });
+        if self.checks.get(&name) != check.as_ref() || !diagnostics.files.is_empty() {
+            match check {
+                Some(check) => self.checks.insert(name.clone(), check),
+                None => self.checks.remove(&name),
+            };
+            self.generation += 1;
+            cx.notify();
+        }
+        for set in diagnostics.files {
             let (path, set) = match set {
                 FileDiagnostics::Open {
                     path,
@@ -454,11 +567,75 @@ impl Documents {
         }
     }
 
+    /// Grows when the problems of a file that is not open, a check or the open files change. The problems of an open
+    /// file are in its buffer.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// What each service that answers said about the whole project.
+    pub fn checks(&self) -> impl Iterator<Item = &Check> {
+        self.checks.values()
+    }
+
+    /// The errors and warnings of all files, by path, each file by place. An open file has the set of a service in its
+    /// buffer; until the first one comes, the set from before the open counts.
+    pub fn project_problems(&self, cx: &App) -> Vec<(PathBuf, Vec<ProblemRow>)> {
+        let shown = |severity: Severity| severity >= Severity::Warning;
+        let mut files: BTreeMap<PathBuf, Vec<ProblemRow>> = BTreeMap::new();
+        for file in &self.files {
+            let file = file.read(cx);
+            let rows = file.problems(cx).into_iter();
+            let rows = rows.filter(|row| shown(row.severity));
+            files.entry(file.real.clone()).or_default().extend(rows);
+        }
+        for ((service, path), items) in &self.closed {
+            let open = self.files.iter().find(|file| &file.read(cx).real == path);
+            if open.is_some_and(|file| file.read(cx).buffer.read(cx).has_diagnostics(service)) {
+                continue;
+            }
+            let rows = items
+                .iter()
+                .filter(|item| shown(item.severity))
+                .map(|item| {
+                    let at = At::Disk {
+                        range: item.range.clone(),
+                    };
+                    ProblemRow::new(item, item.range.start.line, at)
+                });
+            files.entry(path.clone()).or_default().extend(rows);
+        }
+        files
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(path, mut rows)| {
+                rows.sort_by_key(|row| row.line);
+                (path, rows)
+            })
+            .collect()
+    }
+
+    /// The line of a place that a problem names, from 0: in the open document of its path, else as on disk.
+    pub fn line_of(&self, place: &Place, cx: &App) -> Option<usize> {
+        let open = self
+            .files
+            .iter()
+            .find(|file| file.read(cx).real == place.path);
+        match (open, &place.at) {
+            (Some(file), at) => {
+                let buffer = file.read(cx).buffer.read(cx);
+                Some(buffer.snapshot().point(buffer.offset_of(at)).line)
+            }
+            (None, At::Disk { range }) => Some(range.start.line),
+            (None, At::Open { .. }) => None,
+        }
+    }
+
     /// Adds a service and gives it the files that are open now.
     pub fn add_service(&mut self, service: Arc<dyn LanguageService>, cx: &App) {
         for file in &self.files {
             let file = file.read(cx);
-            if file.disk != Disk::Deleted && service.handles(&file.real) {
+            if file.disk != Disk::Deleted && !file.quiet && service.handles(&file.real) {
                 service.open(&file.real, &file.buffer.read(cx).snapshot(), &file.saved);
             }
         }
@@ -485,13 +662,40 @@ impl OpenFile {
         &self.real
     }
 
+    /// The counted problems of the file by place, for the File tab of the Problems tool window.
+    pub fn problems(&self, cx: &App) -> Vec<ProblemRow> {
+        let buffer = self.buffer.read(cx);
+        let snapshot = buffer.snapshot();
+        (buffer.listed_problems(None).into_iter())
+            .map(|(range, item)| {
+                let line = snapshot.point(range.start).line;
+                let at = At::Open {
+                    version: snapshot.version(),
+                    range,
+                };
+                ProblemRow::new(&item, line, at)
+            })
+            .collect()
+    }
+
+    /// Asks the first service of the file that answers for Quick Documentation at `offset`. `None` without one.
+    pub fn documentation(&self, offset: usize, cx: &App) -> Option<Ask<Option<Documentation>>> {
+        let languages = self.languages.borrow();
+        let answering = self.answering.borrow();
+        let service = (languages.of(&self.real))
+            .find(|service| answering.get(service.name()) == Some(&true))?;
+        let snapshot = self.buffer.read(cx).snapshot();
+        Some(service.documentation(&self.real, &snapshot, offset))
+    }
+
     /// `None` if no service answers for the file.
     pub fn sign(&self, cx: &App) -> Option<Sign> {
         let buffer = self.buffer.read(cx);
         let languages = self.languages.borrow();
+        let answering = self.answering.borrow();
         let mut services = languages
             .of(&self.real)
-            .filter(|service| answers(&service.status().state))
+            .filter(|service| answering.get(service.name()) == Some(&true))
             .peekable();
         services.peek()?;
         if let Some(service) = services.find(|service| !buffer.has_diagnostics(service.name())) {
@@ -504,7 +708,19 @@ impl OpenFile {
         })
     }
 
+    /// Gives the document to the services, after a preview tab kept it from them.
+    pub fn announce(&mut self, cx: &App) {
+        if !mem::take(&mut self.quiet) || self.disk == Disk::Deleted {
+            return;
+        }
+        let snapshot = self.buffer.read(cx).snapshot();
+        self.tell(|service, path| service.open(path, &snapshot, &self.saved));
+    }
+
     fn tell(&self, call: impl Fn(&dyn LanguageService, &Path)) {
+        if self.quiet {
+            return;
+        }
         for service in self.languages.borrow().of(&self.real) {
             call(service.as_ref(), &self.real);
         }
@@ -843,11 +1059,11 @@ fn equal(snapshot: &Snapshot, text: &str) -> bool {
             })
 }
 
-/// A service that is not installed, failed or stopped has no answers: its files show no sign.
+/// A service that is not installed, being installed, failed or stopped has no answers: its files show no sign.
 fn answers(state: &State) -> bool {
     !matches!(
         state,
-        State::NotInstalled(_) | State::Failed { .. } | State::Stopped
+        State::NotInstalled(_) | State::Installing | State::Failed { .. } | State::Stopped
     )
 }
 

@@ -1,14 +1,23 @@
 //! One open file: the document, its syntax, the columns of its lines and its problems. All views of the file share
 //! it.
 
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::HashSet,
+    ops::{Range, RangeInclusive},
+    sync::Arc,
+};
 
 use gpui_kit::{AppContext as _, Context, EntityId, EventEmitter, Task};
-use verstack_language::{Diagnostic, Edited, Severity};
+use verstack_language::{At, Diagnostic, Edited, Severity};
 use verstack_syntax::{Highlight, Language, Parser, Syntax};
 use verstack_text::{Document, Edit, Patch, Reverted, Selections, Side, Snapshot, StepId, Version};
 
-use crate::{columns::Columns, commands::Code, problems::Problems};
+use crate::{
+    columns::Columns,
+    commands::Code,
+    problems::{Problems, counted},
+};
 
 /// A change of more lines is measured in the background, so that a paste or an undo does not stop the window.
 const MEASURE_NOW: usize = 64;
@@ -211,11 +220,75 @@ impl Buffer {
         self.problems.iter().map(|set| set.count(severity)).sum()
     }
 
+    /// The counted problems of `service`, or of all services, in the order of the text, with their ranges in the
+    /// current text.
+    pub fn listed_problems(&self, service: Option<&str>) -> Vec<(Range<usize>, Diagnostic)> {
+        let mut found: Vec<_> = self
+            .problems
+            .iter()
+            .filter(|set| service.is_none_or(|service| &*set.service == service))
+            .flat_map(|set| set.touching(0..usize::MAX))
+            .filter(|(_, item)| counted(item))
+            .map(|(range, item)| (range, item.clone()))
+            .collect();
+        found.sort_by_key(|(range, _)| range.start);
+        found
+    }
+
+    /// The counted problems at the character at `offset`, the highest kind first, with their ranges in the current
+    /// text. A problem of zero width is at the character after it, as its wave.
+    pub fn problems_at(&self, offset: usize) -> Vec<(Range<usize>, Diagnostic)> {
+        let mut found: Vec<_> = self
+            .problems
+            .iter()
+            .flat_map(|set| set.touching(offset..offset))
+            .filter(|(range, item)| {
+                counted(item)
+                    && (range.contains(&offset) || range.is_empty() && range.start == offset)
+            })
+            .map(|(range, item)| (range, item.clone()))
+            .collect();
+        found.sort_by_key(|(range, item)| (Reverse(item.severity), range.start));
+        found
+    }
+
+    /// The offset in the current text of a place that a problem names. A line after the end of the text gives the
+    /// end of the text.
+    pub fn offset_of(&self, at: &At) -> usize {
+        let snapshot = self.document.snapshot();
+        match at {
+            At::Open { version, range } => match self.document.patches_since(*version) {
+                Some(patches) => patches.iter().fold(range.start, |offset, patch| {
+                    patch.move_offset(offset, Side::After)
+                }),
+                None => snapshot.clip(range.start),
+            },
+            At::Disk { range } if range.start.line >= snapshot.line_count() => snapshot.len(),
+            At::Disk { range } => {
+                let line = snapshot.line_range(range.start.line);
+                snapshot.clip((line.start + range.start.column).min(line.end))
+            }
+        }
+    }
+
+    /// The counted problems that start in `starts`, in the order of the text.
+    pub(crate) fn problems_starting(&self, starts: RangeInclusive<usize>) -> Vec<Diagnostic> {
+        let mut found: Vec<_> = self
+            .problems
+            .iter()
+            .flat_map(|set| set.touching(*starts.start()..*starts.end()))
+            .filter(|(range, item)| counted(item) && starts.contains(&range.start))
+            .collect();
+        found.sort_by_key(|(range, _)| range.start);
+        found.into_iter().map(|(_, item)| item.clone()).collect()
+    }
+
     pub(crate) fn problems(&self) -> &[Problems] {
         &self.problems
     }
 
-    pub(crate) fn problems_set(&self) -> u64 {
+    /// Grows with each new or cleared set.
+    pub fn problems_set(&self) -> u64 {
         self.problems_set
     }
 

@@ -7,12 +7,13 @@ use verstack_editor::actions as editor;
 
 use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
 use crate::new_file;
+use crate::problems_window::{self, KEY_CONTEXT as PROBLEMS};
 use crate::services::{CompareTextWithRustAnalyzer, TrustProject};
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
-    ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor, HideActiveToolWindow,
-    JumpToLastToolWindow, New, NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk,
-    SaveAll, SelectIn, SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
+    ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor,
+    HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter, Open, PreviousSplitter, Quit,
+    ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -29,6 +30,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-tab", NextSplitter, None),
         KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
+        KeyBinding::new("cmd-6", ActivateProblemsToolWindow, None),
         KeyBinding::new("f12", JumpToLastToolWindow, None),
         KeyBinding::new("alt-f1", SelectIn, None),
         KeyBinding::new("alt-cmd-y", ReloadAllFromDisk, None),
@@ -36,6 +38,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-alt-shift-r", CompareTextWithRustAnalyzer, None),
     ]);
     bind_tree_keys(cx);
+    bind_problems_keys(cx);
     bind_new_keys(cx);
     bind_editor_keys(cx);
     bind_find_keys(cx);
@@ -86,10 +89,15 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Delete Line", editor::DeleteLine),
             MenuItem::action("Join Lines", editor::JoinLines),
         ]),
-        Menu::new("View")
-            .items([MenuItem::submenu(Menu::new("Tool Windows").items([
+        Menu::new("View").items([
+            MenuItem::submenu(Menu::new("Tool Windows").items([
                 MenuItem::action("Project", ActivateProjectToolWindow),
-            ]))]),
+                MenuItem::action("Problems", ActivateProblemsToolWindow),
+            ])),
+            MenuItem::separator(),
+            MenuItem::action("Quick Documentation", editor::QuickDocumentation),
+            MenuItem::action("Error Description", editor::ErrorDescription),
+        ]),
         Menu::new("Navigate").items([
             MenuItem::action("Select In…", SelectIn),
             MenuItem::separator(),
@@ -151,6 +159,19 @@ fn bind_tree_keys(cx: &mut App) {
 }
 
 /// The list of New… (section 2.7).
+fn bind_problems_keys(cx: &mut App) {
+    let context = Some(PROBLEMS);
+    cx.bind_keys([
+        KeyBinding::new("up", problems_window::SelectPrevious, context),
+        KeyBinding::new("down", problems_window::SelectNext, context),
+        KeyBinding::new("enter", problems_window::JumpToSource, context),
+        KeyBinding::new("f4", problems_window::JumpToSource, context),
+        KeyBinding::new("cmd-c", problems_window::Copy, context),
+        KeyBinding::new("escape", FocusEditor, context),
+        KeyBinding::new("shift-escape", HideActiveToolWindow, context),
+    ]);
+}
+
 fn bind_new_keys(cx: &mut App) {
     let context = Some(new_file::KEY_CONTEXT);
     cx.bind_keys([
@@ -236,6 +257,10 @@ fn bind_editor_keys(cx: &mut App) {
         // Section 4 of `docs/specs/diagnostics.md`.
         KeyBinding::new("f2", editor::NextHighlightedError, context),
         KeyBinding::new("shift-f2", editor::PreviousHighlightedError, context),
+        KeyBinding::new("cmd-f1", editor::ErrorDescription, context),
+        // Section 9 of `docs/specs/diagnostics.md`.
+        KeyBinding::new("f1", editor::QuickDocumentation, context),
+        KeyBinding::new("ctrl-j", editor::QuickDocumentation, context),
     ]);
 }
 

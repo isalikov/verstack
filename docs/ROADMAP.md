@@ -4,7 +4,7 @@
 
 **Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-**Stage 2: steps 1 and 2 are done, step 3 is in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary.
+**Stage 2: steps 1 to 3 are done, step 4 is in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary.
 
 What the next session must know:
 
@@ -12,7 +12,7 @@ What the next session must know:
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
-- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). Done: the problems of rust-analyzer and cargo are in the text, on the scrollbar and in the sign at the top right of the editor, and F2 visits them. One mistake that both rust-analyzer and cargo find has one mark, and `lsp` answers the documentation of a name, which nothing shows yet. Not done: the problem popup, the Problems tool window, Quick Documentation, banner B6; then the preview tab.
+- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done, without banner B6. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
@@ -58,21 +58,21 @@ Steps:
 |---|---|---|
 | 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | done |
 | 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
-| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation | in work |
-| 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | specified |
+| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done, without banner B6 |
+| 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | in work |
 | 5 | Completion, Parameter Info | [completion.md](specs/completion.md), specified |
 | 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 
-### Comfort from Sublime Text (planned)
+### Comfort from Sublime Text (A and B are done)
 
 The owner asked for these on 2026-12-28. The steps above stay first, and these come between them, one at a time. The order is a proposal of the lead.
 
 | | Result | When |
 |---|---|---|
 | A | Space below the last line: the last line can scroll up to the top of the view | done |
-| B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | with step 3 |
+| B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | before step 4, which needs such a list too |
 | D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. Our own pictures, or pictures with a free license. The owner chooses from three sets, which are ready | with step 4 |
 | E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | after step 3, which makes the marks of the errors |
