@@ -569,10 +569,10 @@ fn write_loop(shared: &Shared, mut writer: impl Write) {
                 )())
             }
             Entry::Change { uri, text } => documents.get_mut(&uri).map(|document| {
-                let mut content_changes = Vec::new();
-                for text in [text].iter().chain(&more) {
-                    content_changes.extend(sync::changes(text, encoding, &mut document.cr));
-                }
+                let mut texts = vec![text];
+                texts.extend(more);
+                let content_changes =
+                    sync::changes(&texts, encoding, &mut document.cr, sync::MAX_HUNKS);
                 document.version += 1;
                 let text_document = VersionedTextDocumentIdentifier {
                     version: document.version,

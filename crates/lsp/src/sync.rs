@@ -10,6 +10,10 @@ use gen_lsp_types::{
 use verstack_language::Edited;
 use verstack_text::Snapshot;
 
+/// More hunks than this in one `didChange` go as the full text. rust-analyzer needs about 70 µs for each change in
+/// a file of 6.4 MB and answers nothing in that time: 20,000 changes take 1.4 s, the full text 0.01 s.
+pub(crate) const MAX_HUNKS: usize = 1_000;
+
 /// How the server counts a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Encoding {
@@ -61,11 +65,35 @@ pub(crate) fn position(snapshot: &Snapshot, offset: usize, encoding: Encoding) -
     }
 }
 
-/// The changes for one `didChange`.
+pub(crate) fn hunks(texts: &[Text]) -> usize {
+    (texts.iter())
+        .map(|text| match text {
+            Text::Patch(edited) => edited.patch.hunks.len(),
+            Text::Full(_) => 0,
+        })
+        .sum()
+}
+
+/// The changes for one `didChange`: the texts in their order, or the full text after the last one if they have
+/// more than `limit` hunks.
 ///
 /// `cr` tells whether the document has a `\r`. Then it gets its full text, because a server counts a `\r` as a
 /// line break, or removes it before `\n`, and the positions differ from ours. Once set, `cr` stays.
 pub(crate) fn changes(
+    texts: &[Text],
+    encoding: Encoding,
+    cr: &mut bool,
+    limit: usize,
+) -> Vec<TextDocumentContentChangeEvent> {
+    match texts.last() {
+        Some(last) if hunks(texts) > limit => vec![whole(last.after(), cr)],
+        _ => (texts.iter())
+            .flat_map(|text| text_changes(text, encoding, cr))
+            .collect(),
+    }
+}
+
+fn text_changes(
     text: &Text,
     encoding: Encoding,
     cr: &mut bool,
@@ -115,6 +143,8 @@ fn whole(snapshot: &Snapshot, cr: &mut bool) -> TextDocumentContentChangeEvent {
 
 #[cfg(test)]
 mod tests {
+    use std::mem;
+
     use proptest::prelude::*;
     use verstack_text::{Document, Edit, StepId};
 
@@ -211,6 +241,8 @@ mod tests {
         fn changes_give_the_text_of_the_document(
             start in texts(),
             mut transactions in transactions(),
+            held in proptest::collection::vec(any::<bool>(), 6),
+            limit in 0..20usize,
             utf16 in any::<bool>(),
             with_cr in any::<bool>(),
         ) {
@@ -223,13 +255,18 @@ mod tests {
             let mut document = Document::new(&start);
             let mut server = start.clone();
             let mut cr = server.contains('\r');
-            for raw in &transactions {
+            // Held transactions wait and go with the next one that is not held, or at the end.
+            let mut waiting = Vec::new();
+            for (i, raw) in transactions.iter().enumerate() {
                 let before = document.snapshot();
                 let text = before.text(0..before.len()).into_owned();
                 let patch = document.apply(edits(&text, raw), StepId::new(), None);
                 let after = document.snapshot();
-                let edited = Edited { before, patch, after: after.clone(), reload: false };
-                for change in changes(&Text::Patch(edited), encoding, &mut cr) {
+                waiting.push(Text::Patch(Edited { before, patch, after: after.clone(), reload: false }));
+                if held[i] && i + 1 < transactions.len() {
+                    continue;
+                }
+                for change in changes(&mem::take(&mut waiting), encoding, &mut cr, limit) {
                     apply(&mut server, &change, encoding);
                 }
                 prop_assert_eq!(&server, &after.text(0..after.len()));

@@ -12,7 +12,7 @@ What the next session must know:
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
-- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It begins with one rule of language-server.md, section 4: hold the edits while rust-analyzer indexes. Without it, a person who types at once gets no answers.
+- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). Its first part is done: `lsp` holds the edits while rust-analyzer indexes (language-server.md, section 4).
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.

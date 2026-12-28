@@ -154,6 +154,9 @@ struct Locked {
     progress: Vec<(String, Progress)>,
     /// The newest snapshot of each open document.
     documents: HashMap<PathBuf, Snapshot>,
+    /// The changes of open documents that wait until the server has loaded. Section 4: each change starts the
+    /// indexing of rust-analyzer again.
+    held: HashMap<PathBuf, Vec<Text>>,
     /// The connection that gets the messages of documents.
     live: Option<Live>,
     status: Status,
@@ -232,6 +235,7 @@ impl Locked {
             health: None,
             progress: Vec::new(),
             documents: HashMap::new(),
+            held: HashMap::new(),
             live: None,
             status: Status {
                 state: State::Stopped,
@@ -295,6 +299,35 @@ impl Locked {
         );
     }
 
+    /// The server is ready for documents and said that it loads the project. A server that never says how it is
+    /// gets each change at once.
+    fn loading(&self) -> bool {
+        self.ready().is_some()
+            && matches!(self.phase, Phase::Running)
+            && self.health.as_ref().is_some_and(|status| !status.quiescent)
+    }
+
+    /// The held changes go when loading ends, one `didChange` for each document. After the end of the process
+    /// they go away: the next process gets the current texts with `didOpen`. Gives the number of documents whose
+    /// changes went.
+    fn release(&mut self) -> usize {
+        if self.held.is_empty() || self.loading() {
+            return 0;
+        }
+        let held = mem::take(&mut self.held);
+        let Some(connection) = self.ready() else {
+            return 0;
+        };
+        let documents = held.len();
+        for (path, texts) in held {
+            let uri: Arc<str> = sync::uri(&path).into();
+            for text in texts {
+                connection.change(uri.clone(), text);
+            }
+        }
+        documents
+    }
+
     fn ready(&self) -> Option<&Connection> {
         self.live
             .as_ref()
@@ -313,6 +346,12 @@ impl Inner {
     fn update<R>(&self, change: impl FnOnce(&mut Locked) -> R) -> R {
         let mut locked = self.lock();
         let result = change(&mut locked);
+        let released = locked.release();
+        if released > 0 {
+            (self.log).event(format_args!(
+                "Loading ended: held changes go now (documents: {released})"
+            ));
+        }
         locked.refresh();
         result
     }
@@ -1200,13 +1239,17 @@ impl Server {
 
     /// The text of a document as rust-analyzer has it, to find a desync.
     pub fn server_text(&self, path: &Path) -> BoxFuture<'static, Result<String, Unavailable>> {
-        let locked = self.inner.lock();
+        let mut locked = self.inner.lock();
+        let held = locked.held.remove(path).unwrap_or_default();
         let Some(connection) = locked.ready() else {
             return future::ready(Err(Unavailable::NotReady)).boxed();
         };
-        let params = TextDocumentIdentifier {
-            uri: sync::uri(path).into(),
-        };
+        let uri: Arc<str> = sync::uri(path).into();
+        // The answer must have the current text, also while the server loads.
+        for text in held {
+            connection.change(uri.clone(), text);
+        }
+        let params = TextDocumentIdentifier { uri: (*uri).into() };
         connection
             .ask::<String>("rust-analyzer/viewFileText", params)
             .boxed()
@@ -1258,6 +1301,8 @@ impl LanguageService for Server {
             .documents
             .insert(path.to_owned(), snapshot.clone())
             .is_some();
+        // `didOpen` has the current text.
+        locked.held.remove(path);
         if let Some(connection) = locked.ready() {
             let uri: Arc<str> = sync::uri(path).into();
             if reopen {
@@ -1285,7 +1330,14 @@ impl LanguageService for Server {
         if edited.reload {
             locked.reload_check = Some(Instant::now() + RELOAD_CHECK);
         }
-        if let Some(connection) = locked.ready() {
+        if locked.loading() {
+            let held = locked.held.entry(path.to_owned()).or_default();
+            held.push(text);
+            // The full text then goes anyway, and each held snapshot keeps an old version of the text in memory.
+            if sync::hunks(held) > sync::MAX_HUNKS {
+                *held = vec![Text::Full(edited.after.clone())];
+            }
+        } else if let Some(connection) = locked.ready() {
             connection.change(sync::uri(path).into(), text);
         }
     }
@@ -1310,6 +1362,7 @@ impl LanguageService for Server {
 
     fn close(&self, path: &Path) {
         let mut locked = self.inner.lock();
+        locked.held.remove(path);
         if locked.documents.remove(path).is_some()
             && let Some(connection) = locked.ready()
         {
