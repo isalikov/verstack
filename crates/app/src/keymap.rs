@@ -1,6 +1,7 @@
 //! The keys and the menus. The keys come from the macOS keymap of JetBrains IDEs: `docs/specs/editor.md`
 //! and `docs/specs/window.md`.
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 use verstack_editor::actions as editor;
 
@@ -53,18 +54,30 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        // Section 3 of `docs/specs/editing.md`, as JetBrains has it.
+        // The usual items of macOS, then sections 1 and 3 of `docs/specs/editing.md`, as JetBrains has them. In a
+        // text field the first six act on the field: `edit_in_field`.
         Menu::new("Edit").items([
-            MenuItem::action("Find…", find_bar::Find),
-            MenuItem::action("Replace…", find_bar::Replace),
-            MenuItem::action("Find Next", find_bar::FindNext),
-            MenuItem::action("Find Previous", find_bar::FindPrevious),
+            MenuItem::os_action("Undo", editor::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", editor::Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::action(
-                "Add Selection for Next Occurrence",
-                editor::AddSelectionForNextOccurrence,
-            ),
-            MenuItem::action("Select All Occurrences", editor::SelectAllOccurrences),
+            MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
+            MenuItem::separator(),
+            MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Find").items([
+                MenuItem::action("Find…", find_bar::Find),
+                MenuItem::action("Replace…", find_bar::Replace),
+                MenuItem::action("Find Next", find_bar::FindNext),
+                MenuItem::action("Find Previous", find_bar::FindPrevious),
+                MenuItem::separator(),
+                MenuItem::action(
+                    "Add Selection for Next Occurrence",
+                    editor::AddSelectionForNextOccurrence,
+                ),
+                MenuItem::action("Select All Occurrences", editor::SelectAllOccurrences),
+            ])),
             MenuItem::separator(),
             MenuItem::action(
                 "Duplicate Line or Selection",
@@ -92,6 +105,22 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Goto Previous Splitter", PreviousSplitter),
         ]))]),
     ]);
+}
+
+/// The Edit menu sends the actions of the editor. Below `element`, in a text field of the kit, they become the
+/// actions of the field, so that they do not act on the text behind the field.
+pub fn edit_in_field<E: InteractiveElement>(element: E) -> E {
+    element
+        .on_action(|_: &editor::Undo, window, cx| window.dispatch_action(Box::new(input::Undo), cx))
+        .on_action(|_: &editor::Redo, window, cx| window.dispatch_action(Box::new(input::Redo), cx))
+        .on_action(|_: &editor::Cut, window, cx| window.dispatch_action(Box::new(input::Cut), cx))
+        .on_action(|_: &editor::Copy, window, cx| window.dispatch_action(Box::new(input::Copy), cx))
+        .on_action(|_: &editor::Paste, window, cx| {
+            window.dispatch_action(Box::new(input::Paste), cx)
+        })
+        .on_action(|_: &editor::SelectAll, window, cx| {
+            window.dispatch_action(Box::new(input::SelectAll), cx)
+        })
 }
 
 /// Section 2.1 and 2.3 of `docs/specs/window.md`.

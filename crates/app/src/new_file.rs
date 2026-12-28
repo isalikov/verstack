@@ -175,6 +175,7 @@ impl Render for NewEntry {
                 .into_any_element();
         }
         v_flex()
+            .map(crate::keymap::edit_in_field)
             .gap_2()
             .child(Input::new(&self.input))
             .when_some(self.error.clone(), |field, error| {

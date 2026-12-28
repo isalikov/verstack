@@ -395,6 +395,7 @@ impl Render for FindBar {
                 )
         };
         v_flex()
+            .map(crate::keymap::edit_in_field)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::toggle_match_case))
             .on_action(cx.listener(Self::toggle_words))
@@ -412,5 +413,60 @@ impl Render for FindBar {
             .border_color(theme.border)
             .child(find_row)
             .when(self.replace_mode, |bar| bar.child(replace_row()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use gpui_kit::{AppContext as _, ClipboardItem, TestAppContext, VisualTestContext, base};
+    use verstack_editor::actions as editor;
+
+    use super::Find;
+    use crate::workspace::{Start, Workspace};
+
+    /// Mistake: an item of the Edit menu acts on the text behind the find field. The menu sends the actions of the
+    /// editor, so the field must take them.
+    #[test]
+    fn the_edit_menu_acts_on_the_find_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, "text\n").unwrap();
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let window = app.add_window(move |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(Start::Path(path), window, cx));
+            base::Root::new(workspace, window, cx)
+        });
+        let workspace = window
+            .read_with(&app, |root, _| root.view().clone().downcast::<Workspace>())
+            .unwrap()
+            .unwrap();
+        app.run_until_parked();
+        let cx = &mut VisualTestContext::from_window(window.into(), &app);
+        cx.dispatch_action(Find);
+        cx.run_until_parked();
+        cx.simulate_input("abc");
+
+        cx.dispatch_action(editor::SelectAll);
+        cx.dispatch_action(editor::Cut);
+        cx.run_until_parked();
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard(cx).as_deref(), Some("abc"));
+        cx.dispatch_action(editor::Undo);
+        cx.write_to_clipboard(ClipboardItem::new_string("x".into()));
+        cx.dispatch_action(editor::SelectAll);
+        cx.dispatch_action(editor::Copy);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx).as_deref(), Some("abc"));
+
+        let text = workspace.read_with(cx, |workspace, cx| {
+            let file = workspace.active().unwrap().read(cx).file().unwrap();
+            let snapshot = file.read(cx).buffer().read(cx).snapshot();
+            snapshot.text(0..snapshot.len()).into_owned()
+        });
+        assert_eq!(text, "text\n");
     }
 }
