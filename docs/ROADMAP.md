@@ -78,7 +78,7 @@ The owner asked for these on 2026-12-28. The steps above stay first, and these c
 | A | Space below the last line: the last line can scroll up to the top of the view | done |
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | done |
-| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. Our own pictures, or pictures with a free license. The owner chooses from three sets, which are ready | with step 4 |
+| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | in work: the pictures first, then the code after step 4 |
 | E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | after step 3, which makes the marks of the errors |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
 
