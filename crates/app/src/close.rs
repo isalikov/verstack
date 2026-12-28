@@ -421,8 +421,8 @@ fn choice(save: bool, answer: Result<usize, oneshot::Canceled>) -> Choice {
 }
 
 /// The question about the documents that a close would lose. With `save`, at least one of them can be saved:
-/// Save (⏎), Don't Save, Cancel (⎋), as in macOS programs. Else a save cannot help, and question Q2 or Q3 tells why:
-/// Cancel (⏎ and ⎋), and the button that loses the changes. `ending` is `None` for tabs.
+/// Save (⏎), Don't Save (⌘D), Cancel (⎋ and Space), as in macOS programs. Else a save cannot help, and question Q2
+/// or Q3 tells why: Cancel (⏎ and ⎋), and the button that loses the changes. `ending` is `None` for tabs.
 fn ask(
     save: bool,
     ending: Option<Ending>,
@@ -433,11 +433,21 @@ fn ask(
     let names: Vec<_> = (shown.iter())
         .map(|(file, reason, _)| (file.read(cx).name(), reason.clone()))
         .collect();
+    // Not `PromptButton::cancel`, on purpose: GPUI gives the first focus, and so Space, to the last button that is not
+    // of the Cancel kind, and `From<&str>` makes "Cancel" of that kind. As a usual button, Cancel gets the focus, and
+    // Space cannot lose text. macOS itself gives ⎋ to a button with the title "Cancel" and ⌘D to "Don't Save".
+    let save_buttons = |save: &str| {
+        vec![
+            PromptButton::new(save),
+            PromptButton::new("Don't Save"),
+            PromptButton::new("Cancel"),
+        ]
+    };
     let (message, detail, buttons) = match (save, &names[..]) {
         (true, [(name, _)]) => (
             format!("Do you want to save the changes you made to “{name}”?"),
             LOST.to_owned(),
-            vec!["Save", "Don't Save", "Cancel"],
+            save_buttons("Save"),
         ),
         (true, _) => (
             format!(
@@ -445,16 +455,21 @@ fn ask(
                 files(names.len())
             ),
             format!("{}\n\n{LOST}", list(&names)),
-            vec!["Save All", "Don't Save", "Cancel"],
+            save_buttons("Save All"),
         ),
+        // Here Cancel comes first, so the trick above does not help: Space chooses the button that loses the changes.
         (false, [(name, reason)]) if ending.is_none() => (
             format!("Close “{name}” and lose your changes?"),
             q2_detail(reason),
-            vec!["Cancel", "Close and Lose Changes"],
+            vec!["Cancel".into(), PromptButton::new("Close and Lose Changes")],
         ),
         (false, _) => {
             let (message, button) = q3(ending, names.len());
-            (message, list(&names), vec!["Cancel", button])
+            (
+                message,
+                list(&names),
+                vec!["Cancel".into(), PromptButton::new(button)],
+            )
         }
     };
     window.prompt(PromptLevel::Warning, &message, Some(&detail), &buttons, cx)

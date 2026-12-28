@@ -402,7 +402,7 @@ A click on it activates the tab of the first file.
 >
 > [Save] [Don't Save] [Cancel]
 
-For more files the first line is "Do you want to save the changes you made to 3 files?", the second lists the files, at most 10, as Q3 does, and the first button is Save All. Return chooses Save, ⎋ chooses Cancel, as in macOS programs; the native question of GPUI gives Space to Don't Save. Save saves only the documents of the question; Don't Save closes them without a write. An answer fits only the state that the question showed (rule 11): if a document changed before the answer, the question asks again. Decision of the owner, 2026-12-28.
+For more files the first line is "Do you want to save the changes you made to 3 files?", the second lists the files, at most 10, as Q3 does, and the first button is Save All. Return chooses Save, ⌘D chooses Don't Save, ⎋ and Space choose Cancel, as in macOS programs. GPUI gives the first focus, and so Space, to the last button that it does not take for a Cancel button, so Verstack gives Cancel as a usual button; macOS still gives it ⎋ by its title. Save saves only the documents of the question; Don't Save closes them without a write. An answer fits only the state that the question showed (rule 11): if a document changed before the answer, the question asks again. Decision of the owner, 2026-12-28.
 
 **Q2. Close a tab that Verstack cannot save** (a native question):
 

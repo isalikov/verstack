@@ -42,7 +42,7 @@ A comment has one colour from its first sign to its last one, also `///` and `//
 
 ## 5. License
 
-One Dark Pro has the MIT license. Its text is in `assets/themes/one-dark-pro.LICENSE`, and a release contains it. We take only the values of the colours.
+One Dark Pro has the MIT license. Its text is in `assets/themes/one-dark-pro.LICENSE` and in [NOTICES.md](../../NOTICES.md), which a release contains as `Verstack.app/Contents/Resources/NOTICES.md`. We take only the values of the colours.
 
 ## 6. Done when
 
