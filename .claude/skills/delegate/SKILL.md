@@ -52,6 +52,7 @@ The laptop has 10 cores and 16 GB of memory. A GPUI build uses most of them.
 
 - One heavy process at a time, for all agents and the lead together. Heavy: build, clippy, tests, benchmarks, a run over a large project.
 - `scripts/heavy` makes a queue. A caller waits for up to 9 minutes, then gets exit code 75. Give the Bash call a timeout of 600000 ms.
+- No command holds the queue for more than 5 minutes. Cut a longer run, for example a fuzzer, into parts with a separate `scripts/heavy` each, so that the others go between them. A fuzzer of 30 minutes once stopped two engineers.
 - A maximum of two engineers write Rust at the same time, in crates that do not depend on each other. In one checkout, half-written code of one breaks the build of the other. The other members read, research or review.
 - All agents use the same checkout and the same `target`. Do not use `isolation: worktree`: each worktree compiles GPUI again.
 - Before you start a team, look at the load: `uptime` and `memory_pressure | tail -1`. If other work already loads the computer, start fewer agents.

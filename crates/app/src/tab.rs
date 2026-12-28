@@ -435,6 +435,25 @@ impl Tab {
                 cx,
             ));
         }
+        // B6 of `docs/specs/diagnostics.md`, section 7. The fix that adds `mod` comes with the context actions.
+        if state.outside_crates {
+            banners.push(banner(
+                Level::Info,
+                "This file is not part of any crate. rust-analyzer does not check it.".into(),
+                Vec::new(),
+                cx,
+            ));
+        }
+        // B9 of `docs/specs/languages.md`, section 6. The limits are in bytes: 1 MB is 1,000,000.
+        if let Some(limit) = state.over_limit {
+            let megabytes = limit as f64 / 1_000_000.;
+            banners.push(banner(
+                Level::Info,
+                format!("No syntax colours: the file is larger than {megabytes} MB."),
+                Vec::new(),
+                cx,
+            ));
+        }
         banners
     }
 }

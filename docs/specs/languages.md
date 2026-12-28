@@ -1,6 +1,6 @@
 # Colours and editing for TOML, JSON, YAML and Markdown
 
-State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), the editing rules of section 5, and the older colours of section 7. A file above its limit of section 6 opens as plain text, without the banner. The rest of section 6 is planned.
+State: in progress. This is group 1 of "Languages and formats" in `docs/ROADMAP.md`, before step 4 of stage 2. Done: the colours of JSON, JSON with Comments, TOML, YAML and Markdown (sections 1 to 4), the editing rules of section 5, and the older colours of section 7. A file above its limit of section 6 opens as plain text with banner B9. Planned: an edit that crosses the limit removes the tree or brings it back (section 6).
 
 ## Purpose
 

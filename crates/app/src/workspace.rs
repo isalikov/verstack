@@ -528,20 +528,8 @@ impl Workspace {
                         let tab = match found(this, cx, &|tab| tab.file() == Some(&file)) {
                             Some(tab) => tab,
                             None => {
-                                // The first click of a double click asked for a preview of the file, and its read
-                                // did not end yet: the tab takes the place of the preview tab.
-                                let preview = (target == Some(active)
-                                    && this.preview.wanted.as_ref() == Some(&path))
-                                .then(|| this.preview_tab(cx))
-                                .flatten();
-                                let tab = this.new_tab(path, file, window, cx);
-                                match preview {
-                                    Some(old) => {
-                                        this.preview.wanted = None;
-                                        this.replace_tab(&old, tab.clone(), window, cx);
-                                    }
-                                    None => this.place(tab.clone(), target, window, cx),
-                                }
+                                let tab = this.new_tab(path.clone(), file, window, cx);
+                                this.place_opened(&path, tab.clone(), target, window, cx);
                                 tab
                             }
                         };
@@ -559,7 +547,10 @@ impl Workspace {
                     Err(error) => {
                         let reason: SharedString = error.to_string().into();
                         if let Some(tab) = found(this, cx, &|tab| tab.path() == path) {
-                            tab.update(cx, |tab, cx| tab.set_failed(reason, cx));
+                            tab.update(cx, |tab, cx| {
+                                tab.set_failed(reason, cx);
+                                tab.keep(cx);
+                            });
                             this.activate(&tab, focus, window, cx);
                         } else if this.root.is_none() && this.layout.tabs().next().is_none() {
                             // A file from the command line is all that the window shows.
@@ -567,8 +558,8 @@ impl Workspace {
                             this.notice = Some(text.into());
                             cx.notify();
                         } else {
-                            let tab = cx.new(|cx| Tab::failed(path, reason, cx));
-                            this.place(tab.clone(), target, window, cx);
+                            let tab = cx.new(|cx| Tab::failed(path.clone(), reason, cx));
+                            this.place_opened(&path, tab.clone(), target, window, cx);
                             this.activate(&tab, focus, window, cx);
                         }
                     }
@@ -577,6 +568,29 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Puts the new tab of an open in its split. If the first click of a double click asked for a preview of the
+    /// file and its read did not end yet, the tab takes the place of the preview tab.
+    fn place_opened(
+        &mut self,
+        path: &Path,
+        tab: Entity<Tab>,
+        target: Option<SplitId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.layout.active_split().id;
+        let preview = (target == Some(active) && self.preview.wanted.as_deref() == Some(path))
+            .then(|| self.preview_tab(cx))
+            .flatten();
+        match preview {
+            Some(old) => {
+                self.preview.wanted = None;
+                self.replace_tab(&old, tab, window, cx);
+            }
+            None => self.place(tab, target, window, cx),
+        }
     }
 
     /// Shows a file that the tree selected, by the rules of 3.1. Focus stays where it is.

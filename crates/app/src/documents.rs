@@ -127,6 +127,8 @@ pub struct OpenFile {
     answering: Answering,
     /// The services do not know the document yet: only a preview tab shows it (3.1 of `docs/specs/window.md`).
     quiet: bool,
+    outside_crates: bool,
+    over_limit: Option<usize>,
     _buffer: Subscription,
     _edits: Subscription,
 }
@@ -139,6 +141,11 @@ pub struct FileState {
     pub read_only: bool,
     /// The reason why the last save failed, while the document has unsaved changes.
     pub save_error: Option<SharedString>,
+    /// Banner B6: no crate includes the file, so rust-analyzer does not check it.
+    pub outside_crates: bool,
+    /// Banner B9: the limit in bytes of the language of the file, when the file was larger and opened without
+    /// colours.
+    pub over_limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,8 +290,9 @@ impl Documents {
                 }
                 let saved = document.snapshot();
                 // A file above the limit opens as plain text.
-                let language = Language::of_path(&path, &saved)
-                    .filter(|language| saved.len() <= language.limit());
+                let found = Language::of_path(&path, &saved);
+                let language = found.filter(|language| saved.len() <= language.limit());
+                let over_limit = found.filter(|_| language.is_none()).map(Language::limit);
                 let buffer = cx.new(|cx| {
                     let mut buffer = Buffer::new(document, language, cx);
                     buffer.set_read_only(!may_write, cx);
@@ -332,6 +340,8 @@ impl Documents {
                     languages,
                     answering,
                     quiet,
+                    outside_crates: false,
+                    over_limit,
                 });
                 // A change after the read had no file to report to.
                 open.update(cx, |open, cx| {
@@ -539,8 +549,8 @@ impl Documents {
                     path,
                     version,
                     items,
-                    ..
-                } => (path, Some((version, items))),
+                    outside_crates,
+                } => (path, Some((version, items, outside_crates))),
                 FileDiagnostics::Disk { path, items } => {
                     let key = (name.clone(), path);
                     if items.is_empty() {
@@ -558,8 +568,9 @@ impl Documents {
                 continue;
             };
             file.update(cx, |file, cx| {
+                file.outside_crates = set.as_ref().is_some_and(|(.., outside)| *outside);
                 file.buffer.update(cx, |buffer, cx| match set {
-                    Some((version, items)) => buffer.set_diagnostics(&name, version, items, cx),
+                    Some((version, items, _)) => buffer.set_diagnostics(&name, version, items, cx),
                     None => buffer.clear_diagnostics(&name, cx),
                 });
                 cx.notify();
@@ -734,6 +745,8 @@ impl OpenFile {
             read_only: self.read_only,
             // Without unsaved changes, a failed save does not matter.
             save_error: self.save_error.clone().filter(|_| modified),
+            outside_crates: self.outside_crates,
+            over_limit: self.over_limit,
         }
     }
 

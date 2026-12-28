@@ -12,7 +12,7 @@ What the next session must know:
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
-- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done, without banner B6. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
+- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - Step 4 follows [specs/navigation.md](specs/navigation.md). Done: `language` and `lsp` answer the questions about declarations, implementations and usages. Not done: the paths of libraries and generated files (section 3), and the whole interface: the keys, ⌘ and the mouse, the chooser, Find, Back and Forward. Find Action (row C) comes before the interface.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
@@ -59,7 +59,7 @@ Steps:
 |---|---|---|
 | 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | done |
 | 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
-| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done, without banner B6 |
+| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done |
 | 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | in work |
 | 5 | Completion, Parameter Info | [completion.md](specs/completion.md), specified |
 | 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |
@@ -103,7 +103,7 @@ The owner named this list on 2026-12-28. Colours need only a grammar of tree-sit
 
 | Group | Colours for | When |
 |---|---|---|
-| 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project: [languages.md](specs/languages.md). JSON, TOML, YAML and Markdown have their colours and editing rules. Not done: the banner of a large file | between the steps of stage 2, before step 4 |
+| 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project: [languages.md](specs/languages.md). JSON, TOML, YAML and Markdown have their colours and editing rules. A file above its limit opens as plain text with banner B9. Not done: an edit that crosses the limit does not add or remove the tree | between the steps of stage 2, before step 4 |
 | 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf | between the steps of stage 2, after group 1 |
 | 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
 | 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
