@@ -19,6 +19,7 @@ use verstack_text::{Patch, Point, Side, Snapshot};
 use crate::documents::{Documents, OpenFile};
 use crate::group_list::{self, INDENT};
 use crate::history::offset;
+use crate::icons;
 use crate::navigate::{self, FileOf, Target, Text};
 use crate::services::{Rust, Services};
 use crate::tab::{OpenPlace, Tab};
@@ -1055,6 +1056,7 @@ impl FindWindow {
                             );
                         group_list::group(
                             Some(arrow.into_any_element()),
+                            icons::of_path(&group.path),
                             group.name.clone(),
                             group.folder.clone(),
                             group.len(),

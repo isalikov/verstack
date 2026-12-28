@@ -23,6 +23,7 @@ use verstack_text::StepId;
 use crate::close::Questions;
 use crate::documents::{Disk, Documents, FileState, OUTSIDE_CRATES, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
+use crate::icons;
 use crate::navigate::{
     FindUsages, FindUsagesInFile, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
     HighlightUsagesInFile, ShowUsages,
@@ -349,8 +350,8 @@ impl Tab {
         Some(self.file()?.read(cx).state(cx))
     }
 
-    /// The content of the tab in the tab row: the marks of section 3, the name, and the end of the folder path that
-    /// tells equal names apart.
+    /// The content of the tab in the tab row: the file icon, the marks of section 3, the name, and the end of the folder
+    /// path that tells equal names apart.
     pub fn label(&self, folder: Option<String>, cx: &App) -> impl IntoElement {
         let theme = Theme::global(cx);
         let state = self.state(cx);
@@ -359,9 +360,15 @@ impl Tab {
         let conflict = disk == Some(&Disk::Conflict);
         let warning = conflict || matches!(disk, Some(Disk::Unreadable(_)));
         let mark = |icon: Icon, color| icon.size_3p5().flex_none().text_color(color);
+        // The icon stays at the left edge of each tab: section 2 of `docs/specs/file-icons.md`.
+        let picture = match &self.loading {
+            Some(name) => icons::file(name, ""),
+            None => icons::of_path(&self.path),
+        };
         h_flex()
             .gap_1()
             .items_center()
+            .child(icons::image(picture))
             .when(state.is_some_and(|state| state.read_only), |label| {
                 label.child(mark(
                     Icon::new(assets::IconName::Lock),

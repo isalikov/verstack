@@ -13,7 +13,7 @@ use gpui_kit::component::{IndexPath, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::keymap;
+use crate::{icons, keymap};
 
 gpui_kit::actions!(
     chooser,
@@ -40,6 +40,8 @@ const ROW: Pixels = px(26.);
 pub struct Row<T> {
     /// What the use gets when the person chooses the row.
     pub value: T,
+    /// The file icon of a row that points into a file. An action has none.
+    pub picture: Option<&'static str>,
     pub text: SharedString,
     /// Byte ranges of `text` in the highlight colour of lists.
     pub marks: Vec<Range<usize>>,
@@ -183,6 +185,7 @@ impl<T: 'static> ListDelegate for Rows<T> {
                 h_flex()
                     .w_full()
                     .gap_2()
+                    .children(row.picture.map(icons::image))
                     // A long line of code gives the detail some room.
                     .child(
                         div()

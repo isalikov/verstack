@@ -2,7 +2,7 @@
 
 Row D of the [roadmap](../ROADMAP.md). Each file and folder has a coloured picture in the Project tree, the tabs, the groups of Problems and Find, and the chooser. The owner chose set A, Material Icon Theme 5.41.0 [MAT], on 2026-12-28.
 
-State: planned. The pictures are in [`assets/file-icons/`](../../assets/file-icons/README.md). No code draws them yet.
+State: sections 1 to 3 are done, in `crates/app/src/icons.rs`. The notices file of section 4 is not done yet. The pictures are in [`assets/file-icons/`](../../assets/file-icons/README.md).
 
 Marks: **Proposal**: our decision, not a fact of another product. **Later**: not in the first step. Codes in square brackets point to "Sources".
 

@@ -14,6 +14,7 @@ use verstack_text::{Matcher, Version};
 use super::{Content, OpenPlace, Tab};
 use crate::chooser::{Chooser, ChooserEvent, Row, Section};
 use crate::documents::OpenFile;
+use crate::icons;
 use crate::navigate::{self, Target};
 
 /// After this time without an answer, the hint says that Verstack waits (2.2).
@@ -403,6 +404,10 @@ impl Tab {
         let title = navigate::title(question, name, targets.len());
         let noun = navigate::noun(question);
         let rows = targets.clone();
+        // The file icons once, not for each key.
+        let pictures: Vec<_> = (targets.iter())
+            .map(|target| icons::of_path(&target.place.path))
+            .collect();
         // 10,000 rows: each key matches the line texts, and each path once.
         let fill = move |typed: &str| {
             let terms: Vec<Matcher> = typed.split_whitespace().map(Matcher::new).collect();
@@ -427,6 +432,7 @@ impl Tab {
                 })
                 .map(|(ix, target)| Row {
                     value: ix,
+                    picture: Some(pictures[ix]),
                     text: target.text.clone(),
                     marks: vec![target.name.clone()],
                     note: None,

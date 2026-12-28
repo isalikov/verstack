@@ -209,6 +209,7 @@ fn row(items: &[Item], ix: usize, terms: &[Matcher]) -> Row<usize> {
         .map(|word| (SharedString::from(*word), marks(word, &in_word)));
     Row {
         value: ix,
+        picture: None,
         text: item.name.into(),
         marks: marks(item.name, &in_name),
         note,

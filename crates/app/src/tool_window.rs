@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use verstack_project::Change;
 
+use crate::icons;
 use crate::tree::{Job, Kind, Row, Tree};
 use crate::workspace::open_button;
 
@@ -293,16 +294,16 @@ impl ToolWindow {
             _ => false,
         };
         let selected = self.tree.as_ref().and_then(Tree::selected_index) == Some(ix);
-        let (chevron, icon) = match row.kind {
+        let (chevron, picture) = match row.kind {
             Kind::Folder { expanded } => (
                 Some(if expanded {
                     IconName::ChevronDown
                 } else {
                     IconName::ChevronRight
                 }),
-                Some(IconName::Folder),
+                Some(icons::folder(expanded)),
             ),
-            Kind::File => (None, Some(IconName::File)),
+            Kind::File => (None, Some(icons::of_path(&row.path))),
             Kind::Loading | Kind::Failed(_) => (None, None),
         };
         let label: SharedString = match &row.kind {
@@ -345,13 +346,8 @@ impl ToolWindow {
                         )
                     }),
             )
-            .when_some(icon, |content, icon| {
-                content.child(
-                    Icon::new(icon)
-                        .size_4()
-                        .flex_none()
-                        .text_color(theme.muted_foreground),
-                )
+            .when_some(picture, |content, picture| {
+                content.child(icons::image(picture))
             })
             .child(
                 div()

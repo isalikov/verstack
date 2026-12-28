@@ -2,11 +2,11 @@
 //! windows look the same and take clicks in the same way.
 
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::navigate;
+use crate::{icons, navigate};
 
 pub const ROW_HEIGHT: Pixels = px(24.);
 pub const FONT_SIZE: Pixels = px(13.);
@@ -64,6 +64,7 @@ pub fn note(text: impl Into<SharedString>, theme: &Theme) -> AnyElement {
 /// A group of a file: the arrow of a group that collapses, the file icon, the name, the folder and the count in grey.
 pub fn group(
     arrow: Option<AnyElement>,
+    picture: &'static str,
     name: SharedString,
     folder: SharedString,
     count: usize,
@@ -72,12 +73,7 @@ pub fn group(
     h_flex()
         .gap_1()
         .children(arrow)
-        .child(
-            Icon::new(IconName::File)
-                .size_4()
-                .flex_none()
-                .text_color(theme.muted_foreground),
-        )
+        .child(icons::image(picture))
         .child(div().flex_none().child(name))
         .when(!folder.is_empty(), |group| {
             group.child(

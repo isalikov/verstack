@@ -6,6 +6,7 @@ mod find_bar;
 mod find_window;
 mod group_list;
 mod history;
+mod icons;
 mod keymap;
 mod layout;
 mod macos;
@@ -57,6 +58,8 @@ fn main() {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::init(cx);
+        // The file icons are ready for the first frame: section 3 of `docs/specs/file-icons.md`.
+        icons::init(cx);
         // Notifications at the bottom stay above the status bar.
         gpui_kit::component::Theme::global_mut(cx)
             .notification

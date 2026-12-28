@@ -13,6 +13,7 @@ use verstack_text::Version;
 
 use crate::documents::{Documents, OUTSIDE_CRATES, OpenFile, ProblemRow, Sign};
 use crate::group_list::{self, INDENT};
+use crate::icons;
 use crate::services::Services;
 use crate::tab::OpenPlace;
 use crate::theme;
@@ -322,6 +323,7 @@ impl ProblemsWindow {
                         });
                         group_list::group(
                             None,
+                            icons::of_path(path),
                             name.to_string().into(),
                             folder.unwrap_or_default().into(),
                             *count,
