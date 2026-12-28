@@ -50,7 +50,8 @@ pub(crate) fn install(
     let mut command = rustup_command(&rustup, root, env);
     match missing {
         Missing::Component { .. } => command.args(["component", "add", "rust-analyzer"]),
-        Missing::Toolchain { .. } => command.args(["toolchain", "install"]),
+        // Without the flag, rustup also updates itself, and the person did not agree to that.
+        Missing::Toolchain { .. } => command.args(["toolchain", "install", "--no-self-update"]),
         Missing::Program => return None,
     };
     Some(command)
@@ -82,10 +83,31 @@ fn rustup_which(
     };
     if output.status.success() {
         let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        return Found::Toolchain(path.into());
+        return whole(path.into());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     missing(&stderr).map_or_else(|| Found::Failed(stderr.trim().to_owned()), Found::Missing)
+}
+
+/// A rustup that was killed during an install leaves a toolchain without some of its programs, and rustup still
+/// names its server. Without `rustc` beside the server, `rustup toolchain install` repairs the toolchain.
+fn whole(server: PathBuf) -> Found {
+    if server
+        .parent()
+        .is_some_and(|folder| executable(&folder.join("rustc")))
+    {
+        return Found::Toolchain(server);
+    }
+    // `toolchains/<name>/bin/rust-analyzer`
+    let name = server.ancestors().nth(2).and_then(Path::file_name);
+    let toolchain = name.map_or_else(String::new, |name| short(&name.to_string_lossy()));
+    Found::Missing(Missing::Toolchain { toolchain })
+}
+
+/// A toolchain name without the host of this Mac.
+fn short(name: &str) -> String {
+    let host = format!("-{}-apple-darwin", std::env::consts::ARCH);
+    name.strip_suffix(&host).unwrap_or(name).to_owned()
 }
 
 /// Reads the errors of `rustup which`:
@@ -94,10 +116,7 @@ fn rustup_which(
 /// - "toolchain '1.90.0-aarch64-apple-darwin' is not installed"
 /// - "custom toolchain 'x' specified in override file '/p/rust-toolchain.toml' is not installed"
 fn missing(stderr: &str) -> Option<Missing> {
-    let host = format!("-{}-apple-darwin", std::env::consts::ARCH);
-    let name = |quoted: Option<&str>| {
-        quoted.map(|name| name.strip_suffix(&host).unwrap_or(name).to_owned())
-    };
+    let name = |quoted: Option<&str>| quoted.map(short);
     stderr.lines().find_map(|line| {
         if line.contains("unknown binary") || line.contains("not installed for") {
             name(line.rsplit('\'').nth(1)).map(|toolchain| Missing::Component { toolchain })
@@ -166,4 +185,36 @@ fn is_rustup(program: &Path) -> bool {
     program
         .parent()
         .is_some_and(|dir| same(program, &dir.join("rustup")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// The mistake: a toolchain that a killed install left without `rustc` counts as installed, and rust-analyzer
+    /// runs without a compiler.
+    #[test]
+    fn a_toolchain_without_its_compiler_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let arch = std::env::consts::ARCH;
+        let bin = dir
+            .path()
+            .join(format!("toolchains/1.100.0-{arch}-apple-darwin/bin"));
+        fs::create_dir_all(&bin).unwrap();
+        let program = |name: &str| {
+            fs::write(bin.join(name), "").unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        program("rust-analyzer");
+        program("cargo");
+        let server = bin.join("rust-analyzer");
+        assert!(matches!(
+            whole(server.clone()),
+            Found::Missing(Missing::Toolchain { toolchain }) if toolchain == "1.100.0"
+        ));
+        program("rustc");
+        assert!(matches!(whole(server), Found::Toolchain(_)));
+    }
 }

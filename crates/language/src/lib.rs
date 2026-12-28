@@ -66,7 +66,7 @@ pub struct Status {
     pub state: State,
     /// The newest task of the server that is not finished.
     pub progress: Option<Progress>,
-    /// What the server said about its health.
+    /// What the server said about its health. During an install, the last line of the installer.
     pub message: Option<String>,
 }
 

@@ -178,12 +178,11 @@ fn item(rust: &Rust) -> Option<Item> {
                 &[Act::Server(act.0, act.1)],
             )
         }
-        State::Installing => item(
-            "installing…",
-            "rustup installs it. The log gets the output.".into(),
-            Tone::Normal,
-            &[],
-        ),
+        State::Installing => {
+            let line = status.message.as_deref().unwrap_or("rustup installs it.");
+            let summary = format!("{line}\nVerstack can be closed: the install continues.");
+            item("installing…", summary, Tone::Normal, &[Act::ShowLog])
+        }
         State::Starting => item(
             "starting…",
             "Starting.".into(),

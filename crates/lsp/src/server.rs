@@ -9,7 +9,7 @@ use std::{
     ffi::OsString,
     fmt::{self, Write as _},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     mem,
     path::{Path, PathBuf},
     process::{ChildStderr, Command, ExitStatus, Stdio},
@@ -56,6 +56,9 @@ const CRASH_WINDOW: Duration = Duration::from_secs(180);
 /// After the last reload from disk, the server checks the code again once.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 const LOG_LIMIT: u64 = 10 << 20;
+/// One rustup of Verstack at a time on this Mac: it holds a lock on this file in the log folder until it ends, also
+/// after Verstack quits. The file has the path of the log that gets the output of that rustup.
+const INSTALL_LOCK: &str = "rustup.lock";
 /// The longest text of one event in the log. A message of the server can have 256 MB.
 const EVENT_LIMIT: usize = 64 << 10;
 /// A request that no server knows. LSP requires an error for a request that starts with `$/`, so a server that
@@ -169,7 +172,8 @@ struct Live {
 #[derive(Clone)]
 enum Phase {
     NotInstalled(Missing),
-    Installing,
+    /// With the last line of the output of rustup.
+    Installing(Option<String>),
     Starting,
     Running,
     Failed(String),
@@ -245,7 +249,7 @@ impl Locked {
     fn derive(&self) -> Status {
         let state = match &self.phase {
             Phase::NotInstalled(missing) => State::NotInstalled(missing.clone()),
-            Phase::Installing => State::Installing,
+            Phase::Installing(_) => State::Installing,
             Phase::Failed(reason) => State::Failed {
                 reason: reason.clone(),
             },
@@ -267,9 +271,12 @@ impl Locked {
             progress: running
                 .then(|| self.progress.last().map(|(_, p)| p.clone()))
                 .flatten(),
-            message: running
-                .then(|| self.health.as_ref().and_then(|s| s.message.clone()))
-                .flatten(),
+            message: match &self.phase {
+                Phase::Installing(line) => line.clone(),
+                _ => running
+                    .then(|| self.health.as_ref().and_then(|s| s.message.clone()))
+                    .flatten(),
+            },
         }
     }
 
@@ -552,12 +559,75 @@ fn path_first(env: &mut Vec<(OsString, OsString)>, dir: &Path) {
     }
 }
 
+/// A rustup that installs what the server needs.
+enum Install {
+    /// Started by this service.
+    Mine(Process),
+    /// Started by another window or by an earlier run of Verstack.
+    Other,
+}
+
+enum Lock {
+    /// This process has the lock while the file is open.
+    Taken(File),
+    /// Another rustup has it, with the output in this log.
+    Held(PathBuf),
+    /// No lock file: an install goes on without it.
+    Failed,
+}
+
+fn lock_install(log: &Path) -> Lock {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(log.with_file_name(INSTALL_LOCK));
+    let Ok(mut file) = file else {
+        return Lock::Failed;
+    };
+    match file.try_lock() {
+        Ok(()) => Lock::Taken(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            let mut other = String::new();
+            let _ = file.read_to_string(&mut other);
+            Lock::Held(other.into())
+        }
+        Err(fs::TryLockError::Error(_)) => Lock::Failed,
+    }
+}
+
+/// The log of a rustup that another process started, while it runs. The lock of this process ends here: a lock
+/// that lives on would look like the one of another process to the next check.
+fn other_install(log: &Path) -> Option<PathBuf> {
+    match lock_install(log) {
+        Lock::Held(other) => Some(other),
+        Lock::Taken(_) | Lock::Failed => None,
+    }
+}
+
+/// The last line that rustup wrote to a log. rustup draws its progress with `\r`.
+fn last_line(log: &Path) -> Option<String> {
+    let mut file = File::open(log).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(4096)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.starts_with("[verstack"))?;
+    Some(line.chars().take(200).collect())
+}
+
 struct Supervisor {
     inner: Arc<Inner>,
     orders: mpsc::Receiver<Order>,
     generation: u64,
     running: Option<Running>,
-    install: Option<Process>,
+    install: Option<Install>,
     crashes: Crashes,
     missing: Option<Missing>,
 }
@@ -614,9 +684,7 @@ impl Supervisor {
             }
             Order::Stop => {
                 self.end_running(End::Close, Phase::Stopped);
-                if let Some(install) = self.install.take() {
-                    install.kill();
-                }
+                self.leave_install();
             }
             Order::Install => self.install(),
             Order::Ended { generation, reason } => {
@@ -656,6 +724,10 @@ impl Supervisor {
         let mut env = config.env.clone();
         let program = match &config.program {
             Program::Path(path) => path.clone(),
+            // Until it ends, the toolchain can lack its compiler.
+            Program::RustAnalyzer if let Some(other) = other_install(&config.log) => {
+                return self.wait_for(&other);
+            }
             Program::RustAnalyzer => match find::rust_analyzer(&inner.launcher, &config.root, &env)
             {
                 Found::Program(path) => path,
@@ -821,8 +893,17 @@ impl Supervisor {
 
     fn end_all(&mut self, end: End) {
         self.end_running(end, Phase::Stopped);
-        if let Some(install) = self.install.take() {
-            install.kill();
+        self.leave_install();
+    }
+
+    /// A killed rustup leaves a toolchain without some of its programs, so it goes on alone. Nobody waits for
+    /// it: its output goes to the log file, and it holds the lock until it ends.
+    fn leave_install(&mut self) {
+        if let Some(Install::Mine(process)) = self.install.take() {
+            self.inner
+                .log
+                .event(format_args!("rustup {} goes on alone", process.id()));
+            process.leave();
         }
     }
 
@@ -841,38 +922,71 @@ impl Supervisor {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        // The lock goes to rustup as its standard input, so it lasts as long as rustup.
+        let stdin = match lock_install(&config.log) {
+            Lock::Held(other) => return self.wait_for(&other),
+            Lock::Taken(mut lock) => {
+                let log = config.log.as_os_str().as_encoded_bytes();
+                let _ = lock.set_len(0).and_then(|()| lock.write_all(log));
+                Stdio::from(lock)
+            }
+            Lock::Failed => Stdio::null(),
+        };
         inner
             .log
             .event(format_args!("Running rustup {}", args.join(" ")));
         let output = || inner.log.file().map_or_else(Stdio::null, Stdio::from);
-        command
-            .stdin(Stdio::null())
-            .stdout(output())
-            .stderr(output());
+        command.stdin(stdin).stdout(output()).stderr(output());
         match inner.launcher.spawn(command) {
             Ok(child) => {
-                self.install = Some(Process::new(child));
-                self.set_phase(Phase::Installing);
+                self.install = Some(Install::Mine(Process::new(child)));
+                self.set_phase(Phase::Installing(None));
             }
             Err(error) => self.set_phase(Phase::Failed(format!("Cannot run rustup: {error}"))),
         }
     }
 
+    /// Show Log opens the log of this service, so it tells where the output of the other rustup goes.
+    fn wait_for(&mut self, other: &Path) {
+        (self.inner.log).event(format_args!(
+            "Another rustup installs. Its output goes to {}",
+            other.display()
+        ));
+        self.install = Some(Install::Other);
+        self.set_phase(Phase::Installing(last_line(other)));
+    }
+
     fn tick(&mut self, now: Instant) {
-        if self.install.as_ref().is_some_and(Process::ended) {
-            let status = self.install.take().and_then(Process::kill);
-            self.inner
-                .log
-                .event(format_args!("rustup ended ({})", describe(status)));
-            if status.is_some_and(|status| status.success()) {
-                self.missing = None;
-                self.start();
-            } else {
-                self.set_phase(Phase::Failed(format!(
-                    "rustup failed ({}). The log has its output.",
-                    describe(status)
-                )));
+        let inner = self.inner.clone();
+        let log = &inner.config.log;
+        match self.install.take() {
+            Some(Install::Mine(process)) if process.ended() => {
+                let status = process.kill();
+                self.inner
+                    .log
+                    .event(format_args!("rustup ended ({})", describe(status)));
+                if status.is_some_and(|status| status.success()) {
+                    self.missing = None;
+                    self.start();
+                } else {
+                    self.set_phase(Phase::Failed(format!(
+                        "rustup failed ({}). The log has its output.",
+                        describe(status)
+                    )));
+                }
             }
+            Some(Install::Mine(process)) => {
+                self.install = Some(Install::Mine(process));
+                self.set_phase(Phase::Installing(last_line(log)));
+            }
+            Some(Install::Other) => match other_install(log) {
+                Some(other) => {
+                    self.install = Some(Install::Other);
+                    self.set_phase(Phase::Installing(last_line(&other)));
+                }
+                None => self.start(),
+            },
+            None => {}
         }
         let Some(running) = &self.running else {
             return;

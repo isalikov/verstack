@@ -124,6 +124,12 @@ impl Process {
         self.child.wait().ok()
     }
 
+    /// Lets the process go on alone, also after Verstack quits. A thread reaps it when it ends: nothing waits for
+    /// that thread.
+    pub(crate) fn leave(mut self) {
+        thread::spawn(move || self.child.wait());
+    }
+
     /// Waits at most `time` for the process to end by itself, then kills its group.
     pub(crate) fn end_within(self, time: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + time;
