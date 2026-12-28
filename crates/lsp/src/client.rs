@@ -309,6 +309,11 @@ impl Connection {
         }
     }
 
+    /// Cancels a request of [`Connection::request`]. Its `done` does not run.
+    pub(crate) fn cancel(&self, id: i64) {
+        self.shared.cancel(id);
+    }
+
     pub(crate) fn notify<P: Serialize + Send + 'static>(
         &self,
         method: &'static str,

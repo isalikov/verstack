@@ -1,7 +1,11 @@
 //! The text of open documents for the server: URIs, positions and changes. Section 4 of
 //! `docs/specs/language-server.md`.
 
-use std::{os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::OsString,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+};
 
 use gen_lsp_types::{
     Position, Range, TextDocumentContentChangeEvent, TextDocumentContentChangePartial,
@@ -51,6 +55,31 @@ pub(crate) fn uri(path: &Path) -> String {
     uri
 }
 
+/// The path of a `file` URI, the reverse of [`uri`]. It decodes each escape, also the ones that [`uri`] does not
+/// make.
+pub(crate) fn path(uri: &str) -> Option<PathBuf> {
+    let encoded = uri.strip_prefix("file://")?.as_bytes();
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut i = 0;
+    while i < encoded.len() {
+        let escape = (encoded[i] == b'%')
+            .then(|| encoded.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match escape {
+            Some(byte) => {
+                bytes.push(byte);
+                i += 3;
+            }
+            None => {
+                bytes.push(encoded[i]);
+                i += 1;
+            }
+        }
+    }
+    Some(OsString::from_vec(bytes).into())
+}
+
 pub(crate) fn position(snapshot: &Snapshot, offset: usize, encoding: Encoding) -> Position {
     let point = snapshot.point(offset);
     let character = match encoding {
@@ -63,6 +92,22 @@ pub(crate) fn position(snapshot: &Snapshot, offset: usize, encoding: Encoding) -
         line: point.line as u32,
         character: character as u32,
     }
+}
+
+/// The reverse of [`position`]. Only `\n` ends a line, as in rust-analyzer. A place after the end of its line or of
+/// the text goes to that end.
+pub(crate) fn offset(snapshot: &Snapshot, position: Position, encoding: Encoding) -> usize {
+    let line = position.line as usize;
+    if line >= snapshot.line_count() {
+        return snapshot.len();
+    }
+    let range = snapshot.line_range(line);
+    let character = position.character as usize;
+    let offset = match encoding {
+        Encoding::Utf8 => snapshot.clip(range.start + character),
+        Encoding::Utf16 => snapshot.offset_of_utf16(snapshot.utf16_offset(range.start) + character),
+    };
+    offset.min(range.end)
 }
 
 pub(crate) fn hunks(texts: &[Text]) -> usize {
@@ -143,12 +188,14 @@ fn whole(snapshot: &Snapshot, cr: &mut bool) -> TextDocumentContentChangeEvent {
 
 #[cfg(test)]
 mod tests {
-    use std::mem;
+    use std::{mem, ops, sync::Arc, time::Instant};
 
     use proptest::prelude::*;
-    use verstack_text::{Document, Edit, StepId};
+    use verstack_language::{Diagnostic, DiagnosticId, FileDiagnostics, Severity};
+    use verstack_text::{Document, Edit, Point, StepId};
 
     use super::*;
+    use crate::server::diagnostics::Doc;
 
     /// Applies a change by the rules of LSP: `\n`, `\r\n` and `\r` end a line.
     fn apply(text: &mut String, change: &TextDocumentContentChangeEvent, encoding: Encoding) {
@@ -236,15 +283,65 @@ mod tests {
         edits
     }
 
+    /// Two marks that no edit types. A problem goes from the first one to the end of the second one.
+    fn with_marks(text: &str, (a, b): (f64, f64)) -> String {
+        let boundaries: Vec<usize> = (0..=text.len())
+            .filter(|&i| text.is_char_boundary(i))
+            .collect();
+        let at = |f: f64| boundaries[((boundaries.len() - 1) as f64 * f) as usize];
+        let (first, second) = (at(a.min(b)), at(a.max(b)));
+        format!(
+            "{}«{}»{}",
+            &text[..first],
+            &text[first..second],
+            &text[second..]
+        )
+    }
+
+    /// The range of the marks, in bytes.
+    fn marked(text: &str) -> Option<ops::Range<usize>> {
+        Some(text.find('«')?..text.find('»')? + '»'.len_utf8())
+    }
+
+    /// A place as rust-analyzer gives it: only `\n` ends a line.
+    fn point(text: &str, offset: usize, encoding: Encoding) -> Point {
+        let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let column = &text[line_start..offset];
+        Point {
+            line: text[..offset].matches('\n').count(),
+            column: match encoding {
+                Encoding::Utf8 => column.len(),
+                Encoding::Utf16 => column.encode_utf16().count(),
+            },
+        }
+    }
+
+    fn problem(range: ops::Range<Point>, severity: Severity) -> Diagnostic<Point> {
+        Diagnostic {
+            range,
+            severity,
+            unused: false,
+            deprecated: false,
+            message: "".into(),
+            full_text: None,
+            code: None,
+            related: Arc::from([]),
+            id: DiagnosticId(0),
+        }
+    }
+
     proptest! {
+        /// The server gets the text of the document, and the places in its answers find the same text later.
         #[test]
-        fn changes_give_the_text_of_the_document(
+        fn the_server_has_the_text_and_its_answers_find_their_place(
             start in texts(),
             mut transactions in transactions(),
             held in proptest::collection::vec(any::<bool>(), 6),
             limit in 0..20usize,
             utf16 in any::<bool>(),
             with_cr in any::<bool>(),
+            marks in (0.0..1.0f64, 0.0..1.0f64),
+            pull in 0..6usize,
         ) {
             let encoding = if utf16 { Encoding::Utf16 } else { Encoding::Utf8 };
             // Without `\r` the changes have positions, and only these find a wrong order or column.
@@ -252,9 +349,13 @@ mod tests {
             if !with_cr {
                 transactions.iter_mut().flatten().for_each(|(_, _, text)| *text = text.replace('\r', ""));
             }
+            let start = with_marks(&start, marks);
             let mut document = Document::new(&start);
+            let mut doc = Doc::new(document.snapshot(), document.snapshot(), Instant::now());
             let mut server = start.clone();
+            let mut sent = document.snapshot();
             let mut cr = server.contains('\r');
+            let mut asked = None;
             // Held transactions wait and go with the next one that is not held, or at the end.
             let mut waiting = Vec::new();
             for (i, raw) in transactions.iter().enumerate() {
@@ -262,14 +363,44 @@ mod tests {
                 let text = before.text(0..before.len()).into_owned();
                 let patch = document.apply(edits(&text, raw), StepId::new(), None);
                 let after = document.snapshot();
-                waiting.push(Text::Patch(Edited { before, patch, after: after.clone(), reload: false }));
-                if held[i] && i + 1 < transactions.len() {
-                    continue;
+                let edited = Edited { before, patch, after: after.clone(), reload: false };
+                doc.edit(&edited);
+                waiting.push(Text::Patch(edited));
+                if !held[i] || i + 1 == transactions.len() {
+                    for change in changes(&mem::take(&mut waiting), encoding, &mut cr, limit) {
+                        apply(&mut server, &change, encoding);
+                    }
+                    prop_assert_eq!(&server, &after.text(0..after.len()));
+                    sent = after;
                 }
-                for change in changes(&mem::take(&mut waiting), encoding, &mut cr, limit) {
-                    apply(&mut server, &change, encoding);
+                // A question here gets its answer after all edits.
+                if i == pull && let Some(range) = marked(&server) {
+                    let places = point(&server, range.start, encoding)..point(&server, range.end, encoding);
+                    asked = Some((sent.clone(), places, server[range].to_owned()));
                 }
-                prop_assert_eq!(&server, &after.text(0..after.len()));
+            }
+            let Some((sent, places, marked_text)) = asked else {
+                return Ok(());
+            };
+            prop_assert!(doc.native_from(&sent, encoding, &[problem(places.clone(), Severity::Error)]));
+            doc.cargo_from(&sent, encoding, &[problem(places.clone(), Severity::Warning)]);
+            let FileDiagnostics::Open { items, .. } = doc.set(Path::new("/a.rs")) else {
+                unreachable!("an open document");
+            };
+            let newest = document.snapshot();
+            let newest = newest.text(0..newest.len());
+            let native = items.iter().find(|item| item.severity == Severity::Error).expect("native");
+            let cargo = items.iter().find(|item| item.severity == Severity::Warning);
+            if let Some(range) = marked(&newest) {
+                prop_assert_eq!(&native.range, &range);
+            }
+            // Rule 6.3.3: an edit in a cargo problem in one line removes it. Over many lines, it moves as a native one.
+            match cargo {
+                Some(cargo) if places.start.line == places.end.line => {
+                    prop_assert_eq!(&newest[cargo.range.clone()], &marked_text);
+                }
+                Some(cargo) => prop_assert_eq!(&cargo.range, &native.range),
+                None => {}
             }
         }
     }

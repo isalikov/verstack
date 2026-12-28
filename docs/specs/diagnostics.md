@@ -137,7 +137,7 @@ Users see what goes wrong: misplaced and old problems [Z31259]; a cargo problem 
 1. A check begins with the progress of a token that starts with `rust-analyzer/flycheck/` [RAml]. At that moment `lsp` takes, for each open document, the snapshot that matches the disk: the last saved or reloaded one. Pushes up to the next begin belong to that snapshot; a document that opens later takes the saved snapshot that `open` gives. The version in the push is not used.
 2. `lsp` keeps each open document's snapshot from the disk and the patches since it, in the limits of the log of `Document`: 1,000 patches and 100,000 hunks. Above the limits, the cargo problems of that document go away until the next check.
 3. While the person types, cargo problems stay and move with the text. A problem whose whole range is deleted goes away. A problem in one line also goes away when an edit changes the text inside its range, or adds or removes a word character at its edge: the person repairs it, and the next check tells the truth. A problem over many lines stays. A problem does not turn grey (Later). `lsp` applies this rule, not the editor: else the next set would bring the problem back. When an edit removes a cargo problem, `lsp` sends a new set.
-4. Each push replaces the cargo problems of its file, but `lsp` waits until the check ends or no push for this file came for 100 ms. During a check, rust-analyzer often pushes an empty list first and then the list again and again, each time longer: 84 pushes for 5,000 problems. Without the wait, the marks blink.
+4. Each push replaces the cargo problems of its file, but `lsp` waits until the check ends or no push for this file came for 100 ms. During a check, rust-analyzer often pushes an empty list first and then the list again and again, each time longer: 84 pushes for 5,000 problems. Without the wait, the marks blink. During a check, a push with fewer problems than the file has now waits until the check ends: after a restart, 5,000 problems came again as growing lists, more than 100 ms apart. A check that starts at once after the end of the last one continues it, because rust-analyzer stops a check when a new save comes.
 5. A file that is not open gets places as line and column on disk. When it opens, `lsp` converts them with the opened text. When it closes, its cargo problems go back to the places of the push.
 6. A Hint from cargo whose only related place is the place of a cargo problem with the same code is a part of that problem. `lsp` drops it: the main problem already lists its place and its text [RAfc]. rust-analyzer puts the suggested fix of a "help" on that Hint, so step 6 must ask for fixes by range, not only by problem.
 
@@ -291,6 +291,7 @@ pub struct DiagnosticId(pub u64);
 pub enum FileDiagnostics {
     Open { path: PathBuf, version: Version, items: Arc<[Diagnostic]>, outside_crates: bool },
     Disk { path: PathBuf, items: Arc<[Diagnostic<Point>]> },
+    Gone { path: PathBuf },           // no answer any more: the file has no set
 }
 pub struct Diagnostics {
     pub files: Vec<FileDiagnostics>,
@@ -309,7 +310,8 @@ fn documentation(&self, path: &Path, snapshot: &Snapshot, offset: usize) -> Ask<
 - A set has one version: the newest one that `lsp` knows when it builds the set. `lsp` moves the native and the cargo problems to that version, and the editor moves the set from there.
 - A related place in another open document has the version of that document.
 - An open file without a set has no answer yet: the grey sign.
-- A stop by the person, Failed and Not installed send an empty set for each file that had problems, and `checked` is false again. A restart, a crash and the end of a window send none.
+- A set can come for a document that closed a moment ago: `app` ignores an `Open` set without its document.
+- A stop by the person, Failed and Not installed send `Gone` for each file that had a set, and `checked` is false again. An empty set would say "no problems" while the next server loads. A restart, a crash and the end of a window send none.
 - `documentation` gives `Outdated` for an old snapshot. While the server loads: `NotReady` for a document with held edits, because sending them would start the indexing again; else the answer of the server, with `complete: false`. An empty answer with `complete: false` means "not yet", not "no documentation".
 
 - Diagnostics are a stream, not an `Ask`, unlike the plan in language-server.md section 7. The pushes of cargo and the refreshes come without a question, and only `lsp` sees both sources and all edits.

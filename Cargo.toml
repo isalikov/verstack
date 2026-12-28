@@ -82,3 +82,6 @@ verstack-project = { opt-level = 3 }
 # Edits, searches and trees of large files: a slow dev build gave us wrong numbers.
 verstack-syntax = { opt-level = 3 }
 verstack-text = { opt-level = 3 }
+# Cargo problems: 5,000 errors come as 1.7 GB of JSON. Without this the reader is minutes behind the check.
+serde_json = { opt-level = 3 }
+verstack-lsp = { opt-level = 3 }

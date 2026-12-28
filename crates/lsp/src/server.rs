@@ -24,18 +24,20 @@ use futures::{
     future::{self, BoxFuture},
 };
 use gen_lsp_types::{
-    ClientCapabilities, ClientInfo, ConfigurationParams, DidChangeWatchedFilesClientCapabilities,
-    DidSaveTextDocumentParams, GeneralClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, LogMessageParams, MessageType, PositionEncodingKind, ShowMessageParams,
-    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentSyncClientCapabilities,
-    WindowClientCapabilities, WorkspaceClientCapabilities, WorkspaceFolder,
-    WorkspaceFoldersInitializeParams,
+    ClientCapabilities, ClientDiagnosticsTagOptions, ClientInfo, ConfigurationParams,
+    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
+    DiagnosticsCapabilities, DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
+    GeneralClientCapabilities, InitializeParams, InitializeResult, InitializedParams,
+    LogMessageParams, MessageType, PositionEncodingKind, PublishDiagnosticsClientCapabilities,
+    ShowMessageParams, TextDocumentClientCapabilities, TextDocumentIdentifier,
+    TextDocumentSyncClientCapabilities, WindowClientCapabilities, WorkspaceClientCapabilities,
+    WorkspaceFolder, WorkspaceFoldersInitializeParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Ask, Can, Diagnostics, Documentation, Edited, End, Health, LanguageService, Level, Message,
-    Missing, Progress, Question, State, Status, Unavailable,
+    Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health, LanguageService,
+    Level, Message, Missing, Progress, Question, State, Status, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -45,6 +47,10 @@ use crate::{
     process::{Launcher, Process},
     sync::{self, Encoding, Text},
 };
+
+pub(crate) mod diagnostics;
+
+use diagnostics::Event;
 
 const TICK: Duration = Duration::from_millis(500);
 /// A message waits this long for the server to read it: the server does not respond.
@@ -126,6 +132,8 @@ pub fn rust_analyzer(root: PathBuf, env: Vec<(OsString, OsString)>, log: PathBuf
             "checkOnSave": true,
             "check": { "command": "check" },
             "files": { "watcher": "server" },
+            // Section 6.5 of diagnostics.md: a wrong name shows before a save.
+            "diagnostics": { "experimental": { "enable": true } },
         }),
         language_id: "rust".into(),
         extensions: vec!["rs".into()],
@@ -143,6 +151,7 @@ struct Inner {
     launcher: Launcher,
     log: Arc<Log>,
     orders: mpsc::Sender<Order>,
+    diagnostics: mpsc::Sender<Event>,
     state: Mutex<Locked>,
 }
 
@@ -163,6 +172,9 @@ struct Locked {
     watchers: Vec<channel::Sender<()>>,
     messages: Vec<Message>,
     reload_check: Option<Instant>,
+    /// The new sets of problems since the last `take_diagnostics`.
+    sets: HashMap<PathBuf, FileDiagnostics>,
+    checked: bool,
 }
 
 struct Live {
@@ -170,6 +182,7 @@ struct Live {
     connection: Connection,
     /// The server answered `initialize` and has the documents.
     ready: bool,
+    encoding: Encoding,
 }
 
 #[derive(Clone)]
@@ -245,6 +258,8 @@ impl Locked {
             watchers: Vec::new(),
             messages: Vec::new(),
             reload_check: None,
+            sets: HashMap::new(),
+            checked: false,
         };
         locked.status = locked.derive();
         locked
@@ -328,6 +343,21 @@ impl Locked {
         documents
     }
 
+    /// rust-analyzer gives true problems only when it does not load (section 6.2 of diagnostics.md).
+    fn pullable(&self) -> bool {
+        self.ready().is_some()
+            && matches!(self.phase, Phase::Running)
+            && self.health.as_ref().is_some_and(|status| status.quiescent)
+    }
+
+    /// The problems of the service go: a restart and a crash keep them.
+    fn gone(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Stopped | Phase::Failed(_) | Phase::NotInstalled(_)
+        )
+    }
+
     fn ready(&self) -> Option<&Connection> {
         self.live
             .as_ref()
@@ -345,6 +375,7 @@ impl Inner {
 
     fn update<R>(&self, change: impl FnOnce(&mut Locked) -> R) -> R {
         let mut locked = self.lock();
+        let (pullable, gone) = (locked.pullable(), locked.gone());
         let result = change(&mut locked);
         let released = locked.release();
         if released > 0 {
@@ -352,8 +383,19 @@ impl Inner {
                 "Loading ended: held changes go now (documents: {released})"
             ));
         }
+        // Under the lock, so that the problems see the changes of the state and of the documents in their order.
+        if locked.pullable() != pullable {
+            self.tell(Event::Pullable(!pullable));
+        }
+        if locked.gone() && !gone {
+            self.tell(Event::Gone);
+        }
         locked.refresh();
         result
+    }
+
+    fn tell(&self, event: Event) {
+        let _ = self.diagnostics.send(event);
     }
 
     /// Changes the state only if the message came from the current process.
@@ -414,6 +456,7 @@ impl Inner {
             }
             live.connection
                 .set_language(&self.config.language_id, encoding);
+            live.encoding = encoding;
             live.connection
                 .notify("initialized", Some(InitializedParams {}));
             for (path, snapshot) in documents.iter() {
@@ -442,6 +485,9 @@ impl Handler for Events {
                 .log
                 .event(format_args!("{method}: {}", params.map_or("", |p| p.get())));
         }
+        if method == "workspace/diagnostic/refresh" {
+            inner.update_live(self.generation, |_| inner.tell(Event::Refresh));
+        }
         answer(&inner.config.settings, method, params)
     }
 
@@ -449,14 +495,39 @@ impl Handler for Events {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
+        let raw = params;
         let params = params.map_or("null", |p| p.get());
+        let generation = self.generation;
         match method {
+            "textDocument/publishDiagnostics" => {
+                let Some(raw) = raw else {
+                    return;
+                };
+                // A push can have megabytes: the copy is not made under the lock.
+                let params = raw.to_owned();
+                inner.update_live(generation, |locked| {
+                    let encoding = locked.live.as_ref().map_or(Encoding::Utf16, |l| l.encoding);
+                    inner.tell(Event::Push {
+                        generation,
+                        encoding,
+                        params,
+                    });
+                });
+            }
             "$/progress" => {
                 let Ok(ProgressParams { token, value }) = serde_json::from_str(params) else {
                     return;
                 };
+                let check = token
+                    .as_str()
+                    .is_some_and(|token| token.starts_with(diagnostics::FLYCHECK));
                 let token = token.to_string();
-                inner.update_live(self.generation, |locked| {
+                inner.update_live(generation, |locked| {
+                    match value.kind.as_str() {
+                        "begin" if check => inner.tell(Event::CheckBegin),
+                        "end" if check => inner.tell(Event::CheckEnd { generation }),
+                        _ => {}
+                    }
                     let progress = &mut locked.progress;
                     let open = progress.iter().position(|(t, _)| *t == token);
                     match (value.kind.as_str(), open) {
@@ -854,6 +925,7 @@ impl Supervisor {
                 generation,
                 connection: connection.clone(),
                 ready: false,
+                encoding: Encoding::Utf16,
             });
             locked.phase = Phase::Starting;
             locked.hung = false;
@@ -1081,6 +1153,14 @@ fn drain(mut stderr: ChildStderr, log: &Log) {
 #[expect(deprecated, reason = "servers still read rootUri")]
 fn initialize_params(config: &Config) -> InitializeParams {
     let root = sync::uri(&config.root);
+    let diagnostics = DiagnosticsCapabilities {
+        related_information: Some(true),
+        tag_support: Some(ClientDiagnosticsTagOptions {
+            value_set: vec![DiagnosticTag::Unnecessary, DiagnosticTag::Deprecated],
+        }),
+        code_description_support: Some(true),
+        data_support: Some(true),
+    };
     let name = config
         .root
         .file_name()
@@ -1106,6 +1186,15 @@ fn initialize_params(config: &Config) -> InitializeParams {
                     did_save: Some(true),
                     ..Default::default()
                 }),
+                // With pull, rust-analyzer pushes only the problems of cargo.
+                diagnostic: Some(DiagnosticClientCapabilities {
+                    diagnostics_capabilities: diagnostics.clone(),
+                    ..Default::default()
+                }),
+                publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+                    diagnostics_capabilities: diagnostics,
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             window: Some(WindowClientCapabilities {
@@ -1117,6 +1206,9 @@ fn initialize_params(config: &Config) -> InitializeParams {
                 did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
                     dynamic_registration: Some(false),
                     ..Default::default()
+                }),
+                diagnostics: Some(DiagnosticWorkspaceClientCapabilities {
+                    refresh_support: Some(true),
                 }),
                 ..Default::default()
             }),
@@ -1222,14 +1314,22 @@ impl Server {
     /// Does not start the server: call [`LanguageService::start`].
     pub fn new(launcher: Launcher, config: Config) -> Self {
         let (orders, receiver) = mpsc::channel();
+        let (diagnostics, events) = mpsc::channel();
         let log = Arc::new(Log::open(&config.log));
+        let root = config.root.clone();
         let inner = Arc::new(Inner {
             config,
             launcher,
             log,
             orders,
+            diagnostics,
             state: Mutex::new(Locked::new()),
         });
+        let weak = Arc::downgrade(&inner);
+        thread::Builder::new()
+            .name("lsp diagnostics".into())
+            .spawn(move || diagnostics::run(weak, events, root))
+            .expect("a thread for the problems");
         let supervisor = Supervisor {
             inner: inner.clone(),
             orders: receiver,
@@ -1303,7 +1403,11 @@ impl LanguageService for Server {
     }
 
     fn take_diagnostics(&self) -> Diagnostics {
-        Diagnostics::default()
+        let mut locked = self.inner.lock();
+        Diagnostics {
+            files: mem::take(&mut locked.sets).into_values().collect(),
+            checked: locked.checked,
+        }
     }
 
     fn can(&self, _: Question) -> Can {
@@ -1314,7 +1418,7 @@ impl LanguageService for Server {
         future::ready(Err(Unavailable::NotSupported)).boxed()
     }
 
-    fn open(&self, path: &Path, snapshot: &Snapshot, _saved: &Snapshot) {
+    fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot) {
         if !self.handles(path) {
             return;
         }
@@ -1323,6 +1427,11 @@ impl LanguageService for Server {
             .documents
             .insert(path.to_owned(), snapshot.clone())
             .is_some();
+        self.inner.tell(Event::Open {
+            path: path.to_owned(),
+            snapshot: snapshot.clone(),
+            saved: saved.clone(),
+        });
         // `didOpen` has the current text.
         locked.held.remove(path);
         if let Some(connection) = locked.ready() {
@@ -1349,6 +1458,10 @@ impl LanguageService for Server {
             Text::Full(edited.after.clone())
         };
         *current = edited.after.clone();
+        self.inner.tell(Event::Edit {
+            path: path.to_owned(),
+            edited: edited.clone(),
+        });
         if edited.reload {
             locked.reload_check = Some(Instant::now() + RELOAD_CHECK);
         }
@@ -1364,11 +1477,15 @@ impl LanguageService for Server {
         }
     }
 
-    fn saved(&self, path: &Path, _: &Snapshot) {
+    fn saved(&self, path: &Path, snapshot: &Snapshot) {
         let locked = self.inner.lock();
         if !locked.documents.contains_key(path) {
             return;
         }
+        self.inner.tell(Event::Saved {
+            path: path.to_owned(),
+            snapshot: snapshot.clone(),
+        });
         if let Some(connection) = locked.ready() {
             let params = DidSaveTextDocumentParams {
                 text_document: TextDocumentIdentifier {
@@ -1385,9 +1502,13 @@ impl LanguageService for Server {
     fn close(&self, path: &Path) {
         let mut locked = self.inner.lock();
         locked.held.remove(path);
-        if locked.documents.remove(path).is_some()
-            && let Some(connection) = locked.ready()
-        {
+        if locked.documents.remove(path).is_none() {
+            return;
+        }
+        self.inner.tell(Event::Close {
+            path: path.to_owned(),
+        });
+        if let Some(connection) = locked.ready() {
             connection.close(sync::uri(path).into());
         }
     }
