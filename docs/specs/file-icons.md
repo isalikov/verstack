@@ -2,7 +2,7 @@
 
 Row D of the [roadmap](../ROADMAP.md). Each file and folder has a coloured picture in the Project tree, the tabs, the groups of Problems and Find, and the chooser. The owner chose set A, Material Icon Theme 5.41.0 [MAT], on 2026-12-28.
 
-State: sections 1 to 3 are done, in `crates/app/src/icons.rs`. The notices file of section 4 is not done yet. The pictures are in [`assets/file-icons/`](../../assets/file-icons/README.md).
+State: done. The code is in `crates/app/src/icons.rs`, the notices are in [`NOTICES.md`](../../NOTICES.md), and the pictures are in [`assets/file-icons/`](../../assets/file-icons/README.md). Not checked: a screen with scale 1.
 
 Marks: **Proposal**: our decision, not a fact of another product. **Later**: not in the first step. Codes in square brackets point to "Sources".
 
@@ -111,8 +111,7 @@ Rows of Find Action and of Show Context Actions have no file picture: they are a
 
 **Notices.** The MIT license of the set asks that its copyright notice and text go with each copy. CC BY asks for credit, a link to the license, and a note of the changes.
 
-- A release carries a notices file. It has the text of `assets/file-icons/material/LICENSE` and the credits of the README in `assets/file-icons/`.
-- Today `scripts/bundle` copies no license text into `Verstack.app`. The notices file is part of this row.
+- A release carries the notices file `NOTICES.md` as `Contents/Resources/NOTICES.md`. It has the text of `assets/file-icons/material/LICENSE` and the credits of the README in `assets/file-icons/`. `scripts/bundle` stops if the file is missing.
 - Our ten pictures in `verstack/` have the license of Verstack, Apache-2.0. They need no notice.
 
 **Logos that stay.** Nine pictures of the set show or follow a logo. We read the page of each owner on 2026-12-28.

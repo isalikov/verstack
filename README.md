@@ -266,4 +266,6 @@ Verstack has the [Apache-2.0](LICENSE) license.
 - The colours come from the theme [One Dark Pro](https://github.com/Binaryify/OneDark-Pro) by Binaryify (MIT): [assets/themes/one-dark-pro.LICENSE](assets/themes/one-dark-pro.LICENSE).
 - The file icons in [assets/file-icons/material](assets/file-icons/material) come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.41.0 by Material Extensions (MIT). Some of them follow the logos of other owners. Their credits are in [assets/file-icons/README.md](assets/file-icons/README.md).
 
+[NOTICES.md](NOTICES.md) has the license texts and credits of the icons, the theme and the grammars. `Verstack.app` contains it in `Contents/Resources`.
+
 Verstack is not affiliated with JetBrains.

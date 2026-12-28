@@ -6,6 +6,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Each copy carries the licenses and credits of the work of others.
+if [[ ! -f NOTICES.md ]]; then
+  echo "NOTICES.md is missing: a release must contain it." >&2
+  exit 1
+fi
 scripts/heavy cargo build --release --locked --bin verstack
 
 # "path+file:///…/crates/app#verstack-app@0.1.0": the version of the workspace.
@@ -17,6 +22,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/verstack "$app/Contents/MacOS/verstack"
 cp assets/icon.icns "$app/Contents/Resources/icon.icns"
+cp NOTICES.md "$app/Contents/Resources/NOTICES.md"
 
 # The smallest macOS is the target of the GPUI shaders (gpui_platform_apple 0.3.0, build.rs).
 # No CFBundleDocumentTypes: Verstack opens no file type by default.

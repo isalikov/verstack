@@ -12,7 +12,7 @@ What the next session must know:
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
 - The owner likes Sublime Text and asked for six things from it, and later for a hex view of files that are not text: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
-- The README describes what works in `master`. The commit that changes a feature also changes its line there. The file icons are in: take the pictures again with `docs/images/screenshots.sh`.
+- The README describes what works in `master`. The commit that changes a feature also changes its line there. `docs/images/screenshots.sh` takes its pictures again: do it when the look changes. It stopped once without a picture, and the cause is not known.
 - Not urgent: in a file whose lines have thousands of Find matches each (1,500 lines of 3,900 bytes), each step to the next match takes 0.2 s. `LineShape::x` walks the whole line for each match.
 - **No automatic save (decision of the owner, 2026-12-28).** Only the person saves files. Done on 2026-12-28: ⌘S saves the current file, ⌥⌘S saves all, and Verstack asks at a close and at Quit (window.md, section 5). The native questions are not tried in the application. In them Space chooses Don't Save: GPUI gives it to that button. In work: Rename and each other change of many files stay in memory, unsaved, also in files without a tab, until the person saves (refactor.md, section 5).
 - Proposed to the owner, no answer yet: copies of unsaved text outside the project, so that a crash or a power loss loses nothing, as in Sublime Text.
@@ -83,7 +83,7 @@ The owner asked for these on 2026-12-28, for G a little later. The steps above s
 | A | Space below the last line: the last line can scroll up to the top of the view | done |
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | done |
-| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the owner accepted the pictures on 2026-12-28: [file-icons.md](specs/file-icons.md). Done: the tree, the tabs, the groups of Find and Problems, and Show Usages. Not tried on a screen with scale 1. In work: `NOTICES.md` in `Verstack.app` |
+| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the owner accepted the pictures on 2026-12-28: [file-icons.md](specs/file-icons.md). Done: the tree, the tabs, the groups of Find and Problems, and Show Usages. `Verstack.app` contains [NOTICES.md](../NOTICES.md) with the licenses. Not tried on a screen with scale 1 |
 | E | Minimap: a small picture of the file at the right edge, also with the errors. The box of the visible part always shows (decision of the owner, 2026-12-28): [minimap.md](specs/minimap.md) | done on 2026-12-28, with the marks of the caret, the selection, the usages, Find and the problems |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
 | G | A file that is not UTF-8 text opens as hex, in place of the message "Cannot open": a font, a picture, a program | a researcher writes the specification. The code comes after the interface of step 5 |
@@ -96,11 +96,13 @@ The owner asked for it on 2026-12-28. The person sees what they changed since th
 
 | | Result | State |
 |---|---|---|
-| 1 | The Project tool window and the tabs show each changed file and each new file in its own colour | a researcher writes the specification |
+| 1 | The Project tool window and the tabs show each changed file and each new file in its own colour | the specification is accepted: [git-status.md](specs/git-status.md). First the crate `verstack-git`, then the interface |
 | 2 | Beside the line numbers, a mark shows each added line, each changed line and each place where lines were deleted. The marks follow each edit, also before a save | the same |
 | 3 | A click on a mark shows the old text and can put it back | after 1 and 2 (proposal of the lead) |
 
-It comes after the minimap and the file icons, and before the interface of step 5. The comparison is with the last commit, as in JetBrains. The colours are those of One Dark Pro. Commit, branches and history stay in stage 3.
+The owner sees a picture of it before the interface is built. Two questions are open with the owner: the colours of the names, and if a name follows unsaved text. Two facts from the measurements: paths under `.git` count toward the limit of 1,000 of the watcher, so a large checkout reads all again (the first step repairs it); and a reload of a file of 200,000 lines waits 1 s if each line changed (`text::diff`, not urgent).
+
+It comes before the interface of step 5. The comparison is with the last commit, as in JetBrains. The colours are those of One Dark Pro. Commit, branches and history stay in stage 3.
 
 Done when the owner writes Rust in Verstack for a full day and does not open another editor.
 
@@ -159,6 +161,7 @@ macOS stops a downloaded program if it does not know the author, or if Apple did
 2. A signature with a Developer ID Application certificate, the Hardened Runtime and a timestamp. Today `mise run app` makes an ad-hoc signature, which names no author. The key never goes into this repository.
 3. The check by Apple: `notarytool` sends the build, and `stapler` attaches the answer, so that Verstack also opens without a network.
 4. A disk image (`.dmg`) to download. The owner chose it on 2026-12-28 over an installer with steps (`.pkg`): Verstack is one program without a system service. The person drags Verstack into Applications.
+5. The licenses of the Rust crates that Verstack links, for example GPUI, GPUI Kit and tree-sitter, in `NOTICES.md`, collected from `Cargo.lock` by a tool (planned). Today the file has only the icons, the theme and the grammars.
 
 The window of the disk image must look designed, not only show an icon and a folder: our logo, a background that belongs to it, and a hint between the icon and the folder that a programmer likes. The owner showed the window of RustRover as an example: there, the icon and the folder are parts of one line of code. The line and the pictures of Verstack are our own. The background needs a sharp picture for Retina screens. Check that the names under the icons are readable in the light and in the dark look of macOS. The owner chooses from two or three pictures before we build it.
 
