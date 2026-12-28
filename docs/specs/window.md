@@ -70,7 +70,7 @@ When the tool window gets focus, the selected row stays selected. If no row is s
 | Jump to Source | ⏎, F4, ⌘↓ | A file opens in the active split, and focus goes to its view [SP] [KM]. A folder expands or collapses. | S1 |
 | Show Source | ⌘⏎ | The file opens, and focus stays in the tree [KM]. | S1 |
 | Open in Right Split | ⇧⏎, ⌥ double click | Section 4 [KM] [EB]. | S1 |
-| Click | | Selects the row. A click on the arrow of a folder expands or collapses it [PT]. | S1 |
+| Click | | Selects the row. A click on the arrow of a folder expands or collapses it [PT]. Planned in stage 2: a click on a file shows it in a preview tab. | S1 |
 | Double click | | A file opens, and focus goes to its view. A folder expands or collapses. In JetBrains the options "Open Files with Single Click" and "Open Directories with Single Click" are off by default [PT]. | S1 |
 | New | ⌘N | Section 2.7 [KM]. | S1 |
 | Speed search | type a name, ⌘F | Select the first visible row that matches [SP]. | Later |

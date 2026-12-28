@@ -18,7 +18,7 @@ The first user is the owner: a developer who works with Rust, Go, TypeScript and
 
 ## Principles
 
-1. **Familiar.** The same action has the same name, key and place as in a JetBrains IDE. We change a habit only if the old one is clearly worse.
+1. **Familiar.** The same action has the same name, key and place as in a JetBrains IDE. We change a habit only if the old one is clearly worse, or if the owner prefers the habit of Sublime Text: the preview tab, the space below the last line, the minimap.
 2. **Nothing blocks typing.** A key press shows in the next frame, also while the project is indexed or a server starts.
 3. **Useful before the server is ready.** Our own index answers a search of files and symbols without a language server.
 4. **Each change is safe.** A refactoring shows a preview. One undo reverts it in all files.
@@ -38,6 +38,7 @@ Keys are from the macOS keymap of JetBrains. Stages are in the [roadmap](ROADMAP
 | Find Usages | ⌥F7 | 2 |
 | Rename, with a preview | ⇧F6 | 2 |
 | Reformat Code | ⌥⌘L | 2 |
+| Find Action: all actions with their keys | ⇧⌘A or ⌘⇧P | 2 |
 | Search Everywhere | ⇧ ⇧ | 3 |
 | Find in Files | ⇧⌘F | 3 |
 | Recent Files | ⌘E | 3 |
@@ -55,6 +56,8 @@ The IDE is written in Rust. Language servers and debuggers are external programs
 | Go | gopls | Delve |
 | TypeScript, React | TypeScript 7, which has a language server | not chosen |
 | Vue | Vue language tools, which need Node | not chosen |
+
+Verstack also colours, and analyses where a good server exists: JavaScript, JSON, TOML, YAML, Markdown, CSS, SCSS, Stylus, styled-components and Emotion, protobuf. Today it colours only Rust. The order is in the [roadmap](ROADMAP.md).
 
 TypeScript 7.0 does not support the Vue tools: it has no stable programming interface for them. Version 7.1 brings it back, and it was a beta in October 2026. This is one reason why Vue is last.
 

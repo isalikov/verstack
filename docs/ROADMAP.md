@@ -10,7 +10,8 @@ What the next session must know:
 
 - Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts, and all are done: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`.
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
-- The owner does not want a light theme. Verstack becomes always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md). This is in work now.
+- The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
+- The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It begins with one rule of language-server.md, section 4: hold the edits while rust-analyzer indexes. Without it, a person who types at once gets no answers.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
@@ -65,6 +66,21 @@ Steps:
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 
+### Comfort from Sublime Text (planned)
+
+The owner asked for these on 2026-12-28. The steps above stay first, and these come between them, one at a time. The order is a proposal of the lead.
+
+| | Result | When |
+|---|---|---|
+| A | Space below the last line: the last line can scroll up to the top of the view | before step 3 |
+| B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay | before step 3 |
+| C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action | before step 4, which needs such a list too |
+| D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. Our own pictures, or pictures with a free license. The owner chooses from two or three sets | with step 4 |
+| E | Minimap: a small picture of the file at the right edge, also with the errors | after step 3, which makes the marks of the errors |
+| F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
+
+A and B exist in JetBrains IDEs as options, but they are off there. In Verstack they are on. If a key means one thing in Sublime Text and another in JetBrains, JetBrains wins: ⌘D duplicates a line, and ⌃G selects the next occurrence.
+
 Done when the owner writes Rust in Verstack for a full day and does not open another editor.
 
 ## Stage 3. An IDE
@@ -80,6 +96,34 @@ Done when we develop Verstack in Verstack.
 3. Vue, when its tools support TypeScript 7.
 
 Then: links between an API in Go or Rust and its TypeScript client.
+
+### Languages and formats (planned)
+
+The owner named this list on 2026-12-28. Colours need only a grammar of tree-sitter, so they come before the analysis and do not wait for stage 4. The order is a proposal of the lead.
+
+| Group | Colours for | When |
+|---|---|---|
+| 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project | between the steps of stage 2, before step 4 |
+| 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf | between the steps of stage 2, after group 1 |
+| 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
+| 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
+
+The grammars of groups 1 and 2 are on crates.io with the MIT license (looked up on 2026-12-28). A release contains their license texts.
+
+Analysis means errors, completion and Go to Declaration. It needs a language server for each language. The names below are candidates: a researcher checks them before the work.
+
+| Language | Candidate | Note |
+|---|---|---|
+| Go | gopls | |
+| JavaScript, TypeScript, React | TypeScript 7 | |
+| Vue | Vue language tools | need Node, and wait for TypeScript 7.1 |
+| CSS, SCSS, JSON | the servers of VS Code | need Node; JSON gets its rules from a schema |
+| YAML | yaml-language-server | needs Node; rules from a schema |
+| TOML | Tombi, or Taplo | Tombi is the newer one |
+| protobuf | `buf lsp serve`, or protols | |
+| Markdown | Marksman | links between files and headings |
+| styled-components, Emotion | not known | TypeScript 7.0 does not run the plugins of older versions |
+| Stylus | not known | maybe colours only |
 
 ## The first public release (planned)
 
