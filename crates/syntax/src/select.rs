@@ -16,12 +16,16 @@
 
 use std::ops::Range;
 
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Tree, TreeCursor};
 use verstack_text::Snapshot;
 
 /// A plain block search stops after this many lines in each direction, so that a file without empty lines does not
 /// stop the UI thread.
 const BLOCK_LINES: usize = 1_000;
+
+/// After an error, tree-sitter can nest the rest of the file 5,000 levels deep. Nobody extends a selection so many
+/// times, so only this many of the innermost nodes give steps.
+const LEVELS: usize = 200;
 
 pub(crate) fn steps(
     tree: &Tree,
@@ -38,17 +42,21 @@ pub(crate) fn steps(
         seeds.push(spaces.end..spaces.end);
         seeds.push(spaces.start.saturating_sub(1)..spaces.start);
     }
-    let root = tree.root_node();
+    let mut cursor = tree.walk();
     for seed in seeds {
-        let mut node = root.descendant_for_byte_range(seed.start, seed.end);
-        while let Some(n) = node {
-            let parent = n.parent();
-            if parent.is_some() && n.is_named() && !n.is_error() && !n.is_missing() {
+        let path = path(tree, &seed);
+        // Without the root, which is the file.
+        for pair in path[path.len().saturating_sub(LEVELS + 1)..].windows(2) {
+            let [parent, n] = [pair[0], pair[1]];
+            if n.is_named() && !n.is_error() && !n.is_missing() {
                 candidates.push(n.byte_range());
                 content(n, snapshot, &mut candidates);
-                neighbours(n, snapshot, &mut candidates);
+                let siblings = Siblings {
+                    cursor: &mut cursor,
+                    parent,
+                };
+                neighbours(siblings, n, snapshot, &mut candidates);
             }
-            node = parent;
         }
     }
     candidates.push(0..snapshot.len());
@@ -58,6 +66,39 @@ pub(crate) fn steps(
         .collect();
     candidates.extend(lines);
     chain(selection, first, candidates)
+}
+
+/// The root and the nodes down to the smallest one that contains `range`, by the rule of
+/// [`Node::descendant_for_byte_range`]. One walk down: [`Node::parent`] walks down from the root at each call, and
+/// after an error the tree can be 10,000 levels deep.
+fn path<'t>(tree: &'t Tree, range: &Range<usize>) -> Vec<Node<'t>> {
+    let mut cursor = tree.walk();
+    let mut path = vec![cursor.node()];
+    // A long list of children is a balanced tree of hidden nodes, and this skips the children that end before the
+    // range in it.
+    'down: while cursor
+        .goto_first_child_for_byte(range.start.saturating_sub(1))
+        .is_some()
+    {
+        loop {
+            let node = cursor.node();
+            let (start, end) = (node.start_byte(), node.end_byte());
+            // The node reaches the end of the range, and goes past its start; an empty node may end at the start.
+            let reaches =
+                end >= range.end && (end > range.start || start == end && end == range.start);
+            if reaches {
+                if range.start < start {
+                    break 'down;
+                }
+                path.push(node);
+                continue 'down;
+            }
+            if !cursor.goto_next_sibling() {
+                break 'down;
+            }
+        }
+    }
+    path
 }
 
 pub(crate) fn plain_steps(snapshot: &Snapshot, selection: Range<usize>) -> Vec<Range<usize>> {
@@ -196,7 +237,12 @@ fn group(node: Node, snapshot: &Snapshot) -> Option<(Range<usize>, Range<usize>)
 
 /// For a line comment: the line comments directly above and below it, of the same kind. For an item: the item with
 /// its attributes and doc comments directly above it. For an attribute or a doc comment: the same for the item below.
-fn neighbours(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
+fn neighbours<'t>(
+    mut siblings: Siblings<'_, 't>,
+    node: Node<'t>,
+    snapshot: &Snapshot,
+    found: &mut Vec<Range<usize>>,
+) {
     let adjacent = |upper: &Node, lower: &Node| {
         snapshot.point(lower.start_byte()).line
             <= snapshot.point(upper.end_byte().saturating_sub(1)).line + 1
@@ -213,15 +259,15 @@ fn neighbours(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
         };
         if same(&node) {
             let mut first = node;
-            while let Some(n) = first
-                .prev_sibling()
+            while let Some(n) = siblings
+                .next(first, false, false)
                 .filter(|n| same(n) && adjacent(n, &first))
             {
                 first = n;
             }
             let mut last = node;
-            while let Some(n) = last
-                .next_sibling()
+            while let Some(n) = siblings
+                .next(last, true, false)
                 .filter(|n| same(n) && adjacent(&last, n))
             {
                 last = n;
@@ -231,21 +277,58 @@ fn neighbours(node: Node, snapshot: &Snapshot, found: &mut Vec<Range<usize>>) {
     }
     let mut item = node;
     while is_attached(item) {
-        match item.next_named_sibling().filter(|n| adjacent(&item, n)) {
+        match siblings
+            .next(item, true, true)
+            .filter(|n| adjacent(&item, n))
+        {
             // A plain comment is not an item.
             Some(n) if is_attached(n) || !n.is_extra() => item = n,
             _ => return,
         }
     }
     let mut first = item;
-    while let Some(n) = first
-        .prev_named_sibling()
+    while let Some(n) = siblings
+        .next(first, false, true)
         .filter(|n| is_attached(*n) && adjacent(n, &first))
     {
         first = n;
     }
     if first != item {
         found.push(first.start_byte()..item.end_byte());
+    }
+}
+
+/// The siblings of the children of `parent`. [`Node::prev_sibling`] and the like find the parent with a walk down from
+/// the root, and after an error the tree can be 5,000 levels deep.
+struct Siblings<'a, 't> {
+    cursor: &'a mut TreeCursor<'t>,
+    parent: Node<'t>,
+}
+
+impl<'t> Siblings<'_, 't> {
+    /// The sibling after `node` or before it, only a named one if `named`.
+    fn next(&mut self, node: Node<'t>, after: bool, named: bool) -> Option<Node<'t>> {
+        let cursor = &mut *self.cursor;
+        cursor.reset(self.parent);
+        cursor.goto_first_child_for_byte(node.start_byte())?;
+        while cursor.node() != node {
+            if !cursor.goto_next_sibling() {
+                return None;
+            }
+        }
+        loop {
+            let moved = if after {
+                cursor.goto_next_sibling()
+            } else {
+                cursor.goto_previous_sibling()
+            };
+            if !moved {
+                return None;
+            }
+            if !named || cursor.node().is_named() {
+                return Some(cursor.node());
+            }
+        }
     }
 }
 

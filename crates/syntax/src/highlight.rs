@@ -1,11 +1,32 @@
 //! Highlighting: a tree-sitter query gives the kinds of nodes, and the innermost kind wins.
 
-use std::{cmp::Reverse, ops::Range, sync::LazyLock};
+use std::{
+    cell::Cell, cmp::Reverse, collections::VecDeque, ops::ControlFlow, ops::Range, sync::LazyLock,
+};
 
-use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator, Tree,
+};
 use verstack_text::Snapshot;
 
 use crate::{Highlight, Language, languages};
+
+/// After an error, tree-sitter can nest the rest of the file 10,000 levels deep, and a query walks down from its start
+/// node to the range. So a query starts at most this many levels above the first node in which two children meet the
+/// range. A pattern captures nodes near the node where it starts, and a node above has only one child in the range,
+/// so the colours are the same as from the root.
+const ANCESTORS: usize = 32;
+
+/// In each node on the way down, a pattern can wait for a later child, so one query down a deep chain of nodes costs
+/// the square of its depth. Thus a query starts patterns at most this many levels below its start node, and each
+/// node one level deeper that meets the range starts a new query. Together they find the same matches.
+const DEPTH: u32 = 32;
+
+/// The most work of one query, in calls of its progress callback: tree-sitter calls it after each 1,000 units, a unit
+/// for each step and for each state that waits. A screen takes at most 64 calls in the files of this repository and in
+/// a file of 10,000 lines with an error at the top. If a tree makes a query slower in spite of the split, the range
+/// keeps the colours found until then, and the frame is late by milliseconds, not by seconds.
+const WORK: u32 = 1_000;
 
 pub(crate) struct Rules {
     query: Query,
@@ -43,24 +64,100 @@ impl Rules {
         range: Range<usize>,
     ) -> Vec<(Range<usize>, Highlight)> {
         let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(range.clone());
+        cursor
+            .set_byte_range(range.clone())
+            .set_max_start_depth(Some(DEPTH));
         // The predicates of the query read the text of short names only.
         let text = |node: Node| snapshot.chunks(node.byte_range()).map(str::as_bytes);
-        let mut matches = cursor.matches(&self.query, tree.root_node(), text);
+        let work = Cell::new(0);
+        let mut progress = |_: &QueryCursorState| {
+            work.set(work.get() + 1);
+            if work.get() > WORK {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut starts = vec![tree.root_node()];
         let mut captures = Vec::new();
-        while let Some(found) = matches.next() {
-            for capture in found.captures() {
-                let node = capture.node.byte_range();
-                if node.start < range.end && range.start < node.end {
-                    captures.push(Capture {
-                        range: node,
-                        pattern: found.pattern_index,
-                        kind: self.kinds[capture.index as usize],
-                    });
+        while let Some(start) = starts.pop() {
+            let start = skip(start, &range);
+            work.set(0);
+            let options = QueryCursorOptions::new().progress_callback(&mut progress);
+            let mut matches = cursor.matches_with_options(&self.query, start, text, options);
+            while let Some(found) = matches.next() {
+                for capture in found.captures() {
+                    let node = capture.node.byte_range();
+                    if node.start < range.end && range.start < node.end {
+                        captures.push(Capture {
+                            range: node,
+                            pattern: found.pattern_index,
+                            kind: self.kinds[capture.index as usize],
+                        });
+                    }
                 }
             }
+            if work.get() > WORK {
+                break;
+            }
+            below(start, &range, &mut starts);
         }
         flatten(captures, range)
+    }
+}
+
+/// The node [`ANCESTORS`] levels above the first node under `node` in which two children meet `range`, or `node` if
+/// that is nearer. With a cursor, because [`Node::parent`] walks down from the root.
+fn skip<'t>(node: Node<'t>, range: &Range<usize>) -> Node<'t> {
+    let mut cursor = node.walk();
+    let mut path = VecDeque::with_capacity(ANCESTORS + 1);
+    path.push_back(node);
+    while cursor
+        .goto_first_child_for_byte(range.start.saturating_sub(1))
+        .is_some()
+    {
+        let child = cursor.node();
+        // The children before it end before the range, and the ones after it start after the range.
+        if child.end_byte() < range.end || range.end <= child.start_byte() {
+            break;
+        }
+        if path.len() > ANCESTORS {
+            path.pop_front();
+        }
+        path.push_back(child);
+    }
+    path[0]
+}
+
+/// The nodes `DEPTH + 1` levels below `node` that meet `range`. Also some that only touch it: a query from such a node
+/// finds nothing.
+fn below<'t>(node: Node<'t>, range: &Range<usize>, found: &mut Vec<Node<'t>>) {
+    let mut cursor = node.walk();
+    let mut depth = 0;
+    // A long list of children is a balanced tree of hidden nodes, and this skips the children before the range in it.
+    let first = range.start.saturating_sub(1);
+    'walk: loop {
+        // The children are in order, so a child after the range ends its level.
+        if cursor.node().start_byte() <= range.end {
+            if depth > DEPTH {
+                found.push(cursor.node());
+            } else if cursor.goto_first_child_for_byte(first).is_some() {
+                depth += 1;
+                continue;
+            }
+            if cursor.goto_next_sibling() {
+                continue;
+            }
+        }
+        loop {
+            if !cursor.goto_parent() {
+                return;
+            }
+            depth -= 1;
+            if cursor.goto_next_sibling() {
+                continue 'walk;
+            }
+        }
     }
 }
 

@@ -452,3 +452,17 @@ fn context_brackets_and_indent_follow_the_code() {
     assert_eq!(syntax.indent(offset, None), "\t\t");
     assert_eq!(syntax.indent(offset, Some('}')), "\t");
 }
+
+// A defect: after `#[` at the top of a long file, tree-sitter nests the rest of the file 2,000 levels deep, and one
+// query down this chain took seconds in each frame. A query stops after a limit of work, so a slow query shows here as
+// a string without its colour at the bottom of the screen.
+#[test]
+fn an_error_at_the_top_of_a_long_file_leaves_the_screen_coloured() {
+    let text: String = std::iter::once("#[".to_owned())
+        .chain((0..2_000).map(|i| format!("fn f{i}() -> u32 {{ \"\" }}\n")))
+        .collect();
+    let syntax = parse(&text);
+    let bottom = text.match_indices("\"\"").nth(39).unwrap().0;
+    let spans = syntax.highlights(0..bottom + 10);
+    assert_eq!(kind_at(&spans, bottom), Some(Highlight::String));
+}
