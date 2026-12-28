@@ -4,19 +4,19 @@
 
 **Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-**Stage 2: steps 1 to 3 are done, step 4 is in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary.
+**Stage 2: steps 1 to 4 are done, step 6 is in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary.
 
 What the next session must know:
 
 - Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts, and all are done: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`.
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. Both are done. The lead started the bundle with the environment of the Dock: rust-analyzer starts, and it ends with Verstack.
 - The owner does not want a light theme. Verstack is always dark, with the theme One Dark Pro: [specs/theme.md](specs/theme.md).
-- The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
+- The owner likes Sublime Text and asked for six things from it, and later for a hex view of files that are not text: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - Group 2 of the languages follows [specs/languages-2.md](specs/languages-2.md). Done: the files, colours, brackets, indents and limits in `syntax`, and the keys in `editor` (section 5).
 - Step 4 follows [specs/navigation.md](specs/navigation.md). It is done, in three parts. Part 1: ⌘B, ⇧⌘B, ⌥⌘B, ⌘ with a click, the chooser at the caret, Show Usages ⌥⌘F7, Back ⌘[ and Forward ⌘], and the lock of library and generated files. Part 2: Find Usages ⌥F7, the Find tool window ⌘3 with Stop and Rerun, and Next and Previous Occurrence ⌥⌘↓ and ⌥⌘↑. Part 3: the usages of the name at the caret, with marks on the scrollbar, Highlight Usages in File ⇧⌘F7 and Find Usages in File ⌘F7. Banner B8, mouse buttons 4 and 5, and a restart of the server while results show are not tried in the application. Find Action (row C) uses the same chooser (`chooser.rs` in `app`).
-- Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the interface of step 4.
-- Step 6 has its specification, [specs/refactor.md](specs/refactor.md). No code exists yet. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
+- Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the minimap.
+- Step 6 has its specification, [specs/refactor.md](specs/refactor.md). `lsp` formats Rust code with rustfmt, and `language` has the type of a change in many files. In work: the answers for Show Context Actions and Rename. Not done: the crate `refactor` and the interface. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Quit in the Dock menu saves and asks as ⌘Q does (`macos.rs`). A real log out and shut down with unsaved text are not tried.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
@@ -71,7 +71,7 @@ Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each
 
 ### Comfort from Sublime Text (A, B and C are done)
 
-The owner asked for these on 2026-12-28. The steps above stay first, and these come between them, one at a time. The order is a proposal of the lead.
+The owner asked for these on 2026-12-28, for G a little later. The steps above stay first, and these come between them, one at a time. The order is a proposal of the lead.
 
 | | Result | When |
 |---|---|---|
@@ -81,8 +81,9 @@ The owner asked for these on 2026-12-28. The steps above stay first, and these c
 | D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the pictures are ready: [file-icons.md](specs/file-icons.md). The code comes after step 4 |
 | E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | in work |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
+| G | A file that is not UTF-8 text opens as hex, in place of the message "Cannot open": a font, a picture, a program | a researcher writes the specification. The code comes after the minimap |
 
-A and B exist in JetBrains IDEs as options, but they are off there. In Verstack they are on. If a key means one thing in Sublime Text and another in JetBrains, JetBrains wins: ⌘D duplicates a line, and ⌃G selects the next occurrence.
+Sublime Text also shows a binary file as hex. A and B exist in JetBrains IDEs as options, but they are off there. In Verstack they are on. If a key means one thing in Sublime Text and another in JetBrains, JetBrains wins: ⌘D duplicates a line, and ⌃G selects the next occurrence.
 
 Done when the owner writes Rust in Verstack for a full day and does not open another editor.
 
@@ -102,7 +103,7 @@ Then: links between an API in Go or Rust and its TypeScript client.
 
 ### Languages and formats (planned)
 
-The owner named this list on 2026-12-28. Colours need only a grammar of tree-sitter, so they come before the analysis and do not wait for stage 4. The order is a proposal of the lead.
+The owner named this list on 2026-12-28 and added HTML, SVG and `.env` files on the same day. Colours need only a grammar of tree-sitter, so they come before the analysis and do not wait for stage 4. The order is a proposal of the lead.
 
 | Group | Colours for | When |
 |---|---|---|
@@ -110,6 +111,7 @@ The owner named this list on 2026-12-28. Colours need only a grammar of tree-sit
 | 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf: [languages-2.md](specs/languages-2.md). Verstack knows their files, colours, brackets, indents and keys: ⌘/ with block markers in CSS and JSX, closing tags of JSX, and ⏎ in tags, comments and `case` | between the steps of stage 2, after group 1 |
 | 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
 | 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
+| 5 | HTML, SVG, and `.env` files with each ending: `.env`, `.env.example`, `.env.local`. The code in `<script>` and `<style>` needs one language inside another, so its colours can come with group 3 | between the steps of stage 2: a researcher writes the specification |
 
 The grammars of groups 1 and 2 have the MIT license. They are on crates.io, except YAML and Go, which come from git at a fixed commit. A release contains their license texts and the NOTICE file of tree-sitter-scss-modern.
 
@@ -125,6 +127,8 @@ Analysis means errors, completion and Go to Declaration. It needs a language ser
 | TOML | Tombi, or Taplo | Tombi is the newer one |
 | protobuf | `buf lsp serve`, or protols | |
 | Markdown | Marksman | links between files and headings |
+| HTML, SVG | the HTML server of VS Code for HTML; not known for SVG | needs Node |
+| `.env` | not known | maybe colours only |
 | styled-components, Emotion | not known | TypeScript 7.0 does not run the plugins of older versions |
 | Stylus | not known | maybe colours only |
 
