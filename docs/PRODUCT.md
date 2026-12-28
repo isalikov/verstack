@@ -22,8 +22,9 @@ The first user is the owner: a developer who works with Rust, Go, TypeScript and
 2. **Nothing blocks typing.** A key press shows in the next frame, also while the project is indexed or a server starts.
 3. **Useful before the server is ready.** Our own index answers a search of files and symbols without a language server.
 4. **Each change is safe.** A refactoring shows a preview. One undo reverts it in all files.
-5. **Honest.** If a result is not complete, the interface says so.
-6. **Keyboard first.** Each function has an action and can have a key.
+5. **Only the person saves.** Verstack never writes an unsaved text to its file by itself: not when another program becomes active, not at a close, not for a refactoring. ⌘S saves the current file. (JetBrains IDEs save by themselves. The owner decided against it on 2026-12-28.)
+6. **Honest.** If a result is not complete, the interface says so.
+7. **Keyboard first.** Each function has an action and can have a key.
 
 ## Main scenarios
 
