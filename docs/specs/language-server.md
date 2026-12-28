@@ -34,7 +34,7 @@ Our client is about 1,200 to 1,500 lines (estimate). Its design:
 4. The reader thread parses JSON and converts positions to byte offsets. The writer thread makes JSON. The UI thread sees only our own types.
 5. A message has at most 256 MB. A broken header or broken JSON counts as a crash (section 3).
 6. One ordered queue holds all outgoing messages. A request goes after all changes before it, so the server answers for the version that the request names.
-7. If the queue holds more than 64 MB, the client replaces the queued changes of each document with one change that has the full text. So the queue never holds more than the open documents.
+7. If the queue holds more than 64 MB, the client replaces the queued changes of each document with one change that has the full text. Changes on the two sides of a question, an open or a close stay apart, so a document can have more than one full text in the queue.
 
 Licences: gen-lsp-types (MIT), serde_json (MIT or Apache-2.0) and rustix (Apache-2.0 or MIT) fit Apache-2.0 with their notices.
 
@@ -46,12 +46,16 @@ Verstack looks for rust-analyzer after the person trusts the project (section 6)
 2. rustup: `rustup which rust-analyzer` in the project root, with `RUSTUP_AUTO_INSTALL=0`. rustup reads `rust-toolchain.toml` there. Since rustup 1.28.1 it installs a missing toolchain by default [RU]; the variable stops a silent download of several hundred MB.
 3. Without rustup: the first `rust-analyzer` in `PATH` that is not a link to `rustup`. Compare the real path and the file identity with the `rustup` program, because its proxies are links (symbolic links on this Mac).
 
+A link to `mise` in `PATH` is a shim of mise. It fails in a folder without a version of the tool, so Verstack skips it. If `PATH` has no rustup, Verstack tries `$CARGO_HOME/bin/rustup` and `~/.cargo/bin/rustup`. A server from a toolchain gets the `bin` folder of this toolchain first in `PATH`, so that it runs the `cargo` of the same toolchain.
+
 Verstack never starts the proxy `~/.cargo/bin/rust-analyzer`. If the toolchain has no rust-analyzer, the proxy looks for another one in `PATH`; if there is none, it says "`rust-analyzer` is unavailable for the active toolchain" and fails [RU]. The proxy also hid a server from Homebrew [RU3846] and broke the examples of async-lsp [AL13].
 
 **Environment.** The environment of a terminal belongs to the folder of that terminal. Two cases go wrong without a rule. Started from the Dock, Verstack has only the system `PATH`, without `~/.cargo/bin`. Started in one project, it can open another one (Open…, or `verstack /other`), and a tool such as mise sets `RUSTUP_TOOLCHAIN` for the first project only: we saw `rustup which rust-analyzer` then give the server of the wrong toolchain, without an error. Rule (proposal):
 
 - If `TERM` is set and Verstack was started in the project root or below it, it uses its own environment.
-- Else it starts the login shell of the person once per project window, interactive, in the project root, without the variable `RUSTUP_TOOLCHAIN`, and reads its environment with `env -0`. It waits at most 10 s, as VS Code does [VC]; Zed also reads a login shell in the project root [ZE]. If this fails, Verstack uses its own environment without `RUSTUP_TOOLCHAIN` and adds `~/.cargo/bin` to `PATH`.
+- Else it starts the login shell of the person once per project window, interactive, in the project root, in its own session, without the variable `RUSTUP_TOOLCHAIN`, and reads its environment with `env -0`. It waits at most 10 s, as VS Code does [VC]; Zed also reads a login shell in the project root [ZE]. If this fails, Verstack uses its own environment without `RUSTUP_TOOLCHAIN` and adds `~/.cargo/bin` to `PATH`.
+
+The session is necessary: an interactive shell in a background group of a terminal stops itself, and we saw a wait of 10 s for nothing.
 
 rust-analyzer gets this environment, so `cargo`, the linker and `RUSTFLAGS` are the same as in a terminal in the project.
 
@@ -69,7 +73,7 @@ The status bar shows the install while it runs, and the log gets its output. Ver
 
 **Start** (proposal). A project window starts one server when the project is trusted and has a Rust project where rust-analyzer finds one: `rust-project.json` or `Cargo.toml` in the root or a parent folder, or `Cargo.toml` in a direct subfolder [RApm]. If `Cargo.toml` appears later, the watcher report starts it. A window without a project starts no server. Each window is a process (window.md), so two windows of one project start two servers.
 
-**Process.** A child takes the signal mask of the thread that starts it, and the background threads of GPUI block signals (skill `gpui`). So `app` creates the `Launcher` of `lsp` on the main thread at program start. The launcher owns one thread, and that thread starts every child process: servers, restarts that other threads ask for, rustup installs and the login shell. The server gets its own process group: the end can kill the group, and ⌃C in the terminal of `mise run dev` does not reach it.
+**Process.** A child takes the signal mask of the thread that starts it, and the background threads of GPUI block signals (skill `gpui`). So `app` creates the `Launcher` of `lsp` on the main thread at program start. The launcher owns one thread, and that thread starts every child process: servers, restarts that other threads ask for, rustup installs and the login shell. Each child gets its own session, and so its own process group: the end can kill the group, and ⌃C in the terminal of `mise run dev` does not reach it. In a session without a terminal, a program that wants to ask for a password there (ssh for `cargo fetch`) fails at once. In a background group of a terminal, it would stop for ever.
 
 **Initialize.** The root is the real path of the project folder, sent as the root URI and as the only workspace folder. Client name "Verstack" with its version, and the process id. Capabilities of step 2: position encodings `utf-8`, then `utf-16`; text sync with `didSave`, without `willSave`; `window.workDoneProgress`; `workspace.configuration`; watched files without dynamic registration; `experimental.serverStatusNotification`. Each later step adds its own capabilities. The initialization options, and the answer to `workspace/configuration`, are:
 
@@ -79,7 +83,7 @@ The status bar shows the install while it runs, and the log gets its output. Ver
 
 All else keeps the defaults of rust-analyzer. A project can change them in its own `rust-analyzer.toml`, which rust-analyzer reads; its support is not complete [RAconf]. After `initialized`, the client sends `didOpen` for each open document.
 
-**States.** Step 2 adds a status bar at the bottom of the window. Its right end has a rust-analyzer item with a popup on click. JetBrains also shows the language servers in a status bar widget [JL].
+**States.** Step 2 adds a status bar at the bottom of the window. Its right end has a rust-analyzer item with a popup on click. Each edit during the indexing makes rust-analyzer end its progress and begin it again, so the label of a progress stays for 1 s after its end: it must not blink. JetBrains also shows the language servers in a status bar widget [JL].
 
 | State | When | Status bar | Popup actions |
 |---|---|---|---|
@@ -98,11 +102,11 @@ A project without Rust shows no item.
 
 **Progress.** The server sends `$/progress` (begin, report, end) for tokens that it creates with `window/workDoneProgress/create`; the client answers that request with `null`. The status keeps the newest open task: its title, message and percent. rust-analyzer uses titles like "Fetching", "Building compile-time-deps", "Loading proc-macros" and "Indexing" [RAml]. `experimental/serverStatus` gives the health, `quiescent` and a message [RAext]. The status is a "newest value": many updates give one redraw.
 
-**Messages and log.** `window/showMessage` with Error or Warning shows a notification; other types and `window/logMessage` go to the log. `window/showMessageRequest` goes to the log and gets `null` in step 2. Standard error of the server and the events of Verstack (path, version, start, exit code, restarts) go to a log file in `~/Library/Logs/Verstack/`, one per window and server, cut at 10 MB. Show Log opens it in a tab.
+**Messages and log.** `window/showMessage` with Error or Warning shows a notification; other types and `window/logMessage` go to the log. `window/showMessageRequest` goes to the log and gets `null` in step 2. Standard error of the server and the events of Verstack (path, version, start, exit code, restarts) go to a log file in `~/Library/Logs/Verstack/`, one per window and server, cut at 10 MB. A start of a server deletes the logs of rust-analyzer that are older than 7 days. Show Log opens it in a tab.
 
 **Crash.** A crash is an end of the process that Verstack did not ask for, a broken pipe or a broken message. All waiting questions end with `Stopped`. Verstack starts a new server at once and opens all documents again with their current text. At the third crash within 3 minutes it does not: the state is Failed, and a notification says "rust-analyzer stopped 3 times in 3 minutes. The log has the reason." with Restart and Show Log. Restart resets the count. VS Code stops at the fifth crash in 3 minutes [VL].
 
-**Hang.** The state is Not responding when a message waits more than 10 s for the server to read it, or when a request has no answer for 30 s and the server sent nothing in that time. Verstack does not kill it by itself, because a large project can keep rust-analyzer busy. The person chooses Restart. From step 3, an action that waits shows "Waiting for rust-analyzer…" after 0.5 s, and ⎋ cancels it.
+**Hang.** The state is Not responding when a message waits more than 10 s for the server to read it, or when a request has no answer for 30 s and the server sent nothing in that time. After typing and a save only notifications wait, and they fit into the pipe. So Verstack sends a request that no server knows (`$/verstack/ping`) after each save; a server that works answers it at once with an error. From step 3, each edit asks for diagnostics, and the ping goes away. Verstack does not kill the server by itself, because a large project can keep rust-analyzer busy. The person chooses Restart. From step 3, an action that waits shows "Waiting for rust-analyzer…" after 0.5 s, and ⎋ cancels it.
 
 **End.**
 
@@ -186,7 +190,7 @@ Rule for stage 2 (proposal):
    >
    > [Trust Project] [Trust All in “‹parent›”] [Safe Mode]
 
-   Return chooses Trust Project, and ⎋ chooses Safe Mode.
+   Return chooses Trust Project, and ⎋ chooses Safe Mode. The question comes by itself while the person can be typing, so an answer in the first 700 ms does not count, and the question comes again.
 3. Safe Mode: editing, saving and the tree work. The status bar shows "rust-analyzer: Safe Mode". Its popup and the action Trust Project… in the File menu ask the question again. Safe Mode lasts until the window closes.
 4. Verstack keeps trusted real paths in `~/Library/Application Support/Verstack/trusted-projects.txt`, one per line. A trusted folder trusts all folders under it.
 
@@ -203,7 +207,7 @@ Step 2, in `language` (it depends on `text` and `futures`):
 
 ```rust
 /// One transaction of a document: an edit, undo, redo or reload.
-pub struct Edited { pub before: Snapshot, pub patch: Arc<Patch>, pub after: Snapshot }
+pub struct Edited { pub before: Snapshot, pub patch: Arc<Patch>, pub after: Snapshot, pub reload: bool }
 
 /// A source of answers about code. Paths are real paths.
 pub trait LanguageService: Send + Sync {
@@ -224,8 +228,10 @@ pub trait LanguageService: Send + Sync {
     fn install(&self); // Install or Install Toolchain: the rustup command of section 2, then start
     fn restart(&self);
     fn stop(&self);
-    /// Ends the service. Ready when no process of it is left.
-    fn shut_down(&self) -> BoxFuture<'static, ()>;
+    /// Errors and warnings of the server for the person, once each. `subscribe` also wakes for them.
+    fn take_messages(&self) -> Vec<Message>;
+    /// Ends the service, slowly for a window or fast for ⌘Q. Ready when no process of it is left.
+    fn shut_down(&self, end: End) -> BoxFuture<'static, ()>;
 }
 
 pub struct Status { pub state: State, pub progress: Option<Progress>, pub message: Option<String> }
@@ -264,7 +270,7 @@ Questions of steps 3 to 6. Each method takes the path and the snapshot, and retu
 
 | Step | Question | More data | Answer | LSP | Traps |
 |---|---|---|---|---|---|
-| 3 | Diagnostics | | per file: range, severity, message, code, source (rust-analyzer, rustc, clippy), related places, tags "unused" and "deprecated", the full rustc text | pull `textDocument/diagnostic` for the native ones; push `textDocument/publishDiagnostics` for cargo; `workspace/diagnostic/refresh` | rust-analyzer sends both kinds, and a client must handle both [RA23126]. The cargo ones belong to the version of the last save, not to the version in the message. Errors in files that are not open come as `Disk`. The full rustc text is in `data.rendered` [RAfc]. |
+| 3 | Diagnostics | | per file: range, severity, message, code, source (rust-analyzer, rustc, clippy), related places, tags "unused" and "deprecated", the full rustc text | pull `textDocument/diagnostic` for the native ones; push `textDocument/publishDiagnostics` for cargo; `workspace/diagnostic/refresh` | rust-analyzer sends both kinds, and a client must handle both [RA23126]. The cargo ones belong to the version of the last save, not to the version in the message. Errors in files that are not open come as `Disk`. The full rustc text is in `data.rendered` [RAfc]. The rules are in [diagnostics.md](diagnostics.md). There, diagnostics are a stream and not an `Ask`. |
 | 3 | Documentation (F1) | offset | Markdown, range | `textDocument/hover`; `experimental/externalDocs` for External Documentation | |
 | 4 | Declaration (⌘B), Type Declaration, Implementation | offset | places, and the range that was asked | `textDocument/definition`, `typeDefinition`, `implementation`, with link support | Targets in library sources outside the root. Empty answers while the server loads; ask again on `workspace/*/refresh` [RA14048]. |
 | 4 | Usages (⌥F7), Highlight Usages | offset, with or without the declaration | places | `textDocument/references`, `textDocument/documentHighlight` | Can be slow in a large workspace: ⎋ must cancel. Not complete while loading. |
@@ -323,7 +329,7 @@ Start Verstack with `mise run dev <path>`, unless a check says otherwise.
 4. **Sync.** Type, paste a large block, undo, redo, edit in two views, run `git checkout` on an open file, press ⇥ on all lines of a crate file with 200,000 lines. After each, "Compare Text with rust-analyzer" says that the texts are equal. Typing stays smooth while the server loads.
 5. **Check.** Save a file: the status bar shows the check, and `target/rust-analyzer` exists. While it runs, `cargo build` in the terminal does not wait for a file lock.
 6. **Crash.** `pkill -x rust-analyzer`: a new server starts, and the texts compare equal. Three kills within 3 minutes: Failed and one notification. Restart works.
-7. **Hang.** `pkill -STOP -x rust-analyzer`, then type and save: within 30 s "not responding". Restart: one new server runs, and the stopped one is gone.
+7. **Hang.** `pkill -STOP -x rust-analyzer`, then type and save: after about 30 s "not responding". Restart: one new server runs, and the stopped one is gone.
 8. **End.** Close the window: within 3 s neither `rust-analyzer` nor `cargo metadata` nor the proc macro server runs. ⌘Q while the server loads: the same within 1 s; a `cargo check` that ran can end later by itself. `pkill -9 -x verstack`: rust-analyzer ends within 2 s.
 9. **No Rust.** `/tmp/vs` of window.md: no status bar item, no server.
 
@@ -338,7 +344,7 @@ Start Verstack with `mise run dev <path>`, unless a check says otherwise.
 | 5 | One server per trusted Rust project window, started when the window opens. |
 | 6 | States in a new status bar, progress from `$/progress` and `experimental/serverStatus`. |
 | 7 | Restart at once after a crash; Failed at the third crash in 3 minutes. A hang shows Not responding; only the person restarts. |
-| 8 | Own process group. Close: `shutdown` 2 s, `exit` 1 s, then kill the group. ⌘Q: `exit`, 100 ms, kill. |
+| 8 | Own session. Close: `shutdown` 2 s, `exit` 1 s, then kill the group. ⌘Q: `exit`, 100 ms, kill. |
 | 9 | Incremental sync from one event per transaction, hunks from the last to the first. Full text for a document with `\r`. |
 | 10 | UTF-8 positions, UTF-16 as the fallback. |
 | 11 | rust-analyzer watches the files. A reload sends `didChange` and, after 500 ms, one `runFlycheck`. |
@@ -362,6 +368,7 @@ Start Verstack with `mise run dev <path>`, unless a check says otherwise.
 
 **Not found or not checked:**
 
+- While rust-analyzer loads, `rust-analyzer/viewFileText` can give an empty text for about a second. The compare action asks again.
 - We read rust-analyzer master. The component of 1.101.0 is some weeks older. Check in the first run: the answer to `initialize` names `utf-8`, and the parts of section 4 behave as written.
 - Whether the native question of GPUI can give ⎋ to a button "Safe Mode".
 - The target folder of Cargo Check in RustRover is not documented. We did not run RustRover or Zed.

@@ -1,0 +1,169 @@
+//! Where rust-analyzer is. Section 2 of `docs/specs/language-server.md`.
+
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use verstack_language::Missing;
+
+use crate::process::{Launcher, run};
+
+pub(crate) enum Found {
+    Program(PathBuf),
+    /// The server of a rustup toolchain. Its folder has the `cargo` and `rustc` of the same toolchain.
+    Toolchain(PathBuf),
+    Missing(Missing),
+    /// rustup failed for another reason, for example a broken `rust-toolchain.toml`.
+    Failed(String),
+}
+
+/// Looks in this order: the variable `VERSTACK_RUST_ANALYZER`, `rustup which`, then `PATH` without the proxies of
+/// rustup. The proxy looks for another server when the toolchain has none, and fails if there is none.
+pub(crate) fn rust_analyzer(
+    launcher: &Launcher,
+    root: &Path,
+    env: &[(OsString, OsString)],
+) -> Found {
+    if let Some(path) = var(env, "VERSTACK_RUST_ANALYZER") {
+        return Found::Program(path.into());
+    }
+    if let Some(rustup) = rustup(env) {
+        return rustup_which(launcher, &rustup, root, env);
+    }
+    match programs(env, "rust-analyzer").find(|program| !is_rustup(program)) {
+        Some(program) => Found::Program(program),
+        None => Found::Missing(Missing::Program),
+    }
+}
+
+/// The rustup command in the project root that installs what is missing.
+pub(crate) fn install(
+    root: &Path,
+    env: &[(OsString, OsString)],
+    missing: &Missing,
+) -> Option<Command> {
+    let rustup = rustup(env)?;
+    let mut command = rustup_command(&rustup, root, env);
+    match missing {
+        Missing::Component { .. } => command.args(["component", "add", "rust-analyzer"]),
+        Missing::Toolchain { .. } => command.args(["toolchain", "install"]),
+        Missing::Program => return None,
+    };
+    Some(command)
+}
+
+/// rustup reads `rust-toolchain.toml` in its current folder.
+fn rustup_command(rustup: &Path, root: &Path, env: &[(OsString, OsString)]) -> Command {
+    let mut command = Command::new(rustup);
+    command
+        .current_dir(root)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        // Since rustup 1.28.1, a missing toolchain installs itself: several hundred MB without a question.
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    command
+}
+
+fn rustup_which(
+    launcher: &Launcher,
+    rustup: &Path,
+    root: &Path,
+    env: &[(OsString, OsString)],
+) -> Found {
+    let mut command = rustup_command(rustup, root, env);
+    command.args(["which", "rust-analyzer"]);
+    let output = match run(launcher, command, Duration::from_secs(10)) {
+        Ok(output) => output,
+        Err(error) => return Found::Failed(format!("Cannot run {}: {error}", rustup.display())),
+    };
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        return Found::Toolchain(path.into());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    missing(&stderr).map_or_else(|| Found::Failed(stderr.trim().to_owned()), Found::Missing)
+}
+
+/// Reads the errors of `rustup which`:
+///
+/// - "unknown binary 'rust-analyzer' in toolchain '1.99.1-aarch64-apple-darwin'"
+/// - "toolchain '1.90.0-aarch64-apple-darwin' is not installed"
+/// - "custom toolchain 'x' specified in override file '/p/rust-toolchain.toml' is not installed"
+fn missing(stderr: &str) -> Option<Missing> {
+    let host = format!("-{}-apple-darwin", std::env::consts::ARCH);
+    let name = |quoted: Option<&str>| {
+        quoted.map(|name| name.strip_suffix(&host).unwrap_or(name).to_owned())
+    };
+    stderr.lines().find_map(|line| {
+        if line.contains("unknown binary") || line.contains("not installed for") {
+            name(line.rsplit('\'').nth(1)).map(|toolchain| Missing::Component { toolchain })
+        } else if line.contains("is not installed") {
+            name(line.split('\'').nth(1)).map(|toolchain| Missing::Toolchain { toolchain })
+        } else {
+            None
+        }
+    })
+}
+
+fn var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_os_str())
+}
+
+/// rustup in `PATH`, else in the folder where rustup installs itself. A terminal outside a project that mise
+/// configures for Rust can have only the shims of mise in `PATH`.
+fn rustup(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    programs(env, "rustup").next().or_else(|| {
+        let cargo = var(env, "CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var(env, "HOME").map(|home| Path::new(home).join(".cargo")))?;
+        Some(cargo.join("bin/rustup")).filter(|file| executable(file))
+    })
+}
+
+/// The executable files with this name in `PATH`, in its order, without the shims of mise. A shim fails when the
+/// configuration of mise for the folder has no version of the tool.
+fn programs<'a>(
+    env: &'a [(OsString, OsString)],
+    name: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let path = var(env, "PATH").unwrap_or_default();
+    let shim = |file: &Path| {
+        file.canonicalize()
+            .is_ok_and(|real| real.file_name() == Some(OsStr::new("mise")))
+    };
+    std::env::split_paths(path)
+        .map(move |dir| dir.join(name))
+        .filter(move |file| executable(file) && !shim(file))
+}
+
+fn executable(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// A proxy of rustup is a link to the program `rustup`: a symbolic link on macOS, a hard link elsewhere.
+fn is_rustup(program: &Path) -> bool {
+    let Ok(real) = program.canonicalize() else {
+        return true;
+    };
+    if real
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("rustup"))
+    {
+        return true;
+    }
+    let same = |a: &Path, b: &Path| match (a.metadata(), b.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    };
+    program
+        .parent()
+        .is_some_and(|dir| same(program, &dir.join("rustup")))
+}

@@ -1,0 +1,217 @@
+//! Child processes: where they start, how they end.
+
+use std::{
+    io::{self, Read},
+    os::unix::process::CommandExt,
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, setsid, waitid,
+};
+
+/// When a program ends, its output is in the pipes already. A program that it started in another session can keep
+/// the pipes open for a long time.
+const PIPES_AFTER_END: Duration = Duration::from_millis(250);
+
+/// Starts all child processes on one thread.
+///
+/// A child gets the signal mask of the thread that starts it, and the background threads of GPUI block signals.
+/// A server that starts there ignores SIGTERM. The thread of the launcher has the mask of the main thread.
+#[derive(Clone)]
+pub struct Launcher {
+    jobs: mpsc::Sender<Job>,
+}
+
+type Job = (Command, mpsc::SyncSender<io::Result<Child>>);
+
+impl Launcher {
+    /// Call it on the main thread at program start. The thread ends when the last clone is dropped.
+    #[expect(
+        clippy::new_without_default,
+        reason = "only the main thread may call it"
+    )]
+    pub fn new() -> Self {
+        let (jobs, receiver) = mpsc::channel::<Job>();
+        thread::Builder::new()
+            .name("launcher".into())
+            .spawn(move || {
+                for (mut command, reply) in receiver {
+                    let _ = reply.send(command.spawn());
+                }
+            })
+            .expect("a thread for the launcher");
+        Self { jobs }
+    }
+
+    /// Starts the command on the thread of the launcher, in a new session.
+    ///
+    /// The session has no terminal. A child in a background group of a terminal stops when it reads the terminal
+    /// (an interactive shell, or ssh that asks for a passphrase); without a terminal it fails at once. The child
+    /// also leads a new process group with its own id, so [`Process::kill`] reaches the programs that it starts.
+    pub fn spawn(&self, mut command: Command) -> io::Result<Child> {
+        // SAFETY: the closure runs in the child between fork and exec. It calls only setsid(2), which is
+        // async-signal-safe, and it does not allocate: `from_raw_os_error` keeps the number.
+        #[expect(unsafe_code, reason = "std has no stable setsid for a child")]
+        unsafe {
+            command.pre_exec(|| {
+                setsid()
+                    .map(drop)
+                    .map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
+            });
+        }
+        let (reply, result) = mpsc::sync_channel(1);
+        self.jobs
+            .send((command, reply))
+            .map_err(|_| io::Error::other("the launcher has stopped"))?;
+        result
+            .recv()
+            .map_err(|_| io::Error::other("the launcher has stopped"))?
+    }
+}
+
+/// A child that leads its own session and process group.
+pub(crate) struct Process {
+    child: Child,
+}
+
+impl Process {
+    /// The child must come from [`Launcher::spawn`].
+    pub(crate) fn new(child: Child) -> Self {
+        Self { child }
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Whether the process has ended. It stays a zombie, so that no other process can take its id or the id of
+    /// its group before [`Process::kill`].
+    pub(crate) fn ended(&self) -> bool {
+        let pid = Pid::from_child(&self.child);
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        // An error means that nothing is left to wait for.
+        !matches!(waitid(WaitId::Pid(pid), options), Ok(None))
+    }
+
+    /// Kills the process and all processes of its group, then reaps it.
+    pub(crate) fn kill(mut self) -> Option<ExitStatus> {
+        let pid = Pid::from_child(&self.child);
+        // The group outlives its leader while children of the leader are in it.
+        let _ = kill_process_group(pid, Signal::KILL);
+        let _ = kill_process(pid, Signal::KILL);
+        self.child.wait().ok()
+    }
+
+    /// Waits at most `time` for the process to end by itself, then kills its group.
+    pub(crate) fn end_within(self, time: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + time;
+        while !self.ended() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.kill()
+    }
+}
+
+/// Runs a short program and takes its output. After `timeout`, kills the group of the program.
+///
+/// The output can be cut: a program that the program started in another session can keep a pipe open after
+/// the end. The caller must check that the output is whole.
+pub(crate) fn run(
+    launcher: &Launcher,
+    mut command: Command,
+    timeout: Duration,
+) -> io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = launcher.spawn(command)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let process = Process::new(child);
+    let deadline = Instant::now() + timeout;
+    while !process.ended() {
+        if Instant::now() >= deadline {
+            process.kill();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the program did not end in time",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let status = process
+        .kill()
+        .ok_or_else(|| io::Error::other("cannot reap the program"))?;
+    let deadline = deadline.min(Instant::now() + PIPES_AFTER_END);
+    Ok(Output {
+        status,
+        stdout: collect(&stdout, deadline),
+        stderr: collect(&stderr, deadline),
+    })
+}
+
+/// Reads a pipe on its own thread: a program that fills a pipe waits until somebody reads it. The thread ends
+/// when the pipe closes.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (chunks, receiver) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        thread::spawn(move || {
+            let mut buffer = vec![0; 64 << 10];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if chunks.send(buffer[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    receiver
+}
+
+/// The bytes of a pipe until it closes, or until `deadline`.
+fn collect(chunks: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while let Ok(chunk) = chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        bytes.extend(chunk);
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_keeps_a_pipe_open_does_not_hold_the_output() {
+        // perl takes a new session, so the kill of the group misses it, and it keeps the standard error open
+        // for 5 s. It prints its id after setsid, and the shell prints this id after perl closed its output.
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"pid=$(perl -MPOSIX -e 'setsid() or die; print "$$\n"; close STDOUT; sleep 5' &); printf 'out %s' "$pid""#,
+        ]);
+        let start = Instant::now();
+        let output = run(&Launcher::new(), command, Duration::from_secs(4)).unwrap();
+        let took = start.elapsed();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let daemon = text
+            .strip_prefix("out ")
+            .and_then(|id| Pid::from_raw(id.trim().parse().ok()?));
+        if let Some(daemon) = daemon {
+            let _ = kill_process(daemon, Signal::KILL);
+        }
+        assert!(daemon.is_some(), "the output is {text:?}");
+        assert!(took < Duration::from_secs(2), "the run took {took:?}");
+    }
+}

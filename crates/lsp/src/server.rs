@@ -1,0 +1,1249 @@
+//! A language server as a [`LanguageService`]: its process, its states and its documents. Section 3 of
+//! `docs/specs/language-server.md`.
+//!
+//! One supervisor thread per service starts, ends and watches the process. The thread of the caller only
+//! changes the state and queues messages.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::OsString,
+    fmt::{self, Write as _},
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    mem,
+    path::{Path, PathBuf},
+    process::{ChildStderr, Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use futures::{
+    FutureExt,
+    channel::{mpsc as channel, oneshot},
+    future::{self, BoxFuture},
+};
+use gen_lsp_types::{
+    ClientCapabilities, ClientInfo, ConfigurationParams, DidChangeWatchedFilesClientCapabilities,
+    DidSaveTextDocumentParams, GeneralClientCapabilities, InitializeParams, InitializeResult,
+    InitializedParams, LogMessageParams, MessageType, PositionEncodingKind, ShowMessageParams,
+    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentSyncClientCapabilities,
+    WindowClientCapabilities, WorkspaceClientCapabilities, WorkspaceFolder,
+    WorkspaceFoldersInitializeParams,
+};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use verstack_language::{
+    Can, Edited, End, Health, LanguageService, Level, Message, Missing, Progress, Question, State,
+    Status, Unavailable,
+};
+use verstack_text::Snapshot;
+
+use crate::{
+    client::{Connection, Handler},
+    find::{self, Found},
+    process::{Launcher, Process},
+    sync::{self, Encoding, Text},
+};
+
+const TICK: Duration = Duration::from_millis(500);
+/// A message waits this long for the server to read it: the server does not respond.
+const WRITE_HANG: Duration = Duration::from_secs(10);
+/// A request has no answer for this long, and the server sent nothing in this time: it does not respond.
+const ANSWER_HANG: Duration = Duration::from_secs(30);
+const CRASHES: usize = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(180);
+/// After the last reload from disk, the server checks the code again once.
+const RELOAD_CHECK: Duration = Duration::from_millis(500);
+const LOG_LIMIT: u64 = 10 << 20;
+/// The longest text of one event in the log. A message of the server can have 256 MB.
+const EVENT_LIMIT: usize = 64 << 10;
+/// A request that no server knows. LSP requires an error for a request that starts with `$/`, so a server that
+/// reads its input answers at once. Only the answer matters: it shows that the server responds.
+const PING: &str = "$/verstack/ping";
+
+/// How to start a server, and what it gets.
+pub struct Config {
+    /// For the status bar and the log, for example "rust-analyzer".
+    pub name: String,
+    pub program: Program,
+    pub args: Vec<OsString>,
+    /// The real path of the project folder.
+    pub root: PathBuf,
+    /// All the environment of the server and of rustup. Nothing of the environment of Verstack is added.
+    pub env: Vec<(OsString, OsString)>,
+    /// The initialization options, and the answer to `workspace/configuration`.
+    pub settings: Value,
+    /// For example "rust".
+    pub language_id: String,
+    /// The extensions of the files that the server gets, without the dot.
+    pub extensions: Vec<String>,
+    pub log: PathBuf,
+    pub timeouts: Timeouts,
+}
+
+pub enum Program {
+    Path(PathBuf),
+    /// Find rust-analyzer at each start, as section 2 of the specification says.
+    RustAnalyzer,
+}
+
+/// How long the end of a server can take.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    /// For the answer to `shutdown` when the window closes.
+    pub shutdown: Duration,
+    /// For the end of the process after `exit` when the window closes.
+    pub exit: Duration,
+    /// For the end of the process after `exit` when Verstack quits.
+    pub quit: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            shutdown: Duration::from_secs(2),
+            exit: Duration::from_secs(1),
+            quit: Duration::from_millis(100),
+        }
+    }
+}
+
+/// rust-analyzer for a project. `env` is the environment of a terminal in the project.
+pub fn rust_analyzer(root: PathBuf, env: Vec<(OsString, OsString)>, log: PathBuf) -> Config {
+    Config {
+        name: "rust-analyzer".into(),
+        program: Program::RustAnalyzer,
+        args: Vec::new(),
+        root,
+        env,
+        // The check gets its own target folder, so it never waits for a build of the person, or the reverse.
+        settings: json!({
+            "cargo": { "targetDir": true },
+            "checkOnSave": true,
+            "check": { "command": "check" },
+            "files": { "watcher": "server" },
+        }),
+        language_id: "rust".into(),
+        extensions: vec!["rs".into()],
+        log,
+        timeouts: Timeouts::default(),
+    }
+}
+
+pub struct Server {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: Config,
+    launcher: Launcher,
+    log: Arc<Log>,
+    orders: mpsc::Sender<Order>,
+    state: Mutex<Locked>,
+}
+
+struct Locked {
+    phase: Phase,
+    hung: bool,
+    health: Option<ServerStatus>,
+    /// Open tasks of the server, the newest last.
+    progress: Vec<(String, Progress)>,
+    /// The newest snapshot of each open document.
+    documents: HashMap<PathBuf, Snapshot>,
+    /// The connection that gets the messages of documents.
+    live: Option<Live>,
+    status: Status,
+    watchers: Vec<channel::Sender<()>>,
+    messages: Vec<Message>,
+    reload_check: Option<Instant>,
+}
+
+struct Live {
+    generation: u64,
+    connection: Connection,
+    /// The server answered `initialize` and has the documents.
+    ready: bool,
+}
+
+#[derive(Clone)]
+enum Phase {
+    NotInstalled(Missing),
+    Installing,
+    Starting,
+    Running,
+    Failed(String),
+    Stopped,
+}
+
+/// `experimental/serverStatus` of rust-analyzer.
+#[derive(Deserialize)]
+struct ServerStatus {
+    health: HealthName,
+    quiescent: bool,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HealthName {
+    Ok,
+    Warning,
+    Error,
+}
+
+#[derive(Deserialize)]
+struct ProgressParams {
+    token: Value,
+    value: ProgressValue,
+}
+
+#[derive(Deserialize)]
+struct ProgressValue {
+    kind: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    percentage: Option<u32>,
+}
+
+enum Order {
+    Start,
+    Install,
+    Restart,
+    Stop,
+    ShutDown(End, oneshot::Sender<()>),
+    Ended { generation: u64, reason: String },
+    InitializeFailed { generation: u64, reason: String },
+}
+
+impl Locked {
+    fn new() -> Self {
+        let mut locked = Self {
+            phase: Phase::Stopped,
+            hung: false,
+            health: None,
+            progress: Vec::new(),
+            documents: HashMap::new(),
+            live: None,
+            status: Status {
+                state: State::Stopped,
+                progress: None,
+                message: None,
+            },
+            watchers: Vec::new(),
+            messages: Vec::new(),
+            reload_check: None,
+        };
+        locked.status = locked.derive();
+        locked
+    }
+
+    fn derive(&self) -> Status {
+        let state = match &self.phase {
+            Phase::NotInstalled(missing) => State::NotInstalled(missing.clone()),
+            Phase::Installing => State::Installing,
+            Phase::Failed(reason) => State::Failed {
+                reason: reason.clone(),
+            },
+            Phase::Stopped => State::Stopped,
+            Phase::Starting | Phase::Running if self.hung => State::NotResponding,
+            Phase::Starting => State::Starting,
+            Phase::Running => match &self.health {
+                Some(status) if status.quiescent => State::Ready(match status.health {
+                    HealthName::Ok => Health::Ok,
+                    HealthName::Warning => Health::Warning,
+                    HealthName::Error => Health::Error,
+                }),
+                _ => State::Loading,
+            },
+        };
+        let running = matches!(self.phase, Phase::Starting | Phase::Running);
+        Status {
+            state,
+            progress: running
+                .then(|| self.progress.last().map(|(_, p)| p.clone()))
+                .flatten(),
+            message: running
+                .then(|| self.health.as_ref().and_then(|s| s.message.clone()))
+                .flatten(),
+        }
+    }
+
+    /// Takes the new status and wakes the subscribers if it changed.
+    fn refresh(&mut self) {
+        let status = self.derive();
+        if status != self.status {
+            self.status = status;
+            self.wake();
+        }
+    }
+
+    fn wake(&mut self) {
+        self.watchers.retain_mut(
+            |watcher| !matches!(watcher.try_send(()), Err(error) if error.is_disconnected()),
+        );
+    }
+
+    fn ready(&self) -> Option<&Connection> {
+        self.live
+            .as_ref()
+            .filter(|live| live.ready)
+            .map(|live| &live.connection)
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Locked> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn update<R>(&self, change: impl FnOnce(&mut Locked) -> R) -> R {
+        let mut locked = self.lock();
+        let result = change(&mut locked);
+        locked.refresh();
+        result
+    }
+
+    /// Changes the state only if the message came from the current process.
+    fn update_live(&self, generation: u64, change: impl FnOnce(&mut Locked)) {
+        self.update(|locked| {
+            if locked
+                .live
+                .as_ref()
+                .is_some_and(|live| live.generation == generation)
+            {
+                change(locked);
+            }
+        });
+    }
+
+    fn send(&self, order: Order) {
+        let _ = self.orders.send(order);
+    }
+
+    /// The answer to `initialize`. It comes on the reader thread.
+    fn initialized(&self, generation: u64, answer: Result<&RawValue, Unavailable>) {
+        let result = match answer {
+            Err(Unavailable::Stopped) => return,
+            Err(Unavailable::Failed(message)) => Err(message),
+            Err(other) => Err(format!("{other:?}")),
+            Ok(raw) => serde_json::from_str::<InitializeResult>(raw.get())
+                .map_err(|error| format!("a broken answer to initialize: {error}")),
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(reason) => {
+                let reason = format!("{} did not start: {reason}", self.config.name);
+                return self.send(Order::InitializeFailed { generation, reason });
+            }
+        };
+        let encoding = match result.capabilities.position_encoding {
+            Some(PositionEncodingKind::UTF8) => Encoding::Utf8,
+            _ => Encoding::Utf16,
+        };
+        let server = result.server_info.map_or_else(String::new, |info| {
+            format!("{} {}", info.name, info.version.unwrap_or_default())
+        });
+        self.log.event(format_args!(
+            "Initialized {server}, positions in {encoding:?}"
+        ));
+        self.update(|locked| {
+            let Locked {
+                live: Some(live),
+                documents,
+                phase,
+                ..
+            } = locked
+            else {
+                return;
+            };
+            if live.generation != generation {
+                return;
+            }
+            live.connection
+                .set_language(&self.config.language_id, encoding);
+            live.connection
+                .notify("initialized", Some(InitializedParams {}));
+            for (path, snapshot) in documents.iter() {
+                live.connection
+                    .open(sync::uri(path).into(), snapshot.clone());
+            }
+            live.ready = true;
+            *phase = Phase::Running;
+        });
+    }
+}
+
+/// The messages of the server for one process.
+struct Events {
+    inner: Weak<Inner>,
+    generation: u64,
+}
+
+impl Handler for Events {
+    fn request(&self, method: &str, params: Option<&RawValue>) -> Result<Value, (i64, String)> {
+        let Some(inner) = self.inner.upgrade() else {
+            return Ok(Value::Null);
+        };
+        if method == "window/showMessageRequest" {
+            inner
+                .log
+                .event(format_args!("{method}: {}", params.map_or("", |p| p.get())));
+        }
+        answer(&inner.config.settings, method, params)
+    }
+
+    fn notification(&self, method: &str, params: Option<&RawValue>) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let params = params.map_or("null", |p| p.get());
+        match method {
+            "$/progress" => {
+                let Ok(ProgressParams { token, value }) = serde_json::from_str(params) else {
+                    return;
+                };
+                let token = token.to_string();
+                inner.update_live(self.generation, |locked| {
+                    let progress = &mut locked.progress;
+                    let open = progress.iter().position(|(t, _)| *t == token);
+                    match (value.kind.as_str(), open) {
+                        ("begin", _) => {
+                            progress.retain(|(t, _)| *t != token);
+                            let title = value.title.unwrap_or_default();
+                            let percent = value.percentage.map(|p| p.min(100) as u8);
+                            progress.push((
+                                token,
+                                Progress {
+                                    title,
+                                    message: value.message,
+                                    percent,
+                                },
+                            ));
+                        }
+                        ("report", Some(i)) => {
+                            let task = &mut progress[i].1;
+                            task.message = value.message.or(task.message.take());
+                            task.percent =
+                                value.percentage.map(|p| p.min(100) as u8).or(task.percent);
+                        }
+                        ("end", Some(i)) => {
+                            progress.remove(i);
+                        }
+                        _ => {}
+                    }
+                });
+            }
+            "experimental/serverStatus" => {
+                if let Ok(status) = serde_json::from_str::<ServerStatus>(params) {
+                    if let Some(message) = &status.message {
+                        inner.log.event(format_args!("Status: {message}"));
+                    }
+                    inner.update_live(self.generation, |locked| locked.health = Some(status));
+                }
+            }
+            "window/showMessage" => {
+                let Ok(message) = serde_json::from_str::<ShowMessageParams>(params) else {
+                    return;
+                };
+                inner
+                    .log
+                    .event(format_args!("Message: {}", message.message));
+                let level = match message.kind {
+                    MessageType::Error => Level::Error,
+                    MessageType::Warning => Level::Warning,
+                    _ => return,
+                };
+                let mut locked = inner.lock();
+                locked.messages.push(Message {
+                    level,
+                    text: message.message,
+                });
+                locked.wake();
+            }
+            "window/logMessage" => {
+                if let Ok(message) = serde_json::from_str::<LogMessageParams>(params) {
+                    inner.log.event(&message.message);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ended(&self, reason: &str) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.send(Order::Ended {
+                generation: self.generation,
+                reason: reason.to_owned(),
+            });
+        }
+    }
+}
+
+/// The answer to a request of the server. Each request needs one, or the server can wait for it.
+pub(crate) fn answer(
+    settings: &Value,
+    method: &str,
+    params: Option<&RawValue>,
+) -> Result<Value, (i64, String)> {
+    match method {
+        "workspace/configuration" => {
+            let items = params
+                .and_then(|params| serde_json::from_str::<ConfigurationParams>(params.get()).ok())
+                .map_or(0, |params| params.items.len());
+            Ok(Value::Array(vec![settings.clone(); items]))
+        }
+        "window/workDoneProgress/create"
+        | "client/registerCapability"
+        | "client/unregisterCapability"
+        | "window/showMessageRequest" => Ok(Value::Null),
+        _ if method.ends_with("/refresh") => Ok(Value::Null),
+        // MethodNotFound
+        _ => Err((-32601, format!("Verstack does not support {method}"))),
+    }
+}
+
+/// Counts the crashes of a server.
+#[derive(Default)]
+struct Crashes(VecDeque<Instant>);
+
+impl Crashes {
+    /// Counts a crash at `now`. `true`: it is the third crash within 3 minutes, so do not start again.
+    fn crashed(&mut self, now: Instant) -> bool {
+        self.0
+            .retain(|&time| now.saturating_duration_since(time) < CRASH_WINDOW);
+        self.0.push_back(now);
+        self.0.len() >= CRASHES
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+struct Running {
+    generation: u64,
+    process: Process,
+    connection: Connection,
+    launch: Launch,
+}
+
+/// What a start after a crash uses again.
+struct Launch {
+    program: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+fn path_first(env: &mut Vec<(OsString, OsString)>, dir: &Path) {
+    let mut path = dir.as_os_str().to_owned();
+    match env.iter_mut().find(|(key, _)| key == "PATH") {
+        Some((_, value)) => {
+            path.push(":");
+            path.push(&*value);
+            *value = path;
+        }
+        None => env.push(("PATH".into(), path)),
+    }
+}
+
+struct Supervisor {
+    inner: Arc<Inner>,
+    orders: mpsc::Receiver<Order>,
+    generation: u64,
+    running: Option<Running>,
+    install: Option<Process>,
+    crashes: Crashes,
+    missing: Option<Missing>,
+}
+
+impl Supervisor {
+    fn run(mut self) {
+        let mut next_tick = Instant::now();
+        loop {
+            let busy = self.running.is_some() || self.install.is_some();
+            let order = if busy {
+                match self
+                    .orders
+                    .recv_timeout(next_tick.saturating_duration_since(Instant::now()))
+                {
+                    Ok(order) => Some(order),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match self.orders.recv() {
+                    Ok(order) => Some(order),
+                    Err(_) => break,
+                }
+            };
+            match order {
+                Some(Order::ShutDown(end, done)) => {
+                    self.end_all(end);
+                    let _ = done.send(());
+                    return;
+                }
+                Some(order) => self.handle(order),
+                None => {}
+            }
+            let now = Instant::now();
+            if now >= next_tick {
+                self.tick(now);
+                next_tick = now + TICK;
+            }
+        }
+        self.end_all(End::Quit);
+    }
+
+    fn handle(&mut self, order: Order) {
+        match order {
+            Order::Start => {
+                self.crashes.clear();
+                self.start();
+            }
+            Order::Restart => {
+                self.crashes.clear();
+                let hung = self.inner.lock().hung;
+                self.end_running(if hung { End::Quit } else { End::Close }, Phase::Starting);
+                self.start();
+            }
+            Order::Stop => {
+                self.end_running(End::Close, Phase::Stopped);
+                if let Some(install) = self.install.take() {
+                    install.kill();
+                }
+            }
+            Order::Install => self.install(),
+            Order::Ended { generation, reason } => {
+                if self
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| r.generation == generation)
+                {
+                    self.crashed(&reason);
+                }
+            }
+            Order::InitializeFailed { generation, reason } => {
+                if self
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| r.generation == generation)
+                {
+                    self.inner.log.event(&reason);
+                    self.end_running(End::Quit, Phase::Failed(reason));
+                }
+            }
+            Order::ShutDown(..) => unreachable!("the loop ends with it"),
+        }
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        self.inner.update(|locked| locked.phase = phase);
+    }
+
+    fn start(&mut self) {
+        if self.running.is_some() || self.install.is_some() {
+            return;
+        }
+        self.set_phase(Phase::Starting);
+        let inner = self.inner.clone();
+        let config = &inner.config;
+        let mut env = config.env.clone();
+        let program = match &config.program {
+            Program::Path(path) => path.clone(),
+            Program::RustAnalyzer => match find::rust_analyzer(&inner.launcher, &config.root, &env)
+            {
+                Found::Program(path) => path,
+                Found::Toolchain(path) => {
+                    // rust-analyzer runs the first `cargo` in `PATH`. Outside a project that mise configures for
+                    // Rust, that can be a shim of mise that fails, so the toolchain of the server goes first.
+                    if let Some(dir) = path.parent() {
+                        path_first(&mut env, dir);
+                    }
+                    path
+                }
+                Found::Missing(missing) => {
+                    inner.log.event(format_args!("Not installed: {missing:?}"));
+                    self.missing = Some(missing.clone());
+                    return self.set_phase(Phase::NotInstalled(missing));
+                }
+                Found::Failed(reason) => {
+                    inner.log.event(&reason);
+                    return self.set_phase(Phase::Failed(reason));
+                }
+            },
+        };
+        self.spawn(Launch { program, env });
+    }
+
+    fn spawn(&mut self, launch: Launch) {
+        let inner = self.inner.clone();
+        let config = &inner.config;
+        let program = &launch.program;
+        let mut command = Command::new(program);
+        command
+            .args(&config.args)
+            .current_dir(&config.root)
+            .env_clear()
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // The launcher gives the server its own session. The end kills its group: the server and the programs
+        // that it starts. ⌃C in a terminal does not reach it.
+        let mut child = match inner.launcher.spawn(command) {
+            Ok(child) => child,
+            Err(error) => {
+                let reason = format!("Cannot start {}: {error}", program.display());
+                inner.log.event(&reason);
+                return self.set_phase(Phase::Failed(reason));
+            }
+        };
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            unreachable!("all three are pipes");
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        inner.log.event(format_args!(
+            "Started {} (process {})",
+            program.display(),
+            child.id()
+        ));
+        let log = inner.log.clone();
+        thread::Builder::new()
+            .name("lsp stderr".into())
+            .spawn(move || drain(stderr, &log))
+            .expect("a thread for the standard error");
+        let events = Arc::new(Events {
+            inner: Arc::downgrade(&inner),
+            generation,
+        });
+        let connection = Connection::new(stdout, stdin, events);
+        inner.update(|locked| {
+            locked.live = Some(Live {
+                generation,
+                connection: connection.clone(),
+                ready: false,
+            });
+            locked.phase = Phase::Starting;
+            locked.hung = false;
+            locked.health = None;
+            locked.progress.clear();
+        });
+        let weak = Arc::downgrade(&inner);
+        connection.request(
+            "initialize",
+            Some(initialize_params(config)),
+            move |answer| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.initialized(generation, answer);
+                }
+            },
+        );
+        self.running = Some(Running {
+            generation,
+            process: Process::new(child),
+            connection,
+            launch,
+        });
+    }
+
+    /// The process ended, or its output broke, and nobody asked for it.
+    fn crashed(&mut self, reason: &str) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        self.inner.update(|locked| locked.live = None);
+        running.connection.end("the server stopped");
+        let status = running.process.kill();
+        let name = &self.inner.config.name;
+        self.inner.log.event(format_args!(
+            "{name} stopped: {reason} ({})",
+            describe(status)
+        ));
+        if self.crashes.crashed(Instant::now()) {
+            let reason =
+                format!("{name} stopped {CRASHES} times in 3 minutes. The log has the reason.");
+            self.set_phase(Phase::Failed(reason));
+        } else {
+            self.inner.log.event("Starting again");
+            self.spawn(running.launch);
+        }
+    }
+
+    /// Ends the process as section 3 says. The phase changes in the same step as the end of the live process:
+    /// an answer to `initialize` that comes between them would make the phase Running without a process.
+    fn end_running(&mut self, end: End, phase: Phase) {
+        self.inner.update(|locked| {
+            locked.live = None;
+            locked.hung = false;
+            locked.phase = phase;
+        });
+        let Some(Running {
+            process,
+            connection,
+            ..
+        }) = self.running.take()
+        else {
+            return;
+        };
+        let timeouts = self.inner.config.timeouts;
+        let pid = process.id();
+        let status = match end {
+            End::Close => {
+                let (sender, answered) = mpsc::channel();
+                connection.request("shutdown", None::<()>, move |_| {
+                    let _ = sender.send(());
+                });
+                let _ = answered.recv_timeout(timeouts.shutdown);
+                connection.notify("exit", None::<()>);
+                connection.finish();
+                process.end_within(timeouts.exit)
+            }
+            End::Quit => {
+                connection.notify("exit", None::<()>);
+                connection.finish();
+                process.end_within(timeouts.quit)
+            }
+        };
+        connection.end("the server was stopped");
+        self.inner
+            .log
+            .event(format_args!("Process {pid} ended ({})", describe(status)));
+    }
+
+    fn end_all(&mut self, end: End) {
+        self.end_running(end, Phase::Stopped);
+        if let Some(install) = self.install.take() {
+            install.kill();
+        }
+    }
+
+    fn install(&mut self) {
+        if self.running.is_some() || self.install.is_some() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let config = &inner.config;
+        let Some(mut command) = (self.missing.as_ref())
+            .and_then(|missing| find::install(&config.root, &config.env, missing))
+        else {
+            return;
+        };
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        inner
+            .log
+            .event(format_args!("Running rustup {}", args.join(" ")));
+        let output = || inner.log.file().map_or_else(Stdio::null, Stdio::from);
+        command
+            .stdin(Stdio::null())
+            .stdout(output())
+            .stderr(output());
+        match inner.launcher.spawn(command) {
+            Ok(child) => {
+                self.install = Some(Process::new(child));
+                self.set_phase(Phase::Installing);
+            }
+            Err(error) => self.set_phase(Phase::Failed(format!("Cannot run rustup: {error}"))),
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        if self.install.as_ref().is_some_and(Process::ended) {
+            let status = self.install.take().and_then(Process::kill);
+            self.inner
+                .log
+                .event(format_args!("rustup ended ({})", describe(status)));
+            if status.is_some_and(|status| status.success()) {
+                self.missing = None;
+                self.start();
+            } else {
+                self.set_phase(Phase::Failed(format!(
+                    "rustup failed ({}). The log has its output.",
+                    describe(status)
+                )));
+            }
+        }
+        let Some(running) = &self.running else {
+            return;
+        };
+        let hung = running.connection.hung(now, WRITE_HANG, ANSWER_HANG);
+        let log = &self.inner.log;
+        self.inner.update(|locked| {
+            if locked.hung != hung {
+                log.event(if hung {
+                    "Not responding"
+                } else {
+                    "Responds again"
+                });
+                locked.hung = hung;
+            }
+            if locked.reload_check.is_some_and(|time| now >= time)
+                && let Some(connection) = locked.ready()
+            {
+                connection.notify(
+                    "rust-analyzer/runFlycheck",
+                    Some(json!({ "textDocument": null })),
+                );
+                locked.reload_check = None;
+            }
+        });
+    }
+}
+
+fn describe(status: Option<ExitStatus>) -> String {
+    status.map_or_else(|| "not reaped".into(), |status| status.to_string())
+}
+
+fn drain(mut stderr: ChildStderr, log: &Log) {
+    let mut buffer = [0; 8192];
+    while let Ok(n @ 1..) = stderr.read(&mut buffer) {
+        log.write(&buffer[..n]);
+    }
+}
+
+#[expect(deprecated, reason = "servers still read rootUri")]
+fn initialize_params(config: &Config) -> InitializeParams {
+    let root = sync::uri(&config.root);
+    let name = config
+        .root
+        .file_name()
+        .map_or_else(|| root.clone(), |name| name.to_string_lossy().into_owned());
+    InitializeParams {
+        process_id: Some(std::process::id() as i32),
+        client_info: Some(ClientInfo {
+            name: "Verstack".into(),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+        }),
+        root_uri: Some(root.clone().into()),
+        initialization_options: Some(config.settings.clone()),
+        capabilities: ClientCapabilities {
+            general: Some(GeneralClientCapabilities {
+                position_encodings: Some(vec![
+                    PositionEncodingKind::UTF8,
+                    PositionEncodingKind::UTF16,
+                ]),
+                ..Default::default()
+            }),
+            text_document: Some(TextDocumentClientCapabilities {
+                synchronization: Some(TextDocumentSyncClientCapabilities {
+                    did_save: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            window: Some(WindowClientCapabilities {
+                work_done_progress: Some(true),
+                ..Default::default()
+            }),
+            workspace: Some(WorkspaceClientCapabilities {
+                configuration: Some(true),
+                did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+                    dynamic_registration: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            experimental: Some(json!({ "serverStatusNotification": true })),
+            ..Default::default()
+        },
+        workspace_folders_initialize_params: WorkspaceFoldersInitializeParams {
+            workspace_folders: Some(
+                vec![WorkspaceFolder {
+                    uri: root.into(),
+                    name,
+                }]
+                .into(),
+            ),
+        },
+        ..Default::default()
+    }
+}
+
+/// The log file of one server: its standard error and the events of Verstack.
+struct Log {
+    file: Mutex<Option<(File, u64)>>,
+    start: Instant,
+}
+
+impl Log {
+    fn open(path: &Path) -> Self {
+        let file = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| OpenOptions::new().create(true).append(true).open(path))
+            .inspect_err(|error| log::warn!("cannot open the log {}: {error}", path.display()))
+            .ok()
+            .map(|file| {
+                let length = file.metadata().map_or(0, |metadata| metadata.len());
+                (file, length)
+            });
+        Self {
+            file: Mutex::new(file),
+            start: Instant::now(),
+        }
+    }
+
+    fn event(&self, text: impl fmt::Display) {
+        let mut line = Capped(String::new());
+        let _ = write!(
+            line,
+            "[verstack {:.3}] {text}",
+            self.start.elapsed().as_secs_f64()
+        );
+        let mut line = line.0;
+        if line.len() >= EVENT_LIMIT {
+            line.push_str(" [cut at 64 KB]");
+        }
+        line.push('\n');
+        self.write(line.as_bytes());
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((file, length)) = file.as_mut() else {
+            return;
+        };
+        if *length + bytes.len() as u64 > LOG_LIMIT {
+            let note = b"[verstack] The log was cut at 10 MB.\n";
+            if file.set_len(0).is_ok() && file.write_all(note).is_ok() {
+                *length = note.len() as u64;
+            }
+        }
+        if file.write_all(bytes).is_ok() {
+            *length += bytes.len() as u64;
+        }
+    }
+
+    /// For the output of a program that writes to the log itself.
+    fn file(&self) -> Option<File> {
+        let file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        file.as_ref().and_then(|(file, _)| file.try_clone().ok())
+    }
+}
+
+/// A text that takes at most [`EVENT_LIMIT`] bytes and drops the rest.
+struct Capped(String);
+
+impl fmt::Write for Capped {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut end = text.len().min(EVENT_LIMIT.saturating_sub(self.0.len()));
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.0.push_str(&text[..end]);
+        Ok(())
+    }
+}
+
+impl Server {
+    /// Does not start the server: call [`LanguageService::start`].
+    pub fn new(launcher: Launcher, config: Config) -> Self {
+        let (orders, receiver) = mpsc::channel();
+        let log = Arc::new(Log::open(&config.log));
+        let inner = Arc::new(Inner {
+            config,
+            launcher,
+            log,
+            orders,
+            state: Mutex::new(Locked::new()),
+        });
+        let supervisor = Supervisor {
+            inner: inner.clone(),
+            orders: receiver,
+            generation: 0,
+            running: None,
+            install: None,
+            crashes: Crashes::default(),
+            missing: None,
+        };
+        thread::Builder::new()
+            .name("lsp supervisor".into())
+            .spawn(move || supervisor.run())
+            .expect("a thread for the supervisor");
+        Self { inner }
+    }
+
+    pub fn log_path(&self) -> &Path {
+        &self.inner.config.log
+    }
+
+    /// The text of a document as rust-analyzer has it, to find a desync.
+    pub fn server_text(&self, path: &Path) -> BoxFuture<'static, Result<String, Unavailable>> {
+        let locked = self.inner.lock();
+        let Some(connection) = locked.ready() else {
+            return future::ready(Err(Unavailable::NotReady)).boxed();
+        };
+        let params = TextDocumentIdentifier {
+            uri: sync::uri(path).into(),
+        };
+        connection
+            .ask::<String>("rust-analyzer/viewFileText", params)
+            .boxed()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let (done, _) = oneshot::channel();
+        self.inner.send(Order::ShutDown(End::Quit, done));
+    }
+}
+
+impl LanguageService for Server {
+    fn name(&self) -> &str {
+        &self.inner.config.name
+    }
+
+    fn handles(&self, path: &Path) -> bool {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        extension
+            .is_some_and(|extension| self.inner.config.extensions.iter().any(|e| e == extension))
+    }
+
+    fn status(&self) -> Status {
+        self.inner.lock().status.clone()
+    }
+
+    fn subscribe(&self) -> channel::Receiver<()> {
+        let (sender, receiver) = channel::channel(1);
+        self.inner.lock().watchers.push(sender);
+        receiver
+    }
+
+    fn take_messages(&self) -> Vec<Message> {
+        mem::take(&mut self.inner.lock().messages)
+    }
+
+    fn can(&self, _: Question) -> Can {
+        Can::No
+    }
+
+    fn open(&self, path: &Path, snapshot: &Snapshot) {
+        if !self.handles(path) {
+            return;
+        }
+        let mut locked = self.inner.lock();
+        let reopen = locked
+            .documents
+            .insert(path.to_owned(), snapshot.clone())
+            .is_some();
+        if let Some(connection) = locked.ready() {
+            let uri: Arc<str> = sync::uri(path).into();
+            if reopen {
+                connection.close(uri.clone());
+            }
+            connection.open(uri, snapshot.clone());
+        }
+    }
+
+    fn edit(&self, path: &Path, edited: &Edited) {
+        if edited.patch.hunks.is_empty() {
+            return;
+        }
+        let mut locked = self.inner.lock();
+        let Some(current) = locked.documents.get_mut(path) else {
+            return;
+        };
+        // A missed transaction would leave the server with another text. The full text repairs it.
+        let text = if current.version() == edited.before.version() {
+            Text::Patch(edited.clone())
+        } else {
+            Text::Full(edited.after.clone())
+        };
+        *current = edited.after.clone();
+        if edited.reload {
+            locked.reload_check = Some(Instant::now() + RELOAD_CHECK);
+        }
+        if let Some(connection) = locked.ready() {
+            connection.change(sync::uri(path).into(), text);
+        }
+    }
+
+    fn saved(&self, path: &Path, _: &Snapshot) {
+        let locked = self.inner.lock();
+        if !locked.documents.contains_key(path) {
+            return;
+        }
+        if let Some(connection) = locked.ready() {
+            let params = DidSaveTextDocumentParams {
+                text_document: TextDocumentIdentifier {
+                    uri: sync::uri(path).into(),
+                },
+                text: None,
+            };
+            connection.notify("textDocument/didSave", Some(params));
+            // A save is a good moment to see whether the server still reads: a person waits for the check.
+            connection.request(PING, None::<()>, |_| {});
+        }
+    }
+
+    fn close(&self, path: &Path) {
+        let mut locked = self.inner.lock();
+        if locked.documents.remove(path).is_some()
+            && let Some(connection) = locked.ready()
+        {
+            connection.close(sync::uri(path).into());
+        }
+    }
+
+    fn start(&self) {
+        self.inner.send(Order::Start);
+    }
+
+    fn install(&self) {
+        self.inner.send(Order::Install);
+    }
+
+    fn restart(&self) {
+        self.inner.send(Order::Restart);
+    }
+
+    fn stop(&self) {
+        self.inner.send(Order::Stop);
+    }
+
+    fn shut_down(&self, end: End) -> BoxFuture<'static, ()> {
+        let (done, finished) = oneshot::channel();
+        self.inner.send(Order::ShutDown(end, done));
+        async move {
+            let _ = finished.await;
+        }
+        .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_third_crash_in_three_minutes_stops_the_restarts() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut crashes = Crashes::default();
+        assert!(!crashes.crashed(at(0)));
+        assert!(!crashes.crashed(at(60)));
+        // The first crash is more than 3 minutes old now.
+        assert!(!crashes.crashed(at(181)));
+        assert!(crashes.crashed(at(200)), "three crashes in 140 s");
+        crashes.clear();
+        assert!(!crashes.crashed(at(201)), "Restart resets the count");
+    }
+}
