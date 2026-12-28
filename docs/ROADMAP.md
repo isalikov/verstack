@@ -4,14 +4,14 @@
 
 **Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-**Next: stage 2.** Its steps below are a proposal of the lead. The owner must agree with them, and with step 1 in particular, before the work starts.
+**Stage 2, steps 1 and 2: the specifications.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary. The two steps do not depend on each other, so two engineers can write them at the same time.
 
 What the next session must know:
 
 - The specifications are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
-- rust-analyzer is not installed for our toolchain. The program `rust-analyzer` in the path is only a link of rustup, and it fails.
+- `rust-toolchain.toml` installs rust-analyzer. In a project without this component, the program `rust-analyzer` in the path is only a link of rustup, and it fails.
 
 Known limits:
 
@@ -48,7 +48,7 @@ Done when:
 
 rust-analyzer: errors, completion, Go to Declaration, Show Context Actions, Find Usages, Rename with a preview, Reformat Code.
 
-Proposed steps:
+Steps:
 
 | Step | Result | State |
 |---|---|---|
