@@ -630,27 +630,6 @@ fn keys_of_group_2_follow_comments_tags_and_clauses() {
             "function A() {\n  return <div className=\"a\">‸</div>\n}",
         ),
         ("return <‸", gt, js, "return <>‸</>"),
-        // The tree takes `</div>` into the new tag.
-        (
-            "function A() {\nreturn <div>\n  <b id=\"x\"‸\n</div>;\n}",
-            gt,
-            js,
-            "function A() {\nreturn <div>\n  <b id=\"x\">‸</b>\n</div>;\n}",
-        ),
-        // `<p>` can be a child of an old tag whose `>` comes again.
-        (
-            "const a = (\n  <div>\n    <b id=\"x\"‸\n    <p>x</p>\n  </div>\n);",
-            gt,
-            js,
-            "None",
-        ),
-        // The tag has its own closing tag, which the tree takes in because `<div>` has none.
-        (
-            "function A() {\n  return <div>\n    <b id=\"x\"‸</b>\n  ;\n}",
-            gt,
-            js,
-            "None",
-        ),
         ("return < ‸", gt, js, "None"),
         ("const r = { f: (<node: Element‸) => 1 };", gt, js, "None"),
         (
@@ -743,6 +722,75 @@ fn keys_of_group_2_follow_comments_tags_and_clauses() {
             "func f() {\n\tswitch x {\n\tcase 1:\n\t\t‸\n\t}\n}",
         ),
     ]);
+    // `>` counts the closing tags after the caret: a new tag closes also before a sibling and in a tag of its name,
+    // and an old tag whose `>` comes again does not. An unclosed tag in another component changes nothing.
+    let component = |body: &str| format!("function A() {{\n  return <div>\n{body}\n  </div>;\n}}");
+    let below = "\nfunction B() {\n  return <main>\n    <p>\n  </main>;\n}";
+    let generic = "\nconst b = useMemo<number>(() => 1, []);";
+    // `{<a>{<a>x<@}<@}`: each element fails after the code in it.
+    let nest =
+        |depth: usize| (0..depth).fold("x".to_owned(), |inner, _| format!("{{<a>{inner}<@}}"));
+    // Strings, comments and text that a reader of tags can take for tags or brackets.
+    let hard = "      <p title=\"a > b\">Don't</p>\n      {/* don't */}\n      {\"}\"}\n      \
+                {list.map((x) => <i key={`it's ${x}`}>Don't {x}</i>)}";
+    let cases = [
+        (component("    <div id=\"n\"‸"), js, Some("div")),
+        (component("    <div id=\"n\"‸\n    <p>x</p>"), js, Some("div")),
+        (component("    <div id=\"n\"‸\n    {items}"), js, Some("div")),
+        (
+            "function A() {\n  return <main>\n    <div id=\"n\"‸\n    <p>x</p>\n  </main>;\n}".to_owned(),
+            js,
+            Some("div"),
+        ),
+        (component("    <div id=\"n\"‸\n      <p>x</p>\n    </div>"), js, None),
+        (component("    <div id=\"n\"‸") + below, js, Some("div")),
+        (component("    <div id=\"n\"‸\n    <div>\n      <div></div>\n    </div>"), js, Some("div")),
+        (component("    <div>\n      <div id=\"n\"‸\n      <div></div>\n    </div>"), js, Some("div")),
+        (component("    <div>\n      <div>\n        <div id=\"n\"‸\n      </div>\n    </div>"), js, Some("div")),
+        (component("    <div>\n      <div id=\"n\"‸\n      </div>\n    </div>"), js, None),
+        (component("    <b id=\"n\"‸\n    <br />"), js, Some("b")),
+        (component("    a&nbsp;<b id=\"n\"‸"), js, Some("b")),
+        (component("    <li id=\"n\"‸\n    {list.map((x) => <li>{x}</li>)}"), js, Some("li")),
+        (component("    <b id=\"n\"‸\n    {a < b && <p/>}"), js, Some("b")),
+        (component("    <‸\n    <p>x</p>"), js, Some("")),
+        (component("    <section id=\"n\"‸\n      <p>a</p>\n      <p>b</p>\n    </section>"), js, None),
+        (
+            component("    <li id=\"n\"‸\n    {items.map<JSX.Element>((x) => <li key={x}>{x}</li>)}") + generic,
+            tsx,
+            Some("li"),
+        ),
+        (
+            "const B = () => <main><p>;\nconst A = () => (\n  <div>\n    <div id=\"n\"‸\n    </div>\n  </div>\n);"
+                .to_owned(),
+            js,
+            None,
+        ),
+        (component("    <p>\n      <i>\n    </p>\n    <div id=\"n\"‸\n    </div>"), js, None),
+        (component("    <ul>\n      <li>a\n      <li>b\n    </ul>\n    <div id=\"n\"‸\n    </div>"), js, None),
+        // A `>` in the text stops the walk back, so no ancestor counts.
+        (component("    a > b\n    <p>x</p>\n    <b id=\"n\"‸"), js, Some("b")),
+        (component(&format!("    <section id=\"n\"‸\n{hard}")), js, Some("section")),
+        (component(&format!("    <section id=\"n\"‸\n{hard}\n    </section>")), js, None),
+        // Broken elements in each other must not take exponential time: the read stops at the end of the text, or
+        // after a budget.
+        (
+            format!(
+                "const a = (\n  <main>\n    <div id=\"n\"‸{}\n</main>\n);",
+                "\n<ul>{l.map((x) => <li>".repeat(30)
+            ),
+            js,
+            None,
+        ),
+        (component(&format!("    <div id=\"n\"‸\n{}", nest(30))), js, None),
+        // `>` in a tag that goes on.
+        ("const a = <div‸ className=\"a\"></div>;".to_owned(), js, None),
+    ];
+    for (text, tree, name) in cases {
+        let expected = name.map_or("None".to_owned(), |name| {
+            text.replace('‸', &format!(">‸</{name}>"))
+        });
+        assert_eq!(run_code(&text, tree, gt), expected, "{text:?}");
+    }
 }
 
 /// Mistakes: the closing tag of `>` or the ` */` of ⏎ is an undo step of its own; a typed name goes before the name
