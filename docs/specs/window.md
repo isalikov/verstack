@@ -1,10 +1,10 @@
 # Window
 
-Stage 1, step 6 of the [roadmap](../ROADMAP.md). The crate `app` owns this feature. It needs `project` (step 3), `text` (step 2) and `editor` (step 5). It continues [editor.md](editor.md): section 5 (undo of a reload), section 8 (two views) and check 18.
+Stage 1, step 6 of the [roadmap](../ROADMAP.md). The crate `app` owns this feature. It needs `project` (step 3), `text` (step 2) and `editor` (step 5). It continues [editor.md](editor.md): section 5 (undo of a reload), section 8 (two views) and check 18. Section 3.1, the preview tab, is item B of stage 2.
 
 Keys are from the macOS keymap of JetBrains IDEs [KM]. Facts about JetBrains come from its documentation and its issue tracker. For this spec we did not run a JetBrains IDE and did not read its source or bytecode.
 
-Marks: **S1** must be in stage 1. **Later** comes after stage 1. **Proposal**: JetBrains does not document it, or we change JetBrains behaviour on purpose. Codes in square brackets point to "Sources".
+Marks: **S1** must be in stage 1. **B** is item B of stage 2, the preview tab. **Later** comes after stage 1. **Proposal**: JetBrains does not document it, or we change JetBrains behaviour on purpose. Codes in square brackets point to "Sources".
 
 Names: a **split** is one area of the editor with its own row of tabs. The **active split** is the split whose view had focus last. The **active editor** is the view in the active split that shows its active tab.
 
@@ -64,14 +64,14 @@ When the tool window gets focus, the selected row stays selected. If no row is s
 
 | Action | Key or mouse | Behaviour | Stage |
 |---|---|---|---|
-| Move | ↑, ↓ | Select the row above or below. | S1 |
+| Move | ↑, ↓ | Select the row above or below. A file row shows in the preview tab (3.1). | S1; preview B |
 | Expand | → | A collapsed folder expands. On an expanded folder, select its first row (not documented). | S1 |
 | Collapse | ← | An expanded folder collapses. On any other row, select its parent folder (not documented). | S1 |
-| Jump to Source | ⏎, F4, ⌘↓ | A file opens in the active split, and focus goes to its view [SP] [KM]. A folder expands or collapses. | S1 |
-| Show Source | ⌘⏎ | The file opens, and focus stays in the tree [KM]. | S1 |
+| Jump to Source | ⏎, F4, ⌘↓ | A file opens in the active split as a regular tab, and focus goes to its view [SP] [KM]. A folder expands or collapses. | S1 |
+| Show Source | ⌘⏎ | The file opens as a regular tab, and focus stays in the tree [KM]. | S1 |
 | Open in Right Split | ⇧⏎, ⌥ double click | Section 4 [KM] [EB]. | S1 |
-| Click | | Selects the row. A click on the arrow of a folder expands or collapses it [PT]. Planned in stage 2: a click on a file shows it in a preview tab. | S1 |
-| Double click | | A file opens, and focus goes to its view. A folder expands or collapses. In JetBrains the options "Open Files with Single Click" and "Open Directories with Single Click" are off by default [PT]. | S1 |
+| Click | | Selects the row. A click on a file shows it in the preview tab, and focus stays in the tree (3.1). A click on the arrow of a folder expands or collapses it [PT]. | S1; preview B |
+| Double click | | A file opens as a regular tab, and focus goes to its view. A folder expands or collapses. In JetBrains the options "Open Files with Single Click" and "Open Directories with Single Click" are off by default [PT]. | S1 |
 | New | ⌘N | Section 2.7 [KM]. | S1 |
 | Speed search | type a name, ⌘F | Select the first visible row that matches [SP]. | Later |
 | Quick Preview, Select All, Collapse All, more than one selected row | Space, ⌘A, ⌘- | [KM] | Later |
@@ -137,7 +137,7 @@ A new file closes the loop "create, edit, save" in the IDE. Rename and delete ne
 
 | Action | Key or mouse | Behaviour | Stage |
 |---|---|---|---|
-| Open | from the tree | The file opens in the active split. If that split has a tab of the file, the tab becomes active. Else a new tab opens right of the active tab [EB]. "Open new tabs at the end" is an option in JetBrains [ET]; Later. | S1 |
+| Open | from the tree | The file opens in the active split. If that split has a tab of the file, the tab becomes active. Else a new tab opens right of the active tab [EB]. "Open new tabs at the end" is an option in JetBrains [ET]; Later. A click uses the preview tab instead (3.1). | S1 |
 | Activate | click | | S1 |
 | Select Next Tab, Select Previous Tab | ⌃→, ⌃←; ⌘⇧], ⌘⇧[ | The next or previous tab of the active split, in screen order. By default macOS takes ⌃→ and ⌃← to change Spaces, so there only the other two keys work. After the last tab comes the first (proposal) [KM]. | S1 |
 | Close Tab | ⌘W, the close button, middle click | Closes the active tab of the active split [KM] [EB]. With focus in the Project tool window, ⌘W also closes the active tab (proposal). Without tabs, ⌘W does nothing (decision 3). | S1 |
@@ -150,7 +150,7 @@ A new file closes the loop "create, edit, save" in the IDE. Rename and delete ne
 
 **Names:**
 
-- The tab shows the file name with its extension [ET].
+- The tab shows the file name with its extension [ET]. The preview tab shows it in italics (3.1).
 - If two open files have one name, each tab also shows the shortest end of its folder path that makes them differ, in a muted colour. `crates/editor/src/lib.rs` and `crates/text/src/lib.rs` show `lib.rs editor/src` and `lib.rs text/src`. A file in the root folder shows the name of the root folder. JetBrains has the option "Show directory for non-unique file names" [ET]; the format here is a proposal.
 - The tooltip shows the path from the project root [ET].
 
@@ -169,6 +169,64 @@ A new file closes the loop "create, edit, save" in the IDE. Rename and delete ne
 **The same file twice.** A split has at most one tab of a file. Two views of one file are in two splits (section 4). A second tab of one file in one split [I28532] is Later.
 
 **A file that disappears from the disk:** section 5, cases 5 and 6.
+
+#### 3.1 Preview tab
+
+B, planned. The owner asked for the habit of Sublime Text: a click on a file shows it in a preview, and a click on another file shows that file in the same place. A double click or the first change makes the tab stay. The preview tab is on for everyone. No option turns it off in this stage. If options come, their JetBrains names are "Enable preview tab" and "Open Files with Single Click".
+
+**What others do.**
+
+- Sublime Text: a click in the side bar opens a "semi-transient" sheet. It has a tab, and the next one replaces it [STapi]. The setting `preview_on_click` is on by default [STset]. An edit or a double click on the tab makes it a regular view. The arrow keys in the side bar preview files too [SLSP]. If the file is open in another group, Sublime selects it there [STapi].
+- JetBrains: the option "Enable preview tab" is in Settings | Editor | General | Editor Tabs and in the options menu of the Project tool window [ET] [PT]. It is off by default since 2022.3 [I118402]. The title is in italics. Only a file without a tab goes into the preview tab. An edit or a double click on the tab makes it a regular tab [EB]. The arrow keys in the tree preview files too [I118402].
+- Zed: a pane has at most one preview tab, with the name in italics. A double click on the file or on the tab, an edit, a drag to another pane or Pin makes it regular. Code navigation opens a preview by default [ZS].
+
+**Show a file** (focus stays in the tree). A click on a file row, or ↑, ↓ or → that selects a file row:
+
+1. If the active split has a tab of the file, that tab becomes active. The preview tab does not change.
+2. Else, if another split has a tab of the file, that tab becomes active in its split. The active split does not change. This follows [STapi] and [EB] (proposal).
+3. Else, if the active split has a preview tab, the preview tab shows the file in its place and becomes active.
+4. Else a new preview tab opens right of the active tab, as each new tab does.
+
+A split has at most one preview tab. Each split can have its own. All marks of section 3 apply to it, and its title is in italics. A click on a folder never changes a preview.
+
+Verstack also selects rows by itself: Select In, New File, ⌘1 without a selection, and a change on disk (2.5, item 4). These selections never show a file. In JetBrains the editor blinked each time a person moved files in the tree [I119663].
+
+**The tab stays.** These events make the preview tab a regular tab. A regular tab never becomes a preview again.
+
+| Event | Regular? |
+|---|---|
+| The document gets unsaved changes, in any view: typing, paste, Replace, a command such as Duplicate Line, Undo Reload | yes. An undo back to the saved text does not change it back. |
+| ⏎, F4, ⌘↓, ⌘⏎ or a double click on the file in the tree; a navigation to the file (below) | yes. The focus follows the action, as in 2.3 [I258865]. |
+| A double click on the preview tab | yes |
+| A drag of the tab, in its row or to another split | yes (proposal) |
+| Split Right or Split Down on it | yes, the old tab and the new one (proposal) |
+| Pin Tab | Later |
+| A click on the tab, focus in its text, caret moves, a scroll, Copy, Select All, Find ⌘F | no |
+| ⌘S and the automatic saves | no: a preview has nothing to save |
+| A reload from disk (5.4, case 3) | no. A change that the person did not make never makes the tab stay [I118447] [WEB48672]. |
+
+So **a preview tab never shows a document with unsaved changes**. A replacement closes the old view as ⌘W does (5.4, case 9), and it never saves or asks. If a letter comes in the same moment as a click on another file, the letter wins: the tab stays, and the click opens a new preview tab (5.6, rule 13).
+
+**Place and close.** A replaced preview keeps its place in the row. A preview that becomes regular keeps its place too. ⌘W, the close button and a middle click close it as any tab. After a close, the tab that was active before it becomes active (section 3). A replacement is no close: the order of activation does not change.
+
+**Fast moves** (proposal). A person who holds ↓ passes many files each second. Each file is read and parsed. rust-analyzer gets each open Rust document with `didOpen` and its full text, and step 3 asks for its problems ([language-server.md](language-server.md), section 4).
+
+- The selection follows each key at once. At most one read for the preview runs. A new request replaces the request that waits, so only the newest file is read after a fast move. A result for a file that is no longer selected is dropped.
+- The preview keeps the old text until the new text is read, so a fast read does not blink. A new preview tab appears when its text is read. If a read takes more than 300 ms, the tab shows the new name and "Loading…", as in 2.6.
+- `app` gives a document that only a preview tab shows to the language service after the preview has shown it for 500 ms, or at once when the tab becomes regular. A preview that goes away earlier sends no `didOpen` and no `didClose`. The users of an LSP client for Sublime Text asked not to start a server for a preview at all [SLSP]. We wait only 500 ms, so that problems and Quick Documentation work in a file that the person reads.
+- The parse of a preview document that goes away stops, or its result is dropped.
+
+**Large, binary and failed files.** They follow the rules of an open: message B4 in place of the editor, the limit of 128 MB. The tab keeps its italics, and the next click replaces it. In JetBrains a file failed on a click and opened on a double click [I177889], so both use the same read.
+
+**Changes on disk.** A preview has no unsaved changes, so a conflict (case 4) cannot happen in it. Case 3 reloads it without a question, and it stays a preview. Cases 5 and 7 show their marks and banners, in italics. The next click replaces a deleted or read-only preview without a question.
+
+**Select In** ⌥F1 works on a preview tab as on each tab. Its selection does not show a file.
+
+**Other navigation** (proposal):
+
+- ⏎, F4 and a double click in the Problems tool window (step 3), Go to Declaration ⌘B and Find Usages (step 4) open the target as a regular tab, as ⏎ in the tree does. If the target split shows that file in its preview tab, that tab becomes regular. A target in the same document only moves the caret, and the tab keeps its state. The setting text of JetBrains says that its preview tab is for the Project tool window and the debugger [I118411]. Users asked for previews from Go to Declaration [I118450] and against them [I118411]. Zed previews them [ZS]. Step 4 can change this with the owner.
+- Find ⌘F stays in the tab. Replace is an edit.
+- Search Everywhere and Go to File (stage 3), the debugger [I59209], and an open of many files at once [I59716] are Later. An open of many files at once always opens regular tabs.
 
 ### 4. Split view
 
@@ -192,7 +250,7 @@ JetBrains [EB] [KM]:
 
 Rules:
 
-- A file from the tree opens in the active split.
+- A file from the tree opens in the active split. A click follows 3.1.
 - Each split has its own tabs and its own active tab. It has at most one tab of a file.
 - A file that opens in one split while another split shows it starts with the carets and the scroll of that view.
 - Focus in a view makes its split active.
@@ -469,6 +527,15 @@ All of them block, so they run on a background thread.
 
 **What `app` keeps per document:** the real path, the disk state seen last, the format, whether a save runs, and the blocked state.
 
+**Preview tab (3.1).**
+
+- `app` keeps, for each split, which tab is its preview tab, if any. A tab becomes regular when its document first gets unsaved changes (`Document::is_modified`), in the same update as the edit.
+- `app` gives a document to the language service (`open`) when a regular tab shows it, or after a preview tab has shown it for 500 ms. If the first edit comes earlier, `open` goes first, with the text after the edit: `lsp` drops an edit of a document that it does not know. `close` goes only after an `open`.
+- One read for the preview at a time; the newest request waits, older ones are dropped.
+- `syntax` stops the parse of a document that closes, or `app` drops its result.
+- The tab row has a double click on a tab, and italics (GPUI `Styled::italic`).
+- `lsp` writes one line to its log for each `didOpen` and `didClose`, with the path, for check 21.
+
 ## Done when
 
 Prepare test folders, then start Verstack from the repository with `mise run dev <path>`:
@@ -500,6 +567,14 @@ mkdir -p /tmp/vs-big/many && (cd /tmp/vs-big/many && seq -f 'f%g.txt' 1 50000 | 
 16. **Links and names.** Open `l.txt`. In the terminal run `echo y >> /tmp/vs-out/l.txt`, then return: `y` shows. Open `é.txt`, run `sleep 3; echo y >> "/tmp/vs/$(printf 'e\xcc\x81').txt"` and click into Verstack before the 3 s end. Then only the watcher can see the write: `y` shows without a tab switch.
 17. **This repository.** `mise run dev "$PWD"` in the repository. Open `docs/ROADMAP.md`, add a space at the end of a line, press ⌘S: `git diff` shows only that change. Run `git checkout -- docs/ROADMAP.md`: the editor shows the old text without a question.
 
+Checks 18 to 22 are for the preview tab (B). Before 18 and before 22, make the test folders again and start `mise run dev /tmp/vs`.
+
+18. **Preview.** Click `a.txt`: one tab, `a.txt` in italics, and focus stays in the tree. Press ↓: the same tab shows `é.txt`. Click `ro.txt`: still one tab. Click `sub`: the tab does not change.
+19. **The tab stays.** Double click `l.txt`: its title is upright, and focus is in the editor. Click `a.txt`: an italic tab opens right of `l.txt`. Type `Z`: the title is upright at once. ⌘Z: it stays upright. Click `é.txt`, then double click its tab: upright. Click `ro.txt`, drag its tab one place to the left: upright.
+20. **Tabs that exist.** Click `l.txt`: its tab becomes active, and no tab changes its file. Split Right on `l.txt`. With focus on the right, press ⏎ on `sub/a.txt` in the tree, then click the tab `l.txt` on the right. Click into the text on the left. Click `sub/a.txt` in the tree: the right split shows it, and the left split gets no new tab.
+21. **Fast moves.** `mise run dev /tmp/vs-big`, expand `many`, click `f1.txt` and hold ↓ for 5 s: no frame freezes, and the row has one italic tab. In this repository, with rust-analyzer ready, expand `crates/app/src`, click its first file, hold ↓ to the last file and wait 1 s. Show Log lists `didOpen` only for the files where the selection stayed 0.5 s or longer.
+22. **Disk and errors.** Click `a.txt`. Run `echo six >> /tmp/vs/a.txt`: `six` shows, and the title stays in italics. Run `rm /tmp/vs/a.txt`: the name is struck through. Click `é.txt`: it takes the place without a question. Run `head -c 4096 /dev/urandom > /tmp/vs/bin.dat` and click `bin.dat`: "Cannot open “bin.dat”: the file is not UTF-8 text." in an italic tab. A click on `é.txt` replaces it.
+
 ## Decisions
 
 The lead decided these by the first principle of [PRODUCT.md](../PRODUCT.md): familiar, and different only if the old habit is clearly worse. The owner can change each of them.
@@ -509,6 +584,7 @@ The lead decided these by the first principle of [PRODUCT.md](../PRODUCT.md): fa
 3. **⌘W without tabs does nothing**, and ⌘⇧W closes the window. We think that JetBrains does the same (not checked).
 4. **A file that is deleted on disk keeps its tab**, with the name struck through. This is different from JetBrains, which closes the tab [IDEA-90145]; Zed can do both [ZS]. `git checkout`, `git stash` and some formatters delete a file and write it again, and a closed tab loses its scroll and its undo.
 5. **The tree shows `target` and the files that Git ignores**, as JetBrains does. Git in stage 3 dims them and keeps them out of search.
+6. **The preview tab is on, without an option** (B). The owner asked for the habit of Sublime Text on 2026-12-28. JetBrains has the same tab, but off by default [I118402]. Its users were confused when it came on by itself [I118402] [I119663], so an option can come later.
 
 ## Sources
 
@@ -536,7 +612,13 @@ JetBrains documentation, version 2026.3 (the markdown versions at the same addre
 
 Zed:
 
-- [ZS] All settings: `autosave` (default off), `close_on_file_delete`, `file_scan_exclusions`, `project_panel.hide_gitignore`, `auto_reveal_entries`: https://zed.dev/docs/reference/all-settings
+- [ZS] All settings: `autosave` (default off), `close_on_file_delete`, `file_scan_exclusions`, `project_panel.hide_gitignore`, `auto_reveal_entries`, "Preview tabs" (`preview_tabs`, read on 2026-12-28): https://zed.dev/docs/reference/all-settings
+
+Sublime Text (for 3.1, read on 2026-12-28):
+
+- [STapi] API reference: the flags `TRANSIENT`, `SEMI_TRANSIENT` ("used for the side-bar preview") and `FORCE_GROUP`, `Window.promote_sheet`: https://www.sublimetext.com/docs/api_reference.html
+- [STset] Unofficial documentation, settings, `preview_on_click` (default true): https://sublime-text-unofficial-documentation.readthedocs.io/en/latest/reference/settings.html
+- [SLSP] The LSP package for Sublime Text, issue 2298 "Don't start/attach language server for semi-transient views": https://github.com/sublimelsp/LSP/issues/2298
 
 GPUI Kit 1.1.0 and GPUI 0.3.0, source in `~/.cargo/registry/src`, and https://gpui-kit.com/component:
 
@@ -551,6 +633,7 @@ GPUI Kit 1.1.0 and GPUI 0.3.0, source in `~/.cargo/registry/src`, and https://gp
 Issues:
 
 - JetBrains: [I138563](https://youtrack.jetbrains.com/issue/IJPL-138563), [I72975](https://youtrack.jetbrains.com/issue/IJPL-72975), [I137099](https://youtrack.jetbrains.com/issue/IJPL-137099), [I127827](https://youtrack.jetbrains.com/issue/IJPL-127827), [I122818](https://youtrack.jetbrains.com/issue/IJPL-122818), [I128117](https://youtrack.jetbrains.com/issue/IJPL-128117), [I128125](https://youtrack.jetbrains.com/issue/IJPL-128125), [I126879](https://youtrack.jetbrains.com/issue/IJPL-126879), [I256423](https://youtrack.jetbrains.com/issue/IJPL-256423), [I59306](https://youtrack.jetbrains.com/issue/IJPL-59306), [I28532](https://youtrack.jetbrains.com/issue/IJPL-28532), [I59331](https://youtrack.jetbrains.com/issue/IJPL-59331), [I119403](https://youtrack.jetbrains.com/issue/IJPL-119403), [I3130](https://youtrack.jetbrains.com/issue/IJPL-3130), [I2188](https://youtrack.jetbrains.com/issue/IJPL-2188), [I3141](https://youtrack.jetbrains.com/issue/IJPL-3141), [I2214](https://youtrack.jetbrains.com/issue/IJPL-2214), [I12074](https://youtrack.jetbrains.com/issue/IJPL-12074), [I234484](https://youtrack.jetbrains.com/issue/IJPL-234484), [IDEA-89562](https://youtrack.jetbrains.com/issue/IDEA-89562), [IDEA-90145](https://youtrack.jetbrains.com/issue/IDEA-90145), [IDEA-124562](https://youtrack.jetbrains.com/issue/IDEA-124562), [IDEABKL-6460](https://youtrack.jetbrains.com/issue/IDEABKL-6460), [IDEABKL-6752](https://youtrack.jetbrains.com/issue/IDEABKL-6752).
+- JetBrains, for 3.1: [I118402](https://youtrack.jetbrains.com/issue/IJPL-118402) (the option, its default, the arrow keys), [I118447](https://youtrack.jetbrains.com/issue/IJPL-118447) and [WEB48672](https://youtrack.jetbrains.com/issue/WEB-48672) (a preview became regular by itself), [I119663](https://youtrack.jetbrains.com/issue/IJPL-119663) (blinks when files move), [I258865](https://youtrack.jetbrains.com/issue/IJPL-258865) (a double click did not make the tab stay), [I118450](https://youtrack.jetbrains.com/issue/IJPL-118450) and [I118411](https://youtrack.jetbrains.com/issue/IJPL-118411) (Go to Declaration), [I177889](https://youtrack.jetbrains.com/issue/IJPL-177889), [I59209](https://youtrack.jetbrains.com/issue/IJPL-59209), [I59716](https://youtrack.jetbrains.com/issue/IJPL-59716).
 - Zed: [Z5576](https://github.com/zed-industries/zed/issues/5576), [Z5713](https://github.com/zed-industries/zed/issues/5713), [Z16709](https://github.com/zed-industries/zed/issues/16709), [Z42253](https://github.com/zed-industries/zed/issues/42253), [Z60066](https://github.com/zed-industries/zed/issues/60066), [Z63409](https://github.com/zed-industries/zed/issues/63409), [Z65142](https://github.com/zed-industries/zed/issues/65142).
 
 **Not found or not checked:**
@@ -564,3 +647,4 @@ Issues:
 - Whether the native alert sheet makes the window inactive, and so starts a save. It does no harm.
 - The cost of a tree update in the kit with 50,000 rows: not measured.
 - How the watcher reports decomposed (NFD) names on macOS: not tested.
+- Preview tab (3.1). We did not run Sublime Text. Its official documentation has no page about the side bar; the facts come from its API reference, the unofficial documentation and [SLSP]. Not found: where Sublime puts a new preview tab in the row, and whether a drag or a split makes it regular. Not found for JetBrains: where a preview tab stands, what a drag or a split does, and what a click on a file in another split does. The times 300 ms and 500 ms are our guesses: measure them with the owner.

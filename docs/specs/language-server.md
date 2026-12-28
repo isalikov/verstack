@@ -122,7 +122,7 @@ The server gets each open document with the extension `.rs`, language id `rust`.
 
 | In Verstack | To the server |
 |---|---|
-| A document opens, or the server starts | `didOpen`: the URI of the real path, version 1, the full text |
+| A document opens, or the server starts | `didOpen`: the URI of the real path, version 1, the full text. A document in a preview tab waits 500 ms (planned, window.md section 3.1) |
 | A transaction: edit, undo, redo, reload | `didChange` with incremental changes |
 | A save wrote the file | `didSave`, after the write returned, without text |
 | The document closes after its last view | `didClose` |

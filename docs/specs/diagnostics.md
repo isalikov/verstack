@@ -100,7 +100,7 @@ The Project tab has no weak warnings: cargo gives problems for all files, but we
 
 **Keys and mouse.** ↑ and ↓ select. A click selects. ⏎, F4 or a double click opens the place and focuses the editor [PTW]. ⌘C copies the full rustc text if the problem has one, else the message (proposal). Later: filters, sorting, groups, preview, the context menu, Show Quick-Fixes.
 
-**Open a place.** Verstack opens the file as a click in the Project tool window does, or activates its tab, and puts the caret at the start of the range. A place in a file that was not open has a line and a column. If the line is after the end of the text, the caret goes to the end.
+**Open a place.** Verstack opens the file as a regular tab, as ⏎ in the Project tool window does, or activates its tab, and puts the caret at the start of the range. A place in a file that was not open has a line and a column. If the line is after the end of the text, the caret goes to the end.
 
 **Changes.** A new set changes the rows at once. The list draws only the visible rows. The selected problem stays selected if it is still in the list (same file, code and message, the nearest line). Else the row at the same position is selected. The scroll position stays. If a file is deleted on disk, its rows go at once. If a file that is not open changes on disk, its rows stay until the next check, and their lines can be wrong.
 
