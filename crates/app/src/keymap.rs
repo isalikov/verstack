@@ -8,18 +8,20 @@ use verstack_editor::actions as editor;
 use crate::chooser;
 use crate::find_action::FindAction;
 use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
+use crate::find_window::{self, KEY_CONTEXT as FIND};
 use crate::names;
 use crate::navigate::{
-    Back, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+    Back, FindUsages, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
+    NextOccurrence, PreviousOccurrence, ShowUsages,
 };
 use crate::new_file;
 use crate::problems_window::{self, KEY_CONTEXT as PROBLEMS};
 use crate::services::CompareTextWithRustAnalyzer;
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
-    ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor,
-    HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter, PreviousSplitter, Quit,
-    ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab,
+    ActivateFindToolWindow, ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseTab,
+    CloseWindow, FocusEditor, HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter,
+    PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab,
 };
 
 /// Binds all keys, then sets the menus: the menus show the keys that are bound when they are set.
@@ -38,6 +40,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-tab", NextSplitter, None),
         KeyBinding::new("alt-shift-tab", PreviousSplitter, None),
         KeyBinding::new("cmd-1", ActivateProjectToolWindow, None),
+        KeyBinding::new("cmd-3", ActivateFindToolWindow, None),
         KeyBinding::new("cmd-6", ActivateProblemsToolWindow, None),
         KeyBinding::new("f12", JumpToLastToolWindow, None),
         KeyBinding::new("alt-f1", SelectIn, None),
@@ -49,11 +52,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-left", Back, None),
         KeyBinding::new("cmd-]", Forward, None),
         KeyBinding::new("alt-cmd-right", Forward, None),
+        // Section 5.1 of `docs/specs/navigation.md`.
+        KeyBinding::new("alt-cmd-down", NextOccurrence, None),
+        KeyBinding::new("alt-cmd-up", PreviousOccurrence, None),
         // Hidden: no menu shows it. A check for a desync with the server.
         KeyBinding::new("ctrl-alt-shift-r", CompareTextWithRustAnalyzer, None),
     ]);
     bind_tree_keys(cx);
     bind_problems_keys(cx);
+    bind_find_window_keys(cx);
     bind_new_keys(cx);
     bind_editor_keys(cx);
     bind_find_keys(cx);
@@ -105,6 +112,22 @@ fn bind_problems_keys(cx: &mut App) {
         KeyBinding::new("enter", problems_window::JumpToSource, context),
         KeyBinding::new("f4", problems_window::JumpToSource, context),
         KeyBinding::new("cmd-c", problems_window::Copy, context),
+        KeyBinding::new("escape", FocusEditor, context),
+        KeyBinding::new("shift-escape", HideActiveToolWindow, context),
+    ]);
+}
+
+/// Section 5.2 of `docs/specs/navigation.md`. ⌘R here wins over Replace.
+fn bind_find_window_keys(cx: &mut App) {
+    let context = Some(FIND);
+    cx.bind_keys([
+        KeyBinding::new("up", find_window::SelectPrevious, context),
+        KeyBinding::new("down", find_window::SelectNext, context),
+        KeyBinding::new("right", find_window::Expand, context),
+        KeyBinding::new("left", find_window::Collapse, context),
+        KeyBinding::new("enter", find_window::JumpToSource, context),
+        KeyBinding::new("f4", find_window::JumpToSource, context),
+        KeyBinding::new("cmd-r", find_window::Rerun, context),
         KeyBinding::new("escape", FocusEditor, context),
         KeyBinding::new("shift-escape", HideActiveToolWindow, context),
     ]);
@@ -204,6 +227,7 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-b", GoToTypeDeclaration, context),
         KeyBinding::new("alt-cmd-b", GoToImplementation, context),
         KeyBinding::new("alt-cmd-f7", ShowUsages, context),
+        KeyBinding::new("alt-f7", FindUsages, context),
     ]);
 }
 
@@ -245,5 +269,7 @@ fn bind_chooser_keys(cx: &mut App) {
         KeyBinding::new("pagedown", chooser::PageDown, field),
         KeyBinding::new("enter", chooser::Choose, field),
         KeyBinding::new("escape", chooser::Dismiss, field),
+        // ⌥F7 in the chooser of places runs Find Usages for its name (navigation.md, section 2.3).
+        KeyBinding::new("alt-f7", FindUsages, Some(chooser::KEY_CONTEXT)),
     ]);
 }

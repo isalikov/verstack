@@ -2,20 +2,19 @@
 //! Show Usages at the caret (2.2, 2.3), the link under the mouse while ⌘ is held (2.5), and the chooser of places at
 //! the caret.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeStyled as _, v_flex};
 use gpui_kit::*;
-use verstack_language::{Answer, At, Can, Origin, Place, Question, State, Targets, Unavailable};
+use verstack_language::{Answer, Can, Place, Question, State, Targets, Unavailable};
 use verstack_text::{Matcher, Version};
 
 use super::{Content, OpenPlace, Tab};
 use crate::chooser::{Chooser, ChooserEvent, Row, Section};
-use crate::navigate::{self, FileOf, Target, Text};
+use crate::documents::OpenFile;
+use crate::navigate::{self, Target};
 
 /// After this time without an answer, the hint says that Verstack waits (2.2).
 const SLOW: Duration = Duration::from_millis(500);
@@ -60,6 +59,13 @@ pub(super) struct Choosing {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Find Usages ⌥F7 for the name at `offset` of the file: the Find tool window runs the search (5.2).
+pub struct FindUsagesAt {
+    pub file: Entity<OpenFile>,
+    pub offset: usize,
+    pub name: String,
+}
+
 /// The question of the keys of a link: ⌘ alone, ⇧⌘ or ⌥⌘ (2.1).
 fn question_of(modifiers: Modifiers) -> Question {
     if modifiers.shift {
@@ -84,6 +90,26 @@ impl Tab {
         if let Some(offset) = self.caret(cx) {
             self.ask(question, offset, window, cx);
         }
+    }
+
+    /// ⌥F7 at the primary caret, or in the chooser of places for its name.
+    pub(super) fn find_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = self.choosing.take().map(|choosing| choosing.anchor);
+        if anchor.is_some() {
+            self.focus(window, cx);
+        }
+        self.asked = None;
+        self.close_popup(cx);
+        let (Some(offset), Some(file)) = (anchor.or_else(|| self.caret(cx)), self.file().cloned())
+        else {
+            return;
+        };
+        if file.read(cx).service().is_none() {
+            let text = self.not_running(cx);
+            return self.show_note(offset, None, text, cx);
+        }
+        let name = self.word(offset, None, cx);
+        cx.emit(FindUsagesAt { file, offset, name });
     }
 
     /// A hint at the caret, for example from Select In.
@@ -200,7 +226,7 @@ impl Tab {
             self.asked = None;
             return;
         }
-        let name = self.word(offset, cx);
+        let name = self.word(offset, None, cx);
         let nothing = match question {
             Question::TypeDeclaration => "No type declaration here.".to_owned(),
             Question::Implementation => "No implementations here.".to_owned(),
@@ -244,6 +270,11 @@ impl Tab {
         if self.popup.is_some() {
             self.close_popup(cx);
         }
+        // The answer is for the current version, so the range of the asked word is in the current text.
+        let name = match targets.asked {
+            Some(asked) => self.word(offset, Some(asked), cx),
+            None => name,
+        };
         let mut places = targets.places;
         match places.len() {
             0 => {
@@ -333,42 +364,13 @@ impl Tab {
         let service = file.read(cx).service();
         let root = (self.workspace.as_ref().and_then(WeakEntity::upgrade))
             .and_then(|workspace| workspace.read(cx).root().map(ToOwned::to_owned));
-        let mut files: HashMap<PathBuf, FileOf> = HashMap::new();
-        for place in &places {
-            let file = match files.get_mut(&place.path) {
-                Some(file) => file,
-                None => {
-                    let text = match documents.read(cx).find(&place.path, cx) {
-                        Some(open) => Text::Open {
-                            snapshot: open.read(cx).buffer().read(cx).snapshot(),
-                            since: Vec::new(),
-                        },
-                        None => Text::Disk,
-                    };
-                    let library = match service.as_ref().map(|service| service.origin(&place.path))
-                    {
-                        Some(Origin::Library(name)) => Some(name),
-                        _ => None,
-                    };
-                    let file = FileOf::new(&place.path, text, root.as_deref(), library);
-                    files.entry(place.path.clone()).or_insert(file)
-                }
-            };
-            // The patches after each version of the places, usually one.
-            if let (Text::Open { since, .. }, At::Open { version, .. }) =
-                (&mut file.text, &place.at)
-                && !since.iter().any(|(seen, _)| seen == version)
-                && let Some(open) = documents.read(cx).find(&place.path, cx)
-            {
-                let patches = open
-                    .read(cx)
-                    .buffer()
-                    .read(cx)
-                    .document()
-                    .patches_since(*version);
-                since.push((*version, patches));
-            }
-        }
+        let files = navigate::files_of(
+            &places,
+            documents.read(cx),
+            service.as_deref(),
+            root.as_deref(),
+            cx,
+        );
         let read = cx.spawn_in(window, async move |this, cx| {
             let targets = cx
                 .background_spawn(async move { navigate::rows(places, &files) })
@@ -574,14 +576,15 @@ impl Tab {
         }
     }
 
-    /// The word at `offset` of the current text, for the hints.
-    fn word(&self, offset: usize, cx: &App) -> String {
+    /// The text of `range`, or of the name at `offset` without it, in the current text: for titles and hints.
+    fn word(&self, offset: usize, range: Option<Range<usize>>, cx: &App) -> String {
         let Some(file) = self.file() else {
             return String::new();
         };
         let snapshot = file.read(cx).buffer().read(cx).snapshot();
-        let offset = snapshot.clip(offset.min(snapshot.len()));
-        snapshot.text(snapshot.run_at(offset)).into_owned()
+        let range = range.filter(|range| range.end <= snapshot.len());
+        let range = range.unwrap_or_else(|| navigate::name_at(&snapshot, offset));
+        snapshot.text(range).into_owned()
     }
 
     /// The chooser closes when the text has a new version: its rows are old then.

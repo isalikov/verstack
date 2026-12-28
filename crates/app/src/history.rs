@@ -139,7 +139,7 @@ impl History {
 }
 
 /// The offset of a line and a column, clipped to the text: a line after the end goes to the end.
-fn offset(snapshot: &Snapshot, point: Point) -> usize {
+pub fn offset(snapshot: &Snapshot, point: Point) -> usize {
     if point.line >= snapshot.line_count() {
         return snapshot.len();
     }

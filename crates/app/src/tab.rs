@@ -22,9 +22,13 @@ use verstack_text::StepId;
 use crate::close::Questions;
 use crate::documents::{Disk, Documents, FileState, OUTSIDE_CRATES, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
-use crate::navigate::{GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages};
+use crate::navigate::{
+    FindUsages, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+};
 use crate::theme;
 use crate::workspace::{ShowFileProblems, Workspace};
+
+pub use navigate::FindUsagesAt;
 
 /// Close Tab of banner B2: the window closes the tab on its usual path.
 pub struct Close;
@@ -88,6 +92,7 @@ enum Content {
 
 impl EventEmitter<Close> for Tab {}
 impl EventEmitter<OpenPlace> for Tab {}
+impl EventEmitter<FindUsagesAt> for Tab {}
 
 impl Tab {
     /// A tab with the view `editor` of the file.
@@ -664,6 +669,9 @@ impl Render for Tab {
                 .on_action(cx.listener(|this, _: &ShowUsages, window, cx| {
                     this.navigate(Question::Usages, window, cx)
                 }))
+                .on_action(
+                    cx.listener(|this, _: &FindUsages, window, cx| this.find_usages(window, cx)),
+                )
             })
             // ⎋ first cancels a question at the caret.
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {

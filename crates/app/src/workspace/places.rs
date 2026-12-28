@@ -174,7 +174,8 @@ impl Workspace {
         }
     }
 
-    /// The places move with each edit of an open document. One subscription for each document.
+    /// The places and the results of Find move with each edit of an open document. One subscription for each
+    /// document.
     pub(super) fn follow_edits(&mut self, tab: &Entity<Tab>, cx: &mut Context<Self>) {
         let Some(file) = tab.read(cx).file().cloned() else {
             return;
@@ -186,9 +187,11 @@ impl Workspace {
             return;
         }
         let path = file.read(cx).real().to_path_buf();
-        let subscription = cx.subscribe(&buffer, move |this, _, edited: &Edited, _| {
+        let subscription = cx.subscribe(&buffer, move |this, buffer, edited: &Edited, cx| {
             this.history
                 .edit(&path, &edited.before, &edited.patch, &edited.after);
+            let buffer = buffer.entity_id();
+            (this.find_window).update(cx, |find, cx| find.edit(&path, buffer, edited, cx));
         });
         self.edits
             .insert(buffer.entity_id(), (buffer.downgrade(), subscription));

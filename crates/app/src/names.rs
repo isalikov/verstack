@@ -6,16 +6,18 @@ use verstack_editor::actions as editor;
 
 use crate::find_action::FindAction;
 use crate::find_bar;
+use crate::find_window::Rerun;
 use crate::navigate::{
-    Back, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+    Back, FindUsages, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
+    NextOccurrence, PreviousOccurrence, ShowUsages,
 };
 use crate::services::{ShowLog, TrustProject};
 use crate::tool_window::OpenInRightSplit;
 use crate::workspace::{
-    ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseAllTabs, CloseOtherTabs, CloseTab,
-    CloseWindow, HideActiveToolWindow, JumpToLastToolWindow, New, NextSplitter, Open,
-    PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn, SelectNextTab, SelectPreviousTab,
-    SplitDown, SplitRight,
+    ActivateFindToolWindow, ActivateProblemsToolWindow, ActivateProjectToolWindow, CloseAllTabs,
+    CloseOtherTabs, CloseTab, CloseWindow, HideActiveToolWindow, JumpToLastToolWindow, New,
+    NextSplitter, Open, PreviousSplitter, Quit, ReloadAllFromDisk, SaveAll, SelectIn,
+    SelectNextTab, SelectPreviousTab, SplitDown, SplitRight,
 };
 
 /// An action with its JetBrains name.
@@ -119,7 +121,10 @@ pub fn table() -> Vec<Name> {
         .words(&["Quick Add Next"]),
         menu(FIND, "Select All Occurrences", editor::SelectAllOccurrences)
             .words(&["Quick Find All"]),
+        menu(USAGES, "Find Usages", FindUsages).words(&["Find References"]),
         menu(USAGES, "Show Usages", ShowUsages).words(&["Go to Reference"]),
+        menu(USAGES, "Next Occurrence", NextOccurrence).separated(),
+        menu(USAGES, "Previous Occurrence", PreviousOccurrence),
         menu(
             "Edit",
             "Duplicate Line or Selection",
@@ -130,6 +135,7 @@ pub fn table() -> Vec<Name> {
         menu("Edit", "Delete Line", editor::DeleteLine),
         menu("Edit", "Join Lines", editor::JoinLines),
         menu(TOOLS, "Project", ActivateProjectToolWindow).words(&["Toggle Side Bar"]),
+        menu(TOOLS, "Find", ActivateFindToolWindow),
         menu(TOOLS, "Problems", ActivateProblemsToolWindow),
         menu("View", "Quick Documentation", editor::QuickDocumentation).separated(),
         menu("View", "Error Description", editor::ErrorDescription),
@@ -189,6 +195,7 @@ pub fn table() -> Vec<Name> {
             "Open in Right Split",
             OpenInRightSplit,
         ),
+        place("Find tool window", "Rerun", Rerun),
         place("Editor", "Extend Selection", editor::ExtendSelection).words(&["Expand Selection"]),
         place("Editor", "Shrink Selection", editor::ShrinkSelection),
         place("Editor", "Start New Line", editor::StartNewLine).words(&["Insert Line After"]),
@@ -267,6 +274,7 @@ mod tests {
 
     use super::table;
     use crate::find_bar;
+    use crate::find_window;
     use crate::new_file;
     use crate::problems_window;
     use crate::services::CompareTextWithRustAnalyzer;
@@ -322,6 +330,11 @@ mod tests {
             Box::new(problems_window::SelectNext),
             Box::new(problems_window::JumpToSource),
             Box::new(problems_window::Copy),
+            Box::new(find_window::SelectPrevious),
+            Box::new(find_window::SelectNext),
+            Box::new(find_window::Expand),
+            Box::new(find_window::Collapse),
+            Box::new(find_window::JumpToSource),
             Box::new(new_file::SelectOther),
             Box::new(new_file::Choose),
             Box::new(find_bar::ReplaceMatch),

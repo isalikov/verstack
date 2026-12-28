@@ -3,6 +3,8 @@ mod close;
 mod documents;
 mod find_action;
 mod find_bar;
+mod find_window;
+mod group_list;
 mod history;
 mod keymap;
 mod layout;

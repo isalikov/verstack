@@ -5,14 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use verstack_language::Place;
 use verstack_text::Version;
 
 use crate::documents::{Documents, OUTSIDE_CRATES, OpenFile, ProblemRow, Sign};
+use crate::group_list::{self, INDENT};
 use crate::services::Services;
 use crate::tab::OpenPlace;
 use crate::theme;
@@ -22,10 +22,6 @@ gpui_kit::actions!(problems, [SelectPrevious, SelectNext, JumpToSource, Copy]);
 
 /// The key context of the list, for the keys in `keymap.rs`.
 pub const KEY_CONTEXT: &str = "Problems";
-
-const ROW_HEIGHT: Pixels = px(24.);
-const FONT_SIZE: Pixels = px(13.);
-const INDENT: Pixels = px(18.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -324,28 +320,13 @@ impl ProblemsWindow {
                                 .unwrap_or(folder);
                             folder.display().to_string()
                         });
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::File)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(div().flex_none().child(name.to_string()))
-                            .children(folder.filter(|folder| !folder.is_empty()).map(|folder| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(folder)
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(theme.muted_foreground)
-                                    .child(count.to_string()),
-                            )
+                        group_list::group(
+                            None,
+                            name.to_string().into(),
+                            folder.unwrap_or_default().into(),
+                            *count,
+                            theme,
+                        )
                     }
                     Line::Problem { row, .. } => {
                         // Section 7: at most 300 characters of the first line.
@@ -374,37 +355,19 @@ impl ProblemsWindow {
                 };
                 let selected = list.selected == Some(index);
                 let is_problem = matches!(list.lines[index], Line::Problem { .. });
-                div()
-                    .id(index)
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .px_1()
-                    .child(
-                        content
-                            .size_full()
-                            .px_2()
-                            .rounded(px(4.))
-                            .when(selected, |content| {
-                                content.bg(if focused {
-                                    theme.selection
-                                } else {
-                                    theme.sidebar_accent
-                                })
-                            }),
+                group_list::row(index, content, selected, focused, theme).when(is_problem, |line| {
+                    line.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| this.click(index, window, cx)),
                     )
-                    .when(is_problem, |line| {
-                        line.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| this.click(index, window, cx)),
-                        )
-                        .on_click(cx.listener(
-                            |this, event: &ClickEvent, _, cx| {
-                                if event.click_count() == 2 {
-                                    this.jump_to_source(cx);
-                                }
-                            },
-                        ))
-                    })
+                    .on_click(cx.listener(
+                        |this, event: &ClickEvent, _, cx| {
+                            if event.click_count() == 2 {
+                                this.jump_to_source(cx);
+                            }
+                        },
+                    ))
+                })
             })
             .collect()
     }
@@ -456,11 +419,7 @@ impl Render for ProblemsWindow {
         }
         let theme = Theme::global(cx);
         let content = if self.list().lines.is_empty() {
-            div()
-                .p_4()
-                .text_color(theme.muted_foreground)
-                .child(self.note(cx))
-                .into_any_element()
+            group_list::note(self.note(cx), theme)
         } else {
             let id = match self.which {
                 Which::File => "problems-file",
@@ -468,39 +427,22 @@ impl Render for ProblemsWindow {
             };
             let count = self.list().lines.len();
             let scroll = self.list().scroll.clone();
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    uniform_list(id, count, cx.processor(Self::render_rows))
-                        .size_full()
-                        .track_scroll(&scroll),
-                )
-                .vertical_scrollbar(&scroll)
-                .into_any_element()
+            group_list::list(
+                uniform_list(id, count, cx.processor(Self::render_rows)),
+                &scroll,
+            )
         };
-        v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .text_size(FONT_SIZE)
+        let tabs = [
+            self.render_tab(Which::File, "File", cx).into_any_element(),
+            self.render_tab(Which::Project, "Project", cx)
+                .into_any_element(),
+        ];
+        group_list::frame("Problems", tabs, content, Theme::global(cx))
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &JumpToSource, _, cx| this.jump_to_source(cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .child(
-                h_flex()
-                    .h(px(32.))
-                    .flex_none()
-                    .px_3()
-                    .gap_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Problems"))
-                    .child(self.render_tab(Which::File, "File", cx))
-                    .child(self.render_tab(Which::Project, "Project", cx)),
-            )
-            .child(content)
     }
 }

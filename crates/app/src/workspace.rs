@@ -29,9 +29,10 @@ use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenError, OpenFile, Reason, Unsaved, reason};
 use crate::find_action::{self, FindAction};
 use crate::find_bar;
+use crate::find_window::{self, FindWindow};
 use crate::history::History;
 use crate::layout::{Layout, Node, Side, SplitId};
-use crate::navigate::{Back, Forward};
+use crate::navigate::{Back, Forward, NextOccurrence, PreviousOccurrence};
 use crate::new_file::{self, Kind};
 use crate::problems_window::{ProblemsWindow, Which};
 use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, TrustProject};
@@ -58,6 +59,7 @@ gpui_kit::actions!(
         PreviousSplitter,
         ActivateProjectToolWindow,
         ActivateProblemsToolWindow,
+        ActivateFindToolWindow,
         ShowFileProblems,
         JumpToLastToolWindow,
         HideActiveToolWindow,
@@ -118,6 +120,7 @@ const MESSAGES: Anchor = Anchor::BottomRight;
 enum Tool {
     Project,
     Problems,
+    Find,
 }
 
 pub struct Workspace {
@@ -136,10 +139,12 @@ pub struct Workspace {
     starting: bool,
     tool_window_shown: bool,
     problems: Entity<ProblemsWindow>,
-    problems_shown: bool,
-    /// The heights of the editor area and the Problems tool window, from its first show. The kit would show a panel
-    /// that was hidden from the start at its smallest height: so the state gets the first height before.
-    problems_split: Option<Entity<ResizableState>>,
+    find_window: Entity<FindWindow>,
+    /// The tool window at the bottom: Problems or Find. One shows at a time.
+    bottom: Option<Tool>,
+    /// The heights of the editor area and the tool window at the bottom, from its first show. The kit would show a
+    /// panel that was hidden from the start at its smallest height: so the state gets the first height before.
+    bottom_split: Option<Entity<ResizableState>>,
     /// The tool window that F12 shows.
     last_tool: Tool,
     /// The real path of the project folder, and its identity when the watch started.
@@ -207,7 +212,7 @@ impl Workspace {
 
         let documents = cx.new(|_| Documents::default());
         let workspace = cx.entity().downgrade();
-        let problems = cx.new(|cx| ProblemsWindow::new(documents.clone(), workspace, cx));
+        let problems = cx.new(|cx| ProblemsWindow::new(documents.clone(), workspace.clone(), cx));
         subscriptions.push(cx.subscribe_in(
             &problems,
             window,
@@ -216,6 +221,46 @@ impl Workspace {
                 this.open(place.path, true, false, Some(place.at), window, cx)
             },
         ));
+        let find = cx.new(|cx| FindWindow::new(documents.clone(), workspace, cx));
+        subscriptions.extend([
+            // A result opens by 2.4 of navigation.md, as a jump.
+            cx.subscribe_in(
+                &find,
+                window,
+                |this, _, open: &tab::OpenPlace, window, cx| {
+                    let place = open.0.clone();
+                    let arrival = Arrival {
+                        at: place.at,
+                        height: None,
+                        go: Go::Jump,
+                    };
+                    this.go_to(place.path, None, arrival, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &find,
+                window,
+                |this, _, event: &find_window::Event, window, cx| match event {
+                    find_window::Event::Show { focus } => {
+                        this.set_shown(Tool::Find, true);
+                        this.last_tool = Tool::Find;
+                        // Only the first show of a search takes the focus, and only from where ⌥F7 was.
+                        if focus.is_some() && window.focused(cx) == *focus {
+                            this.find_window
+                                .read(cx)
+                                .focus_handle()
+                                .clone()
+                                .focus(window, cx);
+                        }
+                        cx.notify();
+                    }
+                    find_window::Event::Note { tab, text } => {
+                        tab.update(cx, |tab, cx| tab.hint(text, cx)).ok();
+                    }
+                    find_window::Event::Forget(file) => this.forget(file, cx),
+                },
+            ),
+        ]);
         let mut this = Self {
             focus_handle,
             documents,
@@ -227,8 +272,9 @@ impl Workspace {
             starting: false,
             tool_window_shown: true,
             problems,
-            problems_shown: false,
-            problems_split: None,
+            find_window: find,
+            bottom: None,
+            bottom_split: None,
             last_tool: Tool::Project,
             root: None,
             layout: Layout::new(),
@@ -429,6 +475,8 @@ impl Workspace {
         if let Some(services) = &self.services {
             services.update(cx, |services, cx| services.changed(&change, cx));
         }
+        self.find_window
+            .update(cx, |find, cx| find.changed(&change, cx));
         self.documents
             .update(cx, |documents, cx| documents.changed(change, cx));
         if everything {
@@ -875,6 +923,18 @@ impl Workspace {
             cx.subscribe_in(tab, window, |this, tab, _: &tab::Close, window, cx| {
                 close::close_tabs(this, vec![tab.clone()], window, cx)
             }),
+            cx.subscribe_in(
+                tab,
+                window,
+                |this, tab, find: &tab::FindUsagesAt, window, cx| {
+                    let tab = tab.downgrade();
+                    let (file, offset, name) = (find.file.clone(), find.offset, find.name.clone());
+                    let focus = window.focused(cx);
+                    this.find_window.update(cx, |find, cx| {
+                        find.find_usages(tab, &file, offset, name, focus, cx)
+                    });
+                },
+            ),
             cx.subscribe_in(
                 tab,
                 window,
@@ -1401,20 +1461,27 @@ impl Workspace {
             }),
             Tool::Problems => Some((
                 self.problems.read(cx).focus_handle().clone(),
-                self.problems_shown,
+                self.bottom == Some(tool),
+            )),
+            Tool::Find => Some((
+                self.find_window.read(cx).focus_handle().clone(),
+                self.bottom == Some(tool),
             )),
         }
     }
 
+    /// A tool window at the bottom hides the other one.
     fn set_shown(&mut self, tool: Tool, shown: bool) {
         match tool {
             Tool::Project => self.tool_window_shown = shown,
-            Tool::Problems => self.problems_shown = shown,
+            _ if shown => self.bottom = Some(tool),
+            _ if self.bottom == Some(tool) => self.bottom = None,
+            _ => {}
         }
     }
 
-    /// ⌘1 and ⌘6 (2.1): a hidden tool window shows and gets focus; a tool window without focus gets
-    /// it; a focused one hides, and the editor gets focus.
+    /// ⌘1, ⌘3 and ⌘6 (2.1): a hidden tool window shows and gets focus; a tool window without focus
+    /// gets it; a focused one hides, and the editor gets focus.
     fn activate_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((focus, shown)) = self.tool(tool, cx) else {
             return;
@@ -1441,7 +1508,7 @@ impl Workspace {
 
     /// ⇧⎋: the tool window with focus hides.
     fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for tool in [Tool::Project, Tool::Problems] {
+        for tool in [Tool::Project, Tool::Problems, Tool::Find] {
             if let Some((focus, _)) = self.tool(tool, cx)
                 && focus.contains_focused(window, cx)
             {
@@ -1456,7 +1523,7 @@ impl Workspace {
     fn show_file_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.problems
             .update(cx, |problems, cx| problems.show(Which::File, cx));
-        self.problems_shown = true;
+        self.set_shown(Tool::Problems, true);
         self.last_tool = Tool::Problems;
         self.problems
             .read(cx)
@@ -1657,120 +1724,134 @@ impl Render for Workspace {
         let has_tab = split.active().is_some();
         let tabs = split.tabs.len();
         let splits = self.layout.splits().len();
-        let root =
-            v_flex()
-                .size_full()
-                .track_focus(&self.focus_handle)
-                .when(has_tab, |root| {
-                    root.on_action(
-                        cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
-                        this.close_in_split(false, window, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                        this.split_active(Side::Right, window, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                        this.split_active(Side::Bottom, window, cx)
-                    }))
-                    .on_action(cx.listener(
-                        |this, _: &SelectIn, window, cx| match this.outside_root(cx) {
-                            Some(tab) => tab.update(cx, |tab, cx| {
-                                tab.hint("The file is outside the project.", cx)
-                            }),
-                            None => this.select_in(window, cx),
-                        },
-                    ))
-                })
-                .when(tabs > 1, |root| {
-                    root.on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
-                        this.close_in_split(true, window, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &SelectNextTab, window, cx| {
+        let root = v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .when(has_tab, |root| {
+                root.on_action(
+                    cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                    this.close_in_split(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                    this.split_active(Side::Right, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                    this.split_active(Side::Bottom, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &SelectIn, window, cx| match this.outside_root(cx) {
+                        Some(tab) => tab.update(cx, |tab, cx| {
+                            tab.hint("The file is outside the project.", cx)
+                        }),
+                        None => this.select_in(window, cx),
+                    },
+                ))
+            })
+            .when(tabs > 1, |root| {
+                root.on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                    this.close_in_split(true, window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &SelectNextTab, window, cx| {
                         this.select_tab(1, window, cx)
-                    }))
-                    .on_action(cx.listener(
-                        |this, _: &SelectPreviousTab, window, cx| this.select_tab(-1, window, cx),
-                    ))
-                })
-                .when(self.history.can_back(), |root| {
-                    root.on_action(
-                        cx.listener(|this, _: &Back, window, cx| this.step(true, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Navigate(NavigationDirection::Back),
-                        cx.listener(|this, _, window, cx| this.step(true, window, cx)),
-                    )
-                })
-                .when(self.history.can_forward(), |root| {
-                    root.on_action(
-                        cx.listener(|this, _: &Forward, window, cx| this.step(false, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Navigate(NavigationDirection::Forward),
-                        cx.listener(|this, _, window, cx| this.step(false, window, cx)),
-                    )
-                })
-                .when(splits > 1, |root| {
-                    root.on_action(cx.listener(|this, _: &NextSplitter, window, cx| {
-                        this.select_split(1, window, cx)
-                    }))
-                    .on_action(cx.listener(
-                        |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
-                    ))
-                })
-                // With one split the two actions above have no handler, and GPUI gives the key to the input system of
-                // macOS. Its key bindings have no command for ⇧⌥⇥, so a typed character is possible. Only keys that no
-                // handler took come here.
-                .on_key_down(|event, _, cx| {
-                    let keys = &event.keystroke;
-                    if keys.key == "tab" && keys.modifiers.alt && !keys.modifiers.control {
-                        cx.stop_propagation();
-                    }
-                })
-                .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                    close::close_window(this, Ending::Window, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
-                .on_action(cx.listener(|this, _: &FindAction, window, cx| {
-                    find_action::open(this, window, cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
-                        this.activate_tool(Tool::Project, window, cx)
                     }),
                 )
-                .on_action(
-                    cx.listener(|this, _: &ActivateProblemsToolWindow, window, cx| {
-                        this.activate_tool(Tool::Problems, window, cx)
-                    }),
+                .on_action(cx.listener(
+                    |this, _: &SelectPreviousTab, window, cx| this.select_tab(-1, window, cx),
+                ))
+            })
+            .when(self.history.can_back(), |root| {
+                root.on_action(
+                    cx.listener(|this, _: &Back, window, cx| this.step(true, window, cx)),
                 )
-                .on_action(cx.listener(|this, _: &ShowFileProblems, window, cx| {
-                    this.show_file_problems(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &JumpToLastToolWindow, window, cx| {
-                    this.jump_to_tool_window(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &HideActiveToolWindow, window, cx| {
-                    this.hide_tool_window(window, cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    cx.listener(|this, _, window, cx| this.step(true, window, cx)),
                 )
-                .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
-                .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
-                // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
-                .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
-                    this.changed(Change::Everything, cx)
+            })
+            .when(self.history.can_forward(), |root| {
+                root.on_action(
+                    cx.listener(|this, _: &Forward, window, cx| this.step(false, window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Forward),
+                    cx.listener(|this, _, window, cx| this.step(false, window, cx)),
+                )
+            })
+            .when(splits > 1, |root| {
+                root.on_action(cx.listener(|this, _: &NextSplitter, window, cx| {
+                    this.select_split(1, window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &ShowLog, window, cx| this.show_log(window, cx)))
-                .on_action(cx.listener(|this, _: &TrustProject, _, cx| this.trust_project(cx)))
-                .on_action(
-                    cx.listener(|this, _: &CompareTextWithRustAnalyzer, window, cx| {
-                        this.compare_text(window, cx)
-                    }),
-                );
+                .on_action(cx.listener(
+                    |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
+                ))
+            })
+            // With one split the two actions above have no handler, and GPUI gives the key to the input system of
+            // macOS. Its key bindings have no command for ⇧⌥⇥, so a typed character is possible. Only keys that no
+            // handler took come here.
+            .on_key_down(|event, _, cx| {
+                let keys = &event.keystroke;
+                if keys.key == "tab" && keys.modifiers.alt && !keys.modifiers.control {
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                close::close_window(this, Ending::Window, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.save_all(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindAction, window, cx| find_action::open(this, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ActivateProjectToolWindow, window, cx| {
+                    this.activate_tool(Tool::Project, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ActivateProblemsToolWindow, window, cx| {
+                    this.activate_tool(Tool::Problems, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ActivateFindToolWindow, window, cx| {
+                this.activate_tool(Tool::Find, window, cx)
+            }))
+            .when(self.find_window.read(cx).has_results(), |root| {
+                root.on_action(cx.listener(|this, _: &NextOccurrence, _, cx| {
+                    this.find_window
+                        .update(cx, |find, cx| find.occurrence(true, cx))
+                }))
+                .on_action(cx.listener(|this, _: &PreviousOccurrence, _, cx| {
+                    this.find_window
+                        .update(cx, |find, cx| find.occurrence(false, cx))
+                }))
+            })
+            .on_action(cx.listener(|this, _: &ShowFileProblems, window, cx| {
+                this.show_file_problems(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &JumpToLastToolWindow, window, cx| {
+                this.jump_to_tool_window(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HideActiveToolWindow, window, cx| {
+                this.hide_tool_window(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusEditor, window, cx| this.focus_editor(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &New, window, cx| this.new_entry(window, cx)))
+            // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
+            .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
+                this.changed(Change::Everything, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowLog, window, cx| this.show_log(window, cx)))
+            .on_action(cx.listener(|this, _: &TrustProject, _, cx| this.trust_project(cx)))
+            .on_action(
+                cx.listener(|this, _: &CompareTextWithRustAnalyzer, window, cx| {
+                    this.compare_text(window, cx)
+                }),
+            );
         if let Some(notice) = &self.notice {
             return root.child(
                 Empty::new()
@@ -1781,20 +1862,24 @@ impl Render for Workspace {
         let Some(tool_window) = &self.tool_window else {
             return root;
         };
-        if self.problems_shown && self.problems_split.is_none() {
+        if self.bottom.is_some() && self.bottom_split.is_none() {
             // Section 5 of diagnostics.md: 30% of the height.
             let height = window.viewport_size().height * 0.3;
-            self.problems_split = Some(cx.new(|cx| {
+            self.bottom_split = Some(cx.new(|cx| {
                 let mut state = ResizableState::default();
                 state.insert_panel(None, None, cx);
                 state.insert_panel(Some(height), None, cx);
                 state
             }));
         }
-        let mut problems_split = v_resizable("editor-and-problems");
-        if let Some(state) = &self.problems_split {
-            problems_split = problems_split.with_state(state);
+        let mut bottom_split = v_resizable("editor-and-bottom");
+        if let Some(state) = &self.bottom_split {
+            bottom_split = bottom_split.with_state(state);
         }
+        let bottom = match self.bottom {
+            Some(Tool::Find) => self.find_window.clone().into_any_element(),
+            _ => self.problems.clone().into_any_element(),
+        };
         let status_bar =
             (self.services.as_ref()).and_then(|services| status_bar::render(services, cx));
         root.child(
@@ -1809,15 +1894,15 @@ impl Render for Workspace {
                     )
                     .child(
                         resizable_panel().child(
-                            problems_split
+                            bottom_split
                                 .child(resizable_panel().child(self.render_editor_area(cx)))
                                 .child(
                                     // The state has the height; `fixed` needs a size to work.
                                     resizable_panel()
                                         .size(px(240.))
                                         .fixed()
-                                        .visible(self.problems_shown)
-                                        .child(self.problems.clone()),
+                                        .visible(self.bottom.is_some())
+                                        .child(bottom),
                                 ),
                         ),
                     ),
