@@ -27,9 +27,15 @@ use crate::{
 
 /// The texts that the server had when it got a question. The positions of its answer are in them.
 pub(super) struct Texts {
-    encoding: Encoding,
+    pub(super) encoding: Encoding,
     /// The asked document.
-    asked: Snapshot,
+    pub(super) asked: Snapshot,
+    /// The asked place in `asked`.
+    pub(super) offset: usize,
+    /// The server process that got the question.
+    pub(super) generation: u64,
+    /// The server had loaded the project: while it loads, it can answer nothing where it knows something later.
+    pub(super) loaded: bool,
     /// Each open document, the asked one too. `None`: a full text waits until the server loads, so the server has an
     /// older text that is not kept.
     open: HashMap<PathBuf, Option<Snapshot>>,
@@ -57,19 +63,38 @@ impl Texts {
         start..sync::offset(snapshot, range.end, self.encoding).max(start)
     }
 
+    /// The texts of a server that has loaded, with only the asked document `/p/a.rs` open.
+    #[cfg(test)]
+    pub(super) fn test(encoding: Encoding, asked: &Snapshot, offset: usize) -> Self {
+        Self {
+            encoding,
+            asked: asked.clone(),
+            offset,
+            generation: 1,
+            loaded: true,
+            open: HashMap::from([("/p/a.rs".into(), Some(asked.clone()))]),
+        }
+    }
+
     /// A range of the server in the asked document.
     pub(super) fn asked(&self, range: gen_lsp_types::Range) -> Range<usize> {
         self.offsets(&self.asked, range)
     }
 }
 
+/// What a conversion of an answer gives.
+pub(super) type Conversion<U> = Result<Converted<U>, Unavailable>;
+
 /// An answer of the server in our types.
 pub(super) struct Converted<U> {
     pub(super) value: U,
     /// For the log.
     pub(super) count: usize,
-    /// Places in an open document whose text is not known.
+    /// Results that the conversion left out, for the log: places in an open document whose text is not known, or
+    /// completion items with wrong ranges.
     pub(super) dropped: usize,
+    /// False if the server said that its list is not complete, or if a place was left out.
+    pub(super) complete: bool,
 }
 
 /// Asks `method` at `offset` of the open document `path`, which must be at the version of `snapshot`. Each answer
@@ -83,7 +108,7 @@ pub(super) fn ask<P, T, U>(
     offset: usize,
     method: &'static str,
     params: impl Fn(TextDocumentPositionParams) -> P + Send + 'static,
-    convert: impl Fn(T, &Texts) -> Converted<U> + Send + Sync + 'static,
+    convert: impl Fn(T, &Texts) -> Conversion<U> + Send + Sync + 'static,
 ) -> Ask<U>
 where
     P: Serialize + Send + 'static,
@@ -124,7 +149,9 @@ where
                 answer => {
                     let reason = answer.err().filter(|_| !edited);
                     let reason = reason.unwrap_or(Unavailable::Outdated);
-                    inner.log.event(format_args!("{method}: {ms} ms, {reason:?}"));
+                    inner
+                        .log
+                        .event(format_args!("{method}: {ms} ms, {reason:?}"));
                     return Err(reason);
                 }
             };
@@ -132,17 +159,20 @@ where
                 value,
                 count,
                 dropped,
+                complete,
             } = converted;
-            inner.log.event(format_args!("{method}: {ms} ms, {count} results"));
+            inner
+                .log
+                .event(format_args!("{method}: {ms} ms, {count} results"));
             if dropped > 0 {
-                inner.log.event(format_args!(
-                    "{method}: {dropped} places left out: their documents wait until the server loads"
-                ));
+                inner
+                    .log
+                    .event(format_args!("{method}: {dropped} results left out"));
             }
             return Ok(Answer {
                 version: request.version,
                 value,
-                complete: sent.complete && dropped == 0,
+                complete: sent.complete && complete,
             });
         }
     }
@@ -168,7 +198,7 @@ impl<F, C> Request<F, C> {
     fn send<P, T, U>(&self, inner: &Inner) -> Result<Sent<U>, Unavailable>
     where
         F: Fn(TextDocumentPositionParams) -> P,
-        C: Fn(T, &Texts) -> Converted<U> + Send + Sync + 'static,
+        C: Fn(T, &Texts) -> Conversion<U> + Send + Sync + 'static,
         P: Serialize + Send + 'static,
         T: DeserializeOwned + 'static,
         U: Send + 'static,
@@ -176,7 +206,8 @@ impl<F, C> Request<F, C> {
         // The texts and the request go into the queue of the writer under one lock. Else an edit of another
         // document can go out between them, and a place gets a version that the server did not answer in.
         let locked = inner.lock();
-        let (connection, texts, complete) = state(&locked, &self.path, self.version)?;
+        let (connection, texts) = state(&locked, &self.path, self.version, self.offset)?;
+        let complete = texts.loaded;
         let position = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier {
                 uri: sync::uri(&self.path).into(),
@@ -185,7 +216,7 @@ impl<F, C> Request<F, C> {
         };
         let convert = self.convert.clone();
         let asking = connection.ask_with(self.method, (self.params)(position), move |answer| {
-            Ok(convert(answer, &texts))
+            convert(answer, &texts)
         });
         Ok(Sent {
             asking,
@@ -195,13 +226,13 @@ impl<F, C> Request<F, C> {
     }
 }
 
-/// The connection, the texts of the server and whether the server has loaded, if a question about `path` at
-/// `version` can go now.
+/// The connection and the texts of the server, if a question about `path` at `version` can go now.
 fn state<'a>(
     locked: &'a Locked,
     path: &Path,
     version: Version,
-) -> Result<(&'a Connection, Texts, bool), Unavailable> {
+    offset: usize,
+) -> Result<(&'a Connection, Texts), Unavailable> {
     let Some(asked) = locked.documents.get(path) else {
         return Err(Unavailable::NotSupported);
     };
@@ -230,14 +261,16 @@ fn state<'a>(
     let texts = Texts {
         encoding: live.encoding,
         asked: asked.clone(),
+        offset,
+        generation: live.generation,
+        loaded: locked.pullable(),
         open,
     };
-    // While the server loads, it can answer nothing where it knows something later.
-    Ok((&live.connection, texts, locked.pullable()))
+    Ok((&live.connection, texts))
 }
 
 /// Declaration, Type Declaration and Implementation: locations, or links with the asked word.
-pub(super) fn targets(answer: Option<DefinitionResponse>, texts: &Texts) -> Converted<Targets> {
+pub(super) fn targets(answer: Option<DefinitionResponse>, texts: &Texts) -> Conversion<Targets> {
     let (asked, found) = match answer {
         None => (None, Vec::new()),
         Some(DefinitionResponse::Definition(Definition::Location(location))) => {
@@ -260,21 +293,23 @@ pub(super) fn targets(answer: Option<DefinitionResponse>, texts: &Texts) -> Conv
     let places: Vec<Place> = (found.iter())
         .filter_map(|(uri, range)| texts.place(&uri.0, *range))
         .collect();
-    Converted {
+    let dropped = found.len() - places.len();
+    Ok(Converted {
         count: places.len(),
-        dropped: found.len() - places.len(),
+        dropped,
+        complete: dropped == 0,
         value: Targets {
             asked: asked.map(|range| texts.asked(range)),
             places,
         },
-    }
+    })
 }
 
 /// Find Usages. Null means that there is no name at the position.
 pub(super) fn usages(
     answer: Option<Vec<Location>>,
     texts: &Texts,
-) -> Converted<Option<Vec<Place>>> {
+) -> Conversion<Option<Vec<Place>>> {
     let found = answer.as_ref().map_or(0, Vec::len);
     let places: Option<Vec<Place>> = answer.map(|locations| {
         (locations.iter())
@@ -282,18 +317,19 @@ pub(super) fn usages(
             .collect()
     });
     let count = places.as_ref().map_or(0, Vec::len);
-    Converted {
+    Ok(Converted {
         value: places,
         count,
         dropped: found - count,
-    }
+        complete: found == count,
+    })
 }
 
 /// The usages in the asked document. A usage without a kind is text.
 pub(super) fn highlights(
     answer: Option<Vec<DocumentHighlight>>,
     texts: &Texts,
-) -> Converted<Vec<(Range<usize>, Access)>> {
+) -> Conversion<Vec<(Range<usize>, Access)>> {
     let value: Vec<_> = (answer.unwrap_or_default().into_iter())
         .map(|highlight| {
             let access = match highlight.kind {
@@ -304,11 +340,12 @@ pub(super) fn highlights(
             (texts.asked(highlight.range), access)
         })
         .collect();
-    Converted {
+    Ok(Converted {
         count: value.len(),
         value,
         dropped: 0,
-    }
+        complete: true,
+    })
 }
 
 #[cfg(test)]
@@ -358,14 +395,11 @@ mod tests {
         };
         other.apply(vec![edit], StepId::new(), None);
         let other = other.snapshot();
-        let texts = |encoding| Texts {
-            encoding,
-            asked: asked.clone(),
-            open: HashMap::from([
-                (PathBuf::from("/p/a.rs"), Some(asked.clone())),
-                (PathBuf::from("/p/b.rs"), Some(other.clone())),
-                (PathBuf::from("/p/held.rs"), None),
-            ]),
+        let texts = |encoding| {
+            let mut texts = Texts::test(encoding, &asked, 0);
+            texts.open.insert("/p/b.rs".into(), Some(other.clone()));
+            texts.open.insert("/p/held.rs".into(), None);
+            texts
         };
         // The asked word is the second `größe`, 7 bytes from column 9.
         let link = |uri, target| link(range(1, 9, 16), uri, target);
@@ -378,7 +412,8 @@ mod tests {
         let converted = targets(
             serde_json::from_value(links).unwrap(),
             &texts(Encoding::Utf8),
-        );
+        )
+        .unwrap();
         let disk = Point { line: 4, column: 2 }..Point { line: 4, column: 5 };
         let places = vec![
             Place {
@@ -408,7 +443,8 @@ mod tests {
         let converted = targets(
             serde_json::from_value(location).unwrap(),
             &texts(Encoding::Utf16),
-        );
+        )
+        .unwrap();
         let at = At::Open {
             version: asked.version(),
             range: 32..34,
@@ -416,11 +452,9 @@ mod tests {
         assert_eq!(converted.value.asked, None);
         assert_eq!(converted.value.places[0].at, at);
         // Null is no name; an empty list is a name without usages.
-        assert_eq!(usages(None, &texts(Encoding::Utf8)).value, None);
-        assert_eq!(
-            usages(Some(Vec::new()), &texts(Encoding::Utf8)).value,
-            Some(Vec::new())
-        );
+        let usages = |answer| usages(answer, &texts(Encoding::Utf8)).unwrap().value;
+        assert_eq!(usages(None), None);
+        assert_eq!(usages(Some(Vec::new())), Some(Vec::new()));
     }
 
     /// A mistake makes a test wait for a message that never comes: it fails after this time.
@@ -474,6 +508,7 @@ mod tests {
                 ready: true,
                 encoding: Encoding::Utf8,
                 questions: Vec::new(),
+                triggers: Vec::new(),
             });
         }
         let (sender, messages) = mpsc::channel();

@@ -6,6 +6,8 @@
 //! - A question never blocks. A drop of its future cancels it.
 
 use std::{
+    any::Any,
+    fmt,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -78,6 +80,31 @@ pub trait LanguageService: Send + Sync {
         snapshot: &Snapshot,
         offset: usize,
     ) -> Ask<Vec<(Range<usize>, Access)>>;
+    /// Completion at `offset`. `complete: false`: ask again with [`Trigger::Again`] after the next key, and take
+    /// all rows of the new answer. While the server loads, [`Unavailable::NotReady`].
+    fn completion(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        trigger: Trigger,
+    ) -> Ask<Vec<CompletionItem>>;
+    /// All more edits of an item, with its imports. Use them in place of [`CompletionItem::edits`]. `snapshot`
+    /// must be at the version of the answer that gave the item; another version, or a server that started again
+    /// since then, gives [`Unavailable::Outdated`].
+    fn resolve(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        token: &Token,
+    ) -> Ask<Vec<(Range<usize>, String)>>;
+    /// Parameter Info at `offset`. `None`: no call there. While the server loads, [`Unavailable::NotReady`].
+    fn parameter_info(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Option<Signature>>;
 
     // Cheap: they only queue work.
     /// `saved` is the text of the last save or reload: cargo reads that one.
@@ -320,6 +347,87 @@ pub struct Documentation {
     pub markdown: Arc<str>,
     /// The range of the name in the snapshot of the question.
     pub range: Range<usize>,
+}
+
+/// How a completion question started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// The person typed this character.
+    Typed(char),
+    /// ⌃Space.
+    Invoked,
+    /// The next key while the list is open, because its answer was not complete.
+    Again,
+}
+
+/// A row of the completion list. Its ranges are in the asked snapshot.
+#[derive(Clone, Debug)]
+pub struct CompletionItem {
+    pub label: String,
+    /// After the label, for example "(use std::sync::Arc)".
+    pub label_detail: Option<String>,
+    /// At the right edge, for example "fn(&mut self, i64) -> i64".
+    pub description: Option<String>,
+    pub kind: CompletionKind,
+    pub deprecated: bool,
+    /// The order of the server, the best first. `None`: use the label.
+    pub sort_text: Option<String>,
+    /// The typed text matches this text. `None`: use the label.
+    pub filter_text: Option<String>,
+    /// The new text, without the marks of a snippet. A line break has the indent of the line of `insert` after it.
+    pub text: String,
+    /// Ranges in `text`, in the order of the snippet: `$1`, `$2`, …, then `$0`. The first one gets the caret, and
+    /// its text is selected. Empty: the caret goes to the end of `text`.
+    pub stops: Vec<Range<usize>>,
+    /// ⏎ replaces this range: the typed part of the word.
+    pub insert: Range<usize>,
+    /// ⇥ replaces this range: the whole word. `None`: the server gave one range only.
+    pub replace: Option<Range<usize>>,
+    /// More edits in the same document. Sorted; they do not overlap each other or the two ranges above.
+    pub edits: Vec<(Range<usize>, String)>,
+    /// Show Parameter Info after the accept.
+    pub parameter_info: bool,
+    /// For [`LanguageService::resolve`]. `None`: a resolve adds nothing.
+    pub token: Option<Token>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    Function,
+    Method,
+    Field,
+    Variable,
+    Constant,
+    Struct,
+    Enum,
+    EnumMember,
+    Trait,
+    TypeParameter,
+    Module,
+    Keyword,
+    Snippet,
+    Other,
+}
+
+/// What the service that made an item needs to resolve it. Only that service reads it.
+#[derive(Clone)]
+pub struct Token(pub Arc<dyn Any + Send + Sync>);
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token")
+    }
+}
+
+/// The signature of the call at the caret, for Parameter Info.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    /// For example "fn add(a: i32, b: i32) -> i32".
+    pub label: String,
+    /// The byte range of each parameter in `label`.
+    pub parameters: Vec<Range<usize>>,
+    /// The index of the current parameter in `parameters`.
+    pub active: Option<usize>,
 }
 
 /// The answer of [`LanguageService::targets`].

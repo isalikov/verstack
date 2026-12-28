@@ -2,7 +2,7 @@
 
 Stage 2, step 5 of the [roadmap](../ROADMAP.md). While the person types, a list of names opens at the caret. ⏎ or ⇥ puts the chosen name into the code, with the parentheses and the `use` line that it needs. Inside the parentheses of a call, a popup shows the parameters and marks the current one. The path to the server is in [language-server.md](language-server.md), section 7.
 
-State: planned. No code exists yet.
+State: the server side exists in `language` and `lsp` (the contract below). The list, Parameter Info and the accept in `editor` and `app` are planned.
 
 Marks: **Proposal**: our decision, not a fact of another product. The lead accepted all of them on 2026-12-28. **Later**: not in step 5; the table "Step 5 and later" says what the person loses. Codes in square brackets point to "Sources". We read rust-analyzer at tag `1.101.0` of rust-lang/rust (`src/tools/rust-analyzer`) and the LSP specification 3.17. From JetBrains we read the docs of 2026.3, the macOS keymap, the registry of RustRover 2026.3.3 that is on this Mac, and issues. We did not run RustRover. We ran rust-analyzer 1.101.0 on a sample crate; section 10 has the results.
 
@@ -141,7 +141,7 @@ Why plain text: JetBrains inserts `name()` with the caret inside and then shows 
 ### 5.3 Imports and other edits
 
 1. When the list shows, and after the selection rests 50 ms on a new row, Verstack resolves the selected item. A resolve answer is valid only if no edit went to the server after its question (section 2).
-2. On accept, the main edit, the more edits of the item and the more edits of the resolve go in as one transaction, at one version. All ranges are in the same snapshot. The caret position is computed after all edits, because an import adds lines above.
+2. On accept, the main edit and the more edits of the resolve go in as one transaction, at one version. The resolve gives all more edits of the item: its own ones and the imports [RAreq]. All ranges are in the same snapshot. The caret position is computed after all edits, because an import adds lines above.
 3. If the resolve answer is not there yet, the accept waits (proposal). The text does not change, and the list stays with its row selected. If the answer comes within 300 ms, the accept goes on as in item 2. If 300 ms pass first, or a key, a click or loss of focus comes, Verstack puts in the item without the import. It shows the hint "rust-analyzer did not answer in time: an import can be missing." Then the key acts as usual. Resolve took 5 ms, so the wait is not visible in normal work.
 4. If rust-analyzer returns the item without changes, it adds nothing. A missing import then shows as an error, and step 6 gives the quick fix.
 
@@ -221,7 +221,7 @@ Rule: nothing waits on the UI thread (language-server.md, section 1, item 3). An
 - **Typing never waits.** A key goes into the text at once. The list follows.
 - **An old answer after a new key.** A new question cancels the old one with `$/cancelRequest` ("canceled by client" came in 2 ms). rust-analyzer computes a completion again on a newer text (section 2). So `lsp` marks a completion or resolve answer `Outdated` if an edit of the document went to the server after the question. `app` drops it. The local filter of section 4 covers the gap.
 - **A slow server.** The list from typing never shows a waiting text; if the answer comes late, it shows only by the rule of 3.1. After ⌃Space, the hint "Waiting for rust-analyzer…" shows after 0.5 s (language-server.md, Hang), and ⎋ cancels.
-- **A server that loads.** The answers are null, or `NotReady` while edits are held. The list from typing does not open. ⌃Space and ⌘P show the hint "Completion is available after rust-analyzer loads the project." or "Parameter info is available after rust-analyzer loads the project." Verstack does not ask again by itself (proposal).
+- **A server that loads.** The answers are null. `lsp` gives `NotReady` for them, and also while edits are held. The list from typing does not open. ⌃Space and ⌘P show the hint "Completion is available after rust-analyzer loads the project." or "Parameter info is available after rust-analyzer loads the project." Verstack does not ask again by itself (proposal).
 - **The first question after Ready** can take long: 136 ms on the sample crate, 0.85 s on this repository (language-server.md, section 9).
 
 Targets (proposal):
@@ -258,6 +258,20 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 | signature help in `println!(` | 12 ms | null |
 | `$/cancelRequest` | 2 ms | "canceled by client" (-32800) |
 
+Our client on the same crate, 2026-12-28, after the server side was built:
+
+| What | Time |
+|---|---|
+| Ready (quiescent) | 2.9 s after start |
+| completion and signature help while loading | 14 ms and 1.2 ms: `NotReady` |
+| first `acc.` after Ready | 116 ms in a dev build, 92 ms in release |
+| `acc.`, a prefix, an empty expression, medians of 10 | 5.4, 2.8, 4.9 ms |
+| `big::fun`, 2,000 items | median 29.5 ms, at most 56.7 ms |
+| parse and conversion of those 2,000 items (1.4 MB) on the reader thread | 7.4–9.2 ms in release, of which the parse of the JSON is 6.3–7.0 ms; 12.6 ms in a dev build. The UI thread does not wait for it. |
+| resolve of `HashMap` | 3.0 ms |
+| signature help | 1–2 ms |
+| a snippet of 100,000 marks without an end (400 KB) | 1.6–6.2 ms in a dev build: the parse is linear |
+
 ## 11. Edges
 
 | Case | Behaviour |
@@ -265,7 +279,8 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 | Server loading | Section 9. |
 | Server restart | The list and Parameter Info close; questions get `Stopped`. |
 | An answer as a plain array, or with `isIncomplete` false (other servers) | It is complete: filter the rows without asking again, as LSP says. |
-| An item whose range does not hold the caret, or with edits that overlap | `lsp` drops the item. |
+| An item whose range does not hold the caret, with edits that overlap, or with an edit that does not fit the text | `lsp` drops the whole item: an accept without its import looks right and is wrong. A resolve with such an edit gives `Failed`. |
+| An item without an edit range (other servers) | `lsp` drops it and counts it in the log. Stage 4 decides the word range for such items. |
 | 2,000 items, 1.4 MB | The list draws only the visible rows; the filter stays under 4 ms. |
 | Unicode | Positions are UTF-8 bytes. The match compares characters and ignores case by simple case folding. Label ranges of signature help come in UTF-16; `lsp` converts them. |
 | A library file | It is read-only (navigation.md, section 3), so no list opens. |
@@ -289,13 +304,22 @@ We ran rust-analyzer 1.101.0 (4fe83d837 2026-12-22) on 2026-12-28 on a sample cr
 ## Contract
 
 - **`language`**:
-  - The question Completion takes the path, the snapshot, the offset and how it started: a typed character, ⌃Space, or ask again. The answer is a list of items. `Answer::complete` is false when the server says that the list is not complete.
-  - An item has a label, a label detail, a description, a kind, a mark for deprecated, a sort text and a filter text. The kinds are a closed list: function, method, field, variable, constant, struct, enum, enum member, trait, type parameter, module, keyword, snippet, other.
-  - An item also has the new text as plain text with its stops, as byte ranges in the new text; step 5 uses the first stop. It has the insert range and the replace range, and more edits, all in the snapshot of the question. It has a mark "show Parameter Info after the accept" and a token for resolve.
-  - Resolve takes the token and answers more edits and documentation, at the version of its question.
-  - The question ParameterInfo takes the path, the snapshot and the offset. It answers nothing or one signature: the label, the byte range of each parameter in the label, the current parameter or none, and documentation.
+  - `completion(path, snapshot, offset, trigger)` answers a list of `CompletionItem`. `Trigger` is `Typed(char)`, `Invoked` (⌃Space) or `Again` (the next key of an open list). `Answer::complete` is false when the server says that the list is not complete; with rust-analyzer it is always false. While the server loads, the answer is `NotReady`.
+  - A `CompletionItem` has a label, a label detail, a description, a `CompletionKind`, a mark for deprecated, a sort text and a filter text. The kinds are a closed list: function, method, field, variable, constant, struct, enum, enum member, trait, type parameter, module, keyword, snippet, other.
+  - It also has the new text as plain text, with the indent of section 5.2 already after each line break, and its stops as byte ranges in that text: `$1`, `$2`, …, then `$0`. Step 5 uses the first stop. It has the insert range, the replace range (`None` if the server gave one range), and more edits, all in the snapshot of the question. It has a mark "show Parameter Info after the accept" and a `Token` for resolve.
+  - `resolve(path, snapshot, token)` answers all more edits of the item, with its imports; they replace the more edits of the item. The snapshot must be at the version of the answer that gave the item. Another version, or a server that started again since then, gives `Outdated`.
+  - `parameter_info(path, snapshot, offset)` answers nothing or one `Signature`: the label, the byte range of each parameter in the label, and the current parameter or none. While the server loads, the answer is `NotReady`.
+  - Documentation of an item and of a signature is Later, with the popup that shows it.
   - `can(Question::Completion)` and `can(Question::ParameterInfo)` tell whether the server can answer.
-- **`lsp`**: declares the capabilities of section 10 and the default mode "adjust indentation". It sends `completion.callable.snippets` = `add_parentheses` and keeps `signatureInfo.detail` = `full`. It keeps the original JSON of each item for resolve. It converts ranges to bytes, parses snippet text into plain text and stops, and converts the UTF-16 ranges of signature labels. It drops items with bad ranges. It marks a completion or resolve answer `Outdated` if an edit of the document went to the server after the question, and maps "content modified" to `Outdated`. It sends the trigger kind "incomplete" when it asks again. The log records each question with its time and the count of items.
+- **`lsp`**: declares the capabilities of section 10 and the default mode "adjust indentation". It sends `completion.callable.snippets` = `add_parentheses` and keeps `signatureInfo.detail` = `full`. It declares documentation and detail as fields that a resolve gives, so the list stays small. It keeps each item, as the server gave it, in the token. It converts ranges to bytes, parses snippet text into plain text and stops, adds the indent, and converts the UTF-16 ranges of signature labels. It drops an item with a bad range or an edit that does not fit, and counts it in the log. It marks a completion, resolve or signature answer `Outdated` if an edit of the document went to the server after the question. It sends the trigger kind "trigger character" for a typed trigger character of the server, "incomplete" for `Again`, else "invoked". The log records each question with its time and the count of items.
+- **Seams between `lsp` and `app`**:
+  - `lsp` gives the text with its indent and its stops. `app` puts the caret at the first stop and finds a `)` or `]` right after it for type over.
+  - `lsp` gives ranges only in the asked snapshot. `app` moves them through the typing of section 5.4 with the patches of the document.
+  - A token works only at the version of its answer. After a move (5.4), `app` resolves the same item from a new answer.
+  - `lsp` never filters or sorts. `app` never reads JSON.
+  - `app` applies the ⇥ rule of 5.1 when `replace` is `None`.
+  - `app` keeps the trigger characters of section 3.1 for Rust; `lsp` only names the trigger kind for the server.
+  - Loading comes as `NotReady`. `app` shows the loading hint of section 9 for it.
 - **`editor`** (GPUI):
   - the word at the caret (start, caret, end) by the word rules;
   - events for a typed character, a caret move, an edit from elsewhere, a scroll and loss of focus;

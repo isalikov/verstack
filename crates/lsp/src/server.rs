@@ -25,25 +25,28 @@ use futures::{
     future::{self, BoxFuture},
 };
 use gen_lsp_types::{
-    ClientCapabilities, ClientDiagnosticsTagOptions, ClientInfo, ConfigurationParams,
-    DefinitionClientCapabilities, DiagnosticClientCapabilities, DiagnosticTag,
-    DiagnosticWorkspaceClientCapabilities, DiagnosticsCapabilities,
-    DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
+    ClientCapabilities, ClientCompletionItemInsertTextModeOptions, ClientCompletionItemOptions,
+    ClientCompletionItemResolveOptions, ClientDiagnosticsTagOptions, ClientInfo,
+    ClientSignatureInformationOptions, ClientSignatureParameterInformationOptions,
+    CompletionClientCapabilities, CompletionContext, CompletionItemTag, CompletionItemTagOptions,
+    CompletionParams, CompletionTriggerKind, ConfigurationParams, DefinitionClientCapabilities,
+    DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
+    DiagnosticsCapabilities, DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
     DocumentHighlightClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
     HoverParams, ImplementationClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, LogMessageParams, MarkupContent, MarkupKind, MessageType,
+    InitializedParams, InsertTextMode, LogMessageParams, MarkupContent, MarkupKind, MessageType,
     PositionEncodingKind, PublishDiagnosticsClientCapabilities, ReferenceClientCapabilities,
-    ReferenceContext, ReferenceParams, ShowMessageParams, TextDocumentClientCapabilities,
-    TextDocumentIdentifier, TextDocumentSyncClientCapabilities, TypeDefinitionClientCapabilities,
-    WindowClientCapabilities, WorkspaceClientCapabilities, WorkspaceFolder,
-    WorkspaceFoldersInitializeParams,
+    ReferenceContext, ReferenceParams, ShowMessageParams, SignatureHelpClientCapabilities,
+    SignatureHelpParams, TextDocumentClientCapabilities, TextDocumentIdentifier,
+    TextDocumentSyncClientCapabilities, TypeDefinitionClientCapabilities, WindowClientCapabilities,
+    WorkspaceClientCapabilities, WorkspaceFolder, WorkspaceFoldersInitializeParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Access, Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health,
-    LanguageService, Level, Message, Missing, Origin, Place, Progress, Question, State, Status,
-    Targets, Unavailable,
+    Access, Ask, Can, CompletionItem, Diagnostics, Documentation, Edited, End, FileDiagnostics,
+    Health, LanguageService, Level, Message, Missing, Origin, Place, Progress, Question, Signature,
+    State, Status, Targets, Token, Trigger, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -55,6 +58,7 @@ use crate::{
     sync::{self, Encoding, Text},
 };
 
+mod completion;
 pub(crate) mod diagnostics;
 mod questions;
 
@@ -76,7 +80,7 @@ const INSTALL_LOCK: &str = "rustup.lock";
 /// The longest text of one event in the log. A message of the server can have 256 MB.
 const EVENT_LIMIT: usize = 64 << 10;
 /// The questions of Verstack, with the capability of the server that each one needs.
-const QUESTIONS: [(Question, &str); 7] = [
+const QUESTIONS: [(Question, &str); 9] = [
     (Question::Diagnostics, "diagnosticProvider"),
     (Question::Documentation, "hoverProvider"),
     (Question::Declaration, "definitionProvider"),
@@ -84,6 +88,8 @@ const QUESTIONS: [(Question, &str); 7] = [
     (Question::Implementation, "implementationProvider"),
     (Question::Usages, "referencesProvider"),
     (Question::HighlightUsages, "documentHighlightProvider"),
+    (Question::Completion, "completionProvider"),
+    (Question::ParameterInfo, "signatureHelpProvider"),
 ];
 /// A request that no server knows. LSP requires an error for a request that starts with `$/`, so a server that
 /// reads its input answers at once. Only the answer matters: it shows that the server responds.
@@ -152,6 +158,8 @@ pub fn rust_analyzer(root: PathBuf, env: Vec<(OsString, OsString)>, log: PathBuf
             "files": { "watcher": "server" },
             // Section 6.5 of diagnostics.md: a wrong name shows before a save.
             "diagnostics": { "experimental": { "enable": true } },
+            // Section 5.2 of completion.md: `name()` with the caret inside, not argument names.
+            "completion": { "callable": { "snippets": "add_parentheses" } },
         }),
         language_id: "rust".into(),
         extensions: vec!["rs".into()],
@@ -205,6 +213,8 @@ struct Live {
     encoding: Encoding,
     /// The questions that the server can answer.
     questions: Vec<Question>,
+    /// The characters after which the server gives completion items.
+    triggers: Vec<char>,
 }
 
 #[derive(Clone)]
@@ -471,6 +481,10 @@ impl Inner {
             })
             .map(|(question, _)| *question)
             .collect();
+        let triggers: Vec<char> = (result.capabilities.completion_provider.iter())
+            .flat_map(|options| options.trigger_characters.iter().flatten())
+            .filter_map(|text| text.chars().next().filter(|_| text.chars().count() == 1))
+            .collect();
         let server = result.server_info.map_or_else(String::new, |info| {
             format!("{} {}", info.name, info.version.unwrap_or_default())
         });
@@ -494,6 +508,7 @@ impl Inner {
                 .set_language(&self.config.language_id, encoding);
             live.encoding = encoding;
             live.questions = questions;
+            live.triggers = triggers;
             live.connection
                 .notify("initialized", Some(InitializedParams {}));
             for (path, snapshot) in documents.iter() {
@@ -968,6 +983,7 @@ impl Supervisor {
                 ready: false,
                 encoding: Encoding::Utf16,
                 questions: Vec::new(),
+                triggers: Vec::new(),
             });
             locked.phase = Phase::Starting;
             locked.hung = false;
@@ -1256,6 +1272,46 @@ fn initialize_params(config: &Config) -> InitializeParams {
                 }),
                 references: Some(ReferenceClientCapabilities::default()),
                 document_highlight: Some(DocumentHighlightClientCapabilities::default()),
+                completion: Some(CompletionClientCapabilities {
+                    completion_item: Some(ClientCompletionItemOptions {
+                        snippet_support: Some(true),
+                        insert_replace_support: Some(true),
+                        label_details_support: Some(true),
+                        deprecated_support: Some(true),
+                        tag_support: Some(CompletionItemTagOptions {
+                            value_set: vec![CompletionItemTag::Deprecated],
+                        }),
+                        // The imports come only from a resolve. The documentation and the detail are not shown
+                        // yet; as resolvable fields they stay out of the list, which is then smaller.
+                        resolve_support: Some(ClientCompletionItemResolveOptions {
+                            properties: ["additionalTextEdits", "documentation", "detail"]
+                                .map(String::from)
+                                .into(),
+                        }),
+                        insert_text_mode_support: Some(ClientCompletionItemInsertTextModeOptions {
+                            value_set: vec![
+                                InsertTextMode::AsIs,
+                                InsertTextMode::AdjustIndentation,
+                            ],
+                        }),
+                        documentation_format: Some(vec![MarkupKind::Markdown]),
+                        ..Default::default()
+                    }),
+                    insert_text_mode: Some(InsertTextMode::AdjustIndentation),
+                    context_support: Some(true),
+                    ..Default::default()
+                }),
+                signature_help: Some(SignatureHelpClientCapabilities {
+                    signature_information: Some(ClientSignatureInformationOptions {
+                        documentation_format: Some(vec![MarkupKind::Markdown]),
+                        parameter_information: Some(ClientSignatureParameterInformationOptions {
+                            label_offset_support: Some(true),
+                        }),
+                        active_parameter_support: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             window: Some(WindowClientCapabilities {
@@ -1273,7 +1329,10 @@ fn initialize_params(config: &Config) -> InitializeParams {
                 }),
                 ..Default::default()
             }),
-            experimental: Some(json!({ "serverStatusNotification": true })),
+            experimental: Some(json!({
+                "serverStatusNotification": true,
+                "commands": { "commands": [completion::PARAMETER_HINTS] },
+            })),
             ..Default::default()
         },
         workspace_folders_initialize_params: WorkspaceFoldersInitializeParams {
@@ -1503,16 +1562,17 @@ impl LanguageService for Server {
             text_document_position_params: position,
             work_done_progress_params: Default::default(),
         };
-        let convert = move |hover: Option<Hover>, texts: &questions::Texts| {
+        let convert = |hover: Option<Hover>, texts: &questions::Texts| {
             let value = hover.map(|hover| Documentation {
-                range: (hover.range).map_or(offset..offset, |range| texts.asked(range)),
+                range: (hover.range).map_or(texts.offset..texts.offset, |range| texts.asked(range)),
                 markdown: hover.contents.value.into(),
             });
-            questions::Converted {
+            Ok(questions::Converted {
                 count: value.is_some().into(),
                 value,
                 dropped: 0,
-            }
+                complete: true,
+            })
         };
         let hover = "textDocument/hover";
         questions::ask(&self.inner, path, snapshot, offset, hover, params, convert)
@@ -1587,6 +1647,102 @@ impl LanguageService for Server {
             highlight,
             params,
             questions::highlights,
+        )
+    }
+
+    fn completion(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+        trigger: Trigger,
+    ) -> Ask<Vec<CompletionItem>> {
+        let triggers = (self.inner.lock().live.as_ref()).is_some_and(|live| match trigger {
+            Trigger::Typed(c) => live.triggers.contains(&c),
+            _ => false,
+        });
+        let context = match trigger {
+            Trigger::Typed(c) if triggers => CompletionContext {
+                trigger_kind: CompletionTriggerKind::TriggerCharacter,
+                trigger_character: Some(c.into()),
+            },
+            Trigger::Again => CompletionContext {
+                trigger_kind: CompletionTriggerKind::TriggerForIncompleteCompletions,
+                trigger_character: None,
+            },
+            _ => CompletionContext {
+                trigger_kind: CompletionTriggerKind::Invoked,
+                trigger_character: None,
+            },
+        };
+        let params = move |position| CompletionParams {
+            context: Some(context.clone()),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            text_document_position_params: position,
+        };
+        let method = "textDocument/completion";
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            offset,
+            method,
+            params,
+            completion::items,
+        )
+    }
+
+    fn resolve(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        token: &Token,
+    ) -> Ask<Vec<(Range<usize>, String)>> {
+        let Some(resolvable) = token.0.downcast_ref::<completion::Resolvable>() else {
+            return future::ready(Err(Unavailable::NotSupported)).boxed();
+        };
+        let generation = self.inner.lock().live.as_ref().map(|live| live.generation);
+        if generation != Some(resolvable.generation) || resolvable.version != snapshot.version() {
+            return future::ready(Err(Unavailable::Outdated)).boxed();
+        }
+        let item = resolvable.item.clone();
+        let main = resolvable.main.clone();
+        let convert =
+            move |answer, texts: &questions::Texts| completion::resolved(answer, &main, texts);
+        // The item holds its position, so the offset of the question does not matter.
+        let method = "completionItem/resolve";
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            0,
+            method,
+            move |_| item.clone(),
+            convert,
+        )
+    }
+
+    fn parameter_info(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Option<Signature>> {
+        let params = |position| SignatureHelpParams {
+            context: None,
+            work_done_progress_params: Default::default(),
+            text_document_position_params: position,
+        };
+        let method = "textDocument/signatureHelp";
+        questions::ask(
+            &self.inner,
+            path,
+            snapshot,
+            offset,
+            method,
+            params,
+            completion::signature,
         )
     }
 

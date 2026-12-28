@@ -18,8 +18,9 @@ use gpui_kit::{
 
 use verstack_editor::actions::{QuickDocumentation, TextEnd};
 use verstack_language::{
-    Access, Ask, Can, Diagnostics, Documentation, Edited, End, LanguageService, Message, Origin,
-    Place, Question, State, Status, Targets, Unavailable,
+    Access, Ask, Can, CompletionItem, Diagnostics, Documentation, Edited, End, LanguageService,
+    Message, Origin, Place, Question, Signature, State, Status, Targets, Token, Trigger,
+    Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -413,6 +414,15 @@ impl LanguageService for Fake {
         _: &Snapshot,
         _: usize,
     ) -> Ask<Vec<(Range<usize>, Access)>> {
+        not_supported()
+    }
+    fn completion(&self, _: &Path, _: &Snapshot, _: usize, _: Trigger) -> Ask<Vec<CompletionItem>> {
+        not_supported()
+    }
+    fn resolve(&self, _: &Path, _: &Snapshot, _: &Token) -> Ask<Vec<(Range<usize>, String)>> {
+        not_supported()
+    }
+    fn parameter_info(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Signature>> {
         not_supported()
     }
     fn open(&self, path: &Path, snapshot: &Snapshot, _: &Snapshot) {
