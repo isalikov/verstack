@@ -170,8 +170,12 @@ fn sections(text: &str, items: &[Item], ran: &[&'static str]) -> Vec<Section<usi
                 });
             }
             let starts_whole = whole.way(item.name).is_some_and(|way| way <= Way::Prefix);
+            let in_name = terms.iter().all(|term| term.way(item.name).is_some());
             let ran = ran_at(item).unwrap_or(usize::MAX);
-            Some(((item.grey, !starts_whole, worst, ran, item.name), ix))
+            Some((
+                (item.grey, !starts_whole, !in_name, worst, ran, item.name),
+                ix,
+            ))
         })
         .collect();
     found.sort();

@@ -1643,6 +1643,15 @@ impl Render for Workspace {
                     |this, _: &PreviousSplitter, window, cx| this.select_split(-1, window, cx),
                 ))
             })
+            // With one split the two actions above have no handler, and GPUI gives the key to the input system of
+            // macOS. Its key bindings have no command for ⇧⌥⇥, so a typed character is possible. Only keys that no
+            // handler took come here.
+            .on_key_down(|event, _, cx| {
+                let keys = &event.keystroke;
+                if keys.key == "tab" && keys.modifiers.alt && !keys.modifiers.control {
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 close::close_window(this, Ending::Window, window, cx);
             }))
