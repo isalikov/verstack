@@ -8,6 +8,8 @@ use gpui_kit::{
 };
 
 use super::{CloseTab, CloseWindow, SplitRight, Start, Workspace, close};
+use crate::services::{Paths, READ_TIME, Rust, Trust, TrustProject};
+use crate::trust;
 
 /// A window with the file at `path`, after the open.
 fn window(path: &Path) -> (TestAppContext, Entity<Workspace>, WindowHandle<base::Root>) {
@@ -340,4 +342,151 @@ fn escape_waits_for_the_write_of_new() {
         names.collect::<Vec<_>>()
     });
     assert_eq!(tabs, ["b.rs"]);
+}
+
+/// Section 6 of `docs/specs/language-server.md`. Mistakes: the trust question shows while another question is open,
+/// and a window shows only one; a Return typed for the editor as the question shows trusts the project; Safe Mode
+/// writes the trust file or goes on to the server; Trust Project… does not ask again; "Trust All" trusts the project
+/// and not its parent.
+#[test]
+fn the_trust_question_waits_for_its_turn_and_trusts_the_chosen_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().canonicalize().unwrap();
+    let project = parent.join("p");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
+    let support = parent.join("support");
+
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    app.update(|cx| {
+        cx.set_global(Paths {
+            support: support.clone(),
+            logs: parent.join("logs"),
+        })
+    });
+    let window = app.add_window(move |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(Start::Path(project), window, cx));
+        base::Root::new(workspace, window, cx)
+    });
+    let workspace = window
+        .read_with(&app, |root, _| root.view().clone().downcast::<Workspace>())
+        .unwrap()
+        .unwrap();
+    // Another question has the turn.
+    let turn = workspace.read_with(&app, |workspace, _| workspace.questions.try_turn());
+    app.run_until_parked();
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    let rust = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            match workspace.services.as_ref().unwrap().read(cx).rust() {
+                Rust::None => "none",
+                Rust::SafeMode => "safe mode",
+                Rust::Starting => "starting",
+                Rust::Running { .. } => "running",
+            }
+        })
+    };
+    assert_eq!(rust(cx), "safe mode");
+    assert!(!cx.has_pending_prompt());
+    drop(turn);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+
+    cx.simulate_prompt_answer("Trust Project");
+    cx.run_until_parked();
+    assert_eq!(rust(cx), "safe mode");
+    assert!(cx.has_pending_prompt(), "a too early answer asks again");
+
+    cx.executor().advance_clock(READ_TIME);
+    cx.simulate_prompt_answer("Safe Mode");
+    cx.run_until_parked();
+    assert_eq!(rust(cx), "safe mode");
+    assert!(!trust::file(&support).exists());
+
+    cx.dispatch_action(TrustProject);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.executor().advance_clock(READ_TIME);
+    cx.simulate_prompt_answer("Safe Mode");
+    cx.run_until_parked();
+
+    // Trust All in the popup of the status bar.
+    workspace.update(cx, |workspace, cx| {
+        let services = workspace.services.as_ref().unwrap();
+        services.update(cx, |services, cx| services.ask(Trust::Parent, cx))
+    });
+    cx.run_until_parked();
+    let question = cx.pending_prompt().map(|(text, _)| text);
+    let expected = format!("Trust all projects in “{}”?", parent.display());
+    assert_eq!(question, Some(expected));
+    cx.executor().advance_clock(READ_TIME);
+    cx.simulate_prompt_answer("Trust All");
+    cx.run_until_parked();
+    assert_eq!(rust(cx), "starting");
+    let trusted = fs::read_to_string(trust::file(&support)).unwrap();
+    assert_eq!(trusted, format!("{}\n", parent.display()));
+}
+
+/// ⌘Q while the trust question is open, with a change that Verstack cannot save. Mistakes: Q3 shows while the trust
+/// question is open, and a window shows only one; Q3 does not come after the answer, so the quit hangs; the quit
+/// writes the file or leaves the window.
+#[test]
+fn a_quit_waits_for_the_trust_question_and_then_asks_about_lost_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().canonicalize().unwrap();
+    let project = parent.join("p");
+    let folder = project.join("ro");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
+    let note = folder.join("note.txt");
+    fs::write(&note, "n\n").unwrap();
+
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    app.update(|cx| {
+        cx.set_global(Paths {
+            support: parent.join("support"),
+            logs: parent.join("logs"),
+        })
+    });
+    let window = app.add_window(move |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(Start::Path(project), window, cx));
+        base::Root::new(workspace, window, cx)
+    });
+    let workspace = window
+        .read_with(&app, |root, _| root.view().clone().downcast::<Workspace>())
+        .unwrap()
+        .unwrap();
+    app.run_until_parked();
+    let cx = &mut VisualTestContext::from_window(window.into(), &app);
+    let question = |cx: &mut VisualTestContext| cx.pending_prompt().map(|(text, _)| text);
+    assert_eq!(question(cx).as_deref(), Some("Trust the project “p”?"));
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open(note.clone(), true, false, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input("z");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    cx.update(|_, cx| close::quit(cx));
+    cx.run_until_parked();
+    assert_eq!(question(cx).as_deref(), Some("Trust the project “p”?"));
+
+    cx.executor().advance_clock(READ_TIME);
+    cx.simulate_prompt_answer("Safe Mode");
+    assert!(
+        !cx.has_pending_prompt(),
+        "Q3 showed during the trust question"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        question(cx).as_deref(),
+        Some("Quit Verstack and lose changes in 1 file?")
+    );
+    cx.simulate_prompt_answer("Quit and Lose Changes");
+    cx.run_until_parked();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(app.windows().is_empty());
+    assert_eq!(fs::read(&note).unwrap(), b"n\n");
 }

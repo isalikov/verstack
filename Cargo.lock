@@ -7653,6 +7653,8 @@ dependencies = [
  "objc2 0.6.5",
  "tempfile",
  "verstack-editor",
+ "verstack-language",
+ "verstack-lsp",
  "verstack-project",
  "verstack-syntax",
  "verstack-text",

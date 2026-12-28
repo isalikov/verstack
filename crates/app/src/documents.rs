@@ -6,14 +6,18 @@
 //! a save compares the disk state itself, and a file that changes all the time does not hold it (rule 12).
 
 use std::{
+    cell::RefCell,
     fmt, io, mem,
     path::{Path, PathBuf},
+    rc::Rc,
     slice,
+    sync::Arc,
 };
 
 use futures::channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use verstack_editor::Buffer;
+use verstack_language::{Edited, LanguageService, Languages};
 use verstack_project::{self as project, DiskState, DiskStatus, Format, ReadError, WriteError};
 use verstack_syntax::Language;
 use verstack_text::{Document, Edit, Snapshot};
@@ -22,6 +26,9 @@ use verstack_text::{Document, Edit, Snapshot};
 #[derive(Default)]
 pub struct Documents {
     files: Vec<Entity<OpenFile>>,
+    /// The language services of the window. Each gets each open file by its real path, except a file that is
+    /// deleted on disk (section 4 of `docs/specs/language-server.md`).
+    languages: Rc<RefCell<Languages>>,
 }
 
 /// One open file. The entity notifies when its [`FileState`] changes.
@@ -47,7 +54,9 @@ pub struct OpenFile {
     modified: bool,
     /// A close started, and no open gave the file since. Only then a close or a discard removes the file.
     closing: bool,
+    languages: Rc<RefCell<Languages>>,
     _buffer: Subscription,
+    _edits: Subscription,
 }
 
 /// What the tab mark and the banner show.
@@ -199,9 +208,15 @@ impl Documents {
                     buffer.set_read_only(!may_write, cx);
                     buffer
                 });
+                let languages = this.languages.clone();
                 let open = cx.new(|cx| OpenFile {
                     path,
                     real,
+                    _edits: cx.subscribe(&buffer, |this: &mut OpenFile, _, edited: &Edited, _| {
+                        if this.disk != Disk::Deleted {
+                            this.tell(|service, path| service.edit(path, edited));
+                        }
+                    }),
                     _buffer: cx.observe(&buffer, |this: &mut OpenFile, buffer, cx| {
                         let modified = buffer.read(cx).is_modified();
                         // A check waits while a composition runs, and goes on when it ends.
@@ -230,9 +245,12 @@ impl Documents {
                     saving: Vec::new(),
                     modified: false,
                     closing: false,
+                    languages,
                 });
                 // A change after the read had no file to report to.
                 open.update(cx, |open, cx| {
+                    let snapshot = open.buffer.read(cx).snapshot();
+                    open.tell(|service, path| service.open(path, &snapshot));
                     open.wanted.check = true;
                     open.run(cx);
                 });
@@ -339,7 +357,7 @@ impl Documents {
         if let Some(reason) = file.read(cx).unsaved(cx) {
             return Err(reason);
         }
-        self.files.retain(|open| open != file);
+        self.remove(file, cx);
         Ok(true)
     }
 
@@ -349,8 +367,27 @@ impl Documents {
         if !file.read(cx).closing {
             return false;
         }
-        self.files.retain(|open| open != file);
+        self.remove(file, cx);
         true
+    }
+
+    fn remove(&mut self, file: &Entity<OpenFile>, cx: &App) {
+        self.files.retain(|open| open != file);
+        let file = file.read(cx);
+        if file.disk != Disk::Deleted {
+            file.tell(|service, path| service.close(path));
+        }
+    }
+
+    /// Adds a service and gives it the files that are open now.
+    pub fn add_service(&mut self, service: Arc<dyn LanguageService>, cx: &App) {
+        for file in &self.files {
+            let file = file.read(cx);
+            if file.disk != Disk::Deleted && service.handles(&file.real) {
+                service.open(&file.real, &file.buffer.read(cx).snapshot());
+            }
+        }
+        self.languages.borrow_mut().add(service);
     }
 }
 
@@ -366,6 +403,17 @@ impl OpenFile {
 
     pub fn buffer(&self) -> &Entity<Buffer> {
         &self.buffer
+    }
+
+    /// The path with links resolved: the one that language services know.
+    pub fn real(&self) -> &Path {
+        &self.real
+    }
+
+    fn tell(&self, call: impl Fn(&dyn LanguageService, &Path)) {
+        for service in self.languages.borrow().of(&self.real) {
+            call(service.as_ref(), &self.real);
+        }
     }
 
     pub fn state(&self, cx: &App) -> FileState {
@@ -499,6 +547,8 @@ impl OpenFile {
     }
 
     fn finish(&mut self, done: Done, cx: &mut Context<Self>) {
+        let deleted = self.disk == Disk::Deleted;
+        let mut saved = None;
         match done {
             Done::Checked {
                 found,
@@ -553,9 +603,24 @@ impl OpenFile {
                     // Text typed during the write stays unsaved.
                     self.buffer
                         .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
+                    saved = Some(snapshot);
                 }
                 Err(error) => self.save_error = Some(reason(&error).into()),
             },
+        }
+        // Cases 5 and 6: the services forget a deleted file, and get it again with the current text when a file comes
+        // back at the path.
+        match (deleted, self.disk == Disk::Deleted) {
+            (false, true) => self.tell(|service, path| service.close(path)),
+            (true, false) => {
+                let snapshot = self.buffer.read(cx).snapshot();
+                self.tell(|service, path| service.open(path, &snapshot));
+            }
+            _ => {}
+        }
+        // After the open above: Save Again brings a deleted file back.
+        if let Some(snapshot) = saved {
+            self.tell(|service, path| service.saved(path, &snapshot));
         }
         // The callers of a save learn the state after it.
         self.saving.clear();

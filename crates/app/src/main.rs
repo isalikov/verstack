@@ -4,10 +4,13 @@ mod keymap;
 mod layout;
 mod macos;
 mod new_file;
+mod services;
 mod split;
+mod status_bar;
 mod tab;
 mod tool_window;
 mod tree;
+mod trust;
 mod workspace;
 
 use std::borrow::Cow;
@@ -40,8 +43,30 @@ fn main() {
     // Warnings and errors by default; RUST_LOG gives more.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let start = Start::from_args(std::env::args_os().skip(1));
+    let launcher = verstack_lsp::Launcher::new();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        // Notifications at the bottom stay above the status bar.
+        gpui_kit::component::Theme::global_mut(cx)
+            .notification
+            .margins
+            .bottom = px(48.);
+        cx.set_global(services::Launch(launcher));
+        match services::Paths::of_home() {
+            Some(paths) => cx.set_global(paths),
+            None => log::warn!(
+                "HOME is not set, so Verstack keeps no trusted projects and starts no language server."
+            ),
+        }
+        // Verstack quits: the servers of closed windows get the rest of 200 ms.
+        cx.on_app_quit(|cx| {
+            cx.global::<services::Launch>().0.end_runs();
+            let endings = futures::future::join_all(services::take_endings(cx));
+            async move {
+                endings.await;
+            }
+        })
+        .detach();
 
         // The windows close one after another, and each asks about its unsaved text. Verstack
         // quits when the last window closes.
@@ -50,9 +75,15 @@ fn main() {
         macos::take_quit_event(close::quit, cx);
         keymap::init(cx);
 
+        // The window is gone at once. Verstack quits after the ends of its servers.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                let endings = futures::future::join_all(services::take_endings(cx));
+                cx.spawn(async move |cx| {
+                    endings.await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
             }
         })
         .detach();

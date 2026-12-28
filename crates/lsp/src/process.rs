@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -24,6 +24,8 @@ const PIPES_AFTER_END: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 pub struct Launcher {
     jobs: mpsc::Sender<Job>,
+    /// The programs of [`run`] that run now.
+    runs: Arc<Mutex<Vec<Pid>>>,
 }
 
 type Job = (Command, mpsc::SyncSender<io::Result<Child>>);
@@ -44,7 +46,23 @@ impl Launcher {
                 }
             })
             .expect("a thread for the launcher");
-        Self { jobs }
+        Self {
+            jobs,
+            runs: Arc::default(),
+        }
+    }
+
+    /// Kills the groups of the programs of [`run`] that still run. Call it when Verstack quits: the threads that
+    /// would kill them at their timeout end with Verstack, and a login shell that reads its files would stay.
+    pub fn end_runs(&self) {
+        for &pid in self.runs().iter() {
+            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+
+    fn runs(&self) -> MutexGuard<'_, Vec<Pid>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts the command on the thread of the launcher, in a new session.
@@ -130,13 +148,21 @@ pub(crate) fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = launcher.spawn(command)?;
+    let pid = Pid::from_child(&child);
+    launcher.runs().push(pid);
+    // The id leaves the list before the reap: after the reap, another process can take it.
+    let reap = |process: Process| {
+        let mut runs = launcher.runs();
+        runs.retain(|&run| run != pid);
+        process.kill()
+    };
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let process = Process::new(child);
     let deadline = Instant::now() + timeout;
     while !process.ended() {
         if Instant::now() >= deadline {
-            process.kill();
+            reap(process);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the program did not end in time",
@@ -144,9 +170,7 @@ pub(crate) fn run(
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let status = process
-        .kill()
-        .ok_or_else(|| io::Error::other("cannot reap the program"))?;
+    let status = reap(process).ok_or_else(|| io::Error::other("cannot reap the program"))?;
     let deadline = deadline.min(Instant::now() + PIPES_AFTER_END);
     Ok(Output {
         status,
@@ -213,5 +237,52 @@ mod tests {
         }
         assert!(daemon.is_some(), "the output is {text:?}");
         assert!(took < Duration::from_secs(2), "the run took {took:?}");
+    }
+
+    /// The mistake: a quit leaves a login shell and its children, because the thread that waits for the shell
+    /// ends with Verstack.
+    #[test]
+    fn the_end_of_runs_kills_the_groups_that_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = dir.path().join("ids");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!("sleep 10 & echo $$ $! > '{}'; wait", ids.display()));
+        let launcher = Launcher::new();
+        let waiting = {
+            let launcher = launcher.clone();
+            thread::spawn(move || run(&launcher, command, Duration::from_secs(10)))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let [shell, sleep] = loop {
+            let ids: Vec<Pid> = std::fs::read_to_string(&ids)
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|id| Pid::from_raw(id.parse().ok()?))
+                .collect();
+            if let [shell, sleep] = ids[..] {
+                break [shell, sleep];
+            }
+            assert!(Instant::now() < deadline, "the shell did not start");
+            thread::sleep(Duration::from_millis(5));
+        };
+        // Also a failed test leaves no process.
+        struct Kill(Pid);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = kill_process_group(self.0, Signal::KILL);
+            }
+        }
+        let _kill = Kill(shell);
+
+        launcher.end_runs();
+        assert!(waiting.join().unwrap().is_ok());
+        // The sleep goes to launchd, which reaps it soon.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while rustix::process::test_kill_process(sleep).is_ok() {
+            assert!(Instant::now() < deadline, "the child of the shell is left");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

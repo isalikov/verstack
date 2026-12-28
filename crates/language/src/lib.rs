@@ -192,10 +192,6 @@ impl Languages {
         self.services.push(service);
     }
 
-    pub fn all(&self) -> &[Arc<dyn LanguageService>] {
-        &self.services
-    }
-
     /// The services for a file, the first one first.
     pub fn of<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Arc<dyn LanguageService>> {
         self.services

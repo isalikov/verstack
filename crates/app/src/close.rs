@@ -279,10 +279,10 @@ async fn ask_window(
             .update(cx, |documents, cx| documents.save_all(cx))
             .await;
         let step = this
-            .update_in(cx, |_, window, cx| {
+            .update_in(cx, |this, window, cx| {
                 let shown = state(documents, cx);
                 if shown.is_empty() {
-                    window.remove_window();
+                    this.remove_window(ending, window, cx);
                     return Step::Closed;
                 }
                 if shown
@@ -323,7 +323,7 @@ async fn ask_window(
                 if state(documents, cx) != shown {
                     return None;
                 }
-                window.remove_window();
+                this.remove_window(ending, window, cx);
                 Some(true)
             })
             .ok()?;

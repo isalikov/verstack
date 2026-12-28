@@ -5,6 +5,7 @@ use gpui_kit::*;
 use verstack_editor::actions as editor;
 
 use crate::new_file;
+use crate::services::{CompareTextWithRustAnalyzer, TrustProject};
 use crate::tool_window::{self, KEY_CONTEXT as TREE};
 use crate::workspace::{
     ActivateProjectToolWindow, CloseTab, CloseWindow, FocusEditor, HideActiveToolWindow,
@@ -29,6 +30,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f12", JumpToLastToolWindow, None),
         KeyBinding::new("alt-f1", SelectIn, None),
         KeyBinding::new("alt-cmd-y", ReloadAllFromDisk, None),
+        // Hidden: no menu shows it. A check for a desync with the server.
+        KeyBinding::new("ctrl-alt-shift-r", CompareTextWithRustAnalyzer, None),
     ]);
     bind_tree_keys(cx);
     bind_new_keys(cx);
@@ -42,6 +45,8 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Save All", SaveAll),
             MenuItem::action("Reload All from Disk", ReloadAllFromDisk),
+            MenuItem::separator(),
+            MenuItem::action("Trust Project…", TrustProject),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),

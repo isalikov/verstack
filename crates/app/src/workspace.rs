@@ -26,7 +26,9 @@ use crate::close::{self, Ending, Questions};
 use crate::documents::{Documents, OpenFile, Reason, Unsaved, reason};
 use crate::layout::{Layout, Node, Side, SplitId};
 use crate::new_file::{self, Kind};
+use crate::services::{CompareTextWithRustAnalyzer, Services, ShowLog, Trust, TrustProject};
 use crate::split::{self, Drop};
+use crate::status_bar;
 use crate::tab::{self, Tab};
 use crate::tool_window::{self, ToolWindow};
 
@@ -109,6 +111,8 @@ pub struct Workspace {
     tab_subscriptions: HashMap<EntityId, Vec<Subscription>>,
     /// The files that show message N1 now.
     cannot_save: HashSet<EntityId>,
+    /// The language services of the project. `None` without a project.
+    services: Option<Entity<Services>>,
     /// Holds the watcher of the project folder.
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -173,6 +177,7 @@ impl Workspace {
             drop: None,
             tab_subscriptions: HashMap::new(),
             cannot_save: HashSet::new(),
+            services: None,
             _watch: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -208,6 +213,14 @@ impl Workspace {
                             .focus_handle()
                             .clone()
                             .focus(window, cx);
+                        let (documents, questions) =
+                            (this.documents.clone(), this.questions.clone());
+                        let services = cx.new(|cx| {
+                            Services::new(root.clone(), documents, questions, window, cx)
+                        });
+                        this._subscriptions
+                            .push(cx.observe(&services, |_, _, cx| cx.notify()));
+                        this.services = Some(services);
                         this.root = Some((root, None));
                         this.watch(cx);
                     }
@@ -344,11 +357,56 @@ impl Workspace {
         if let Some(tool_window) = &self.tool_window {
             tool_window.update(cx, |tool_window, cx| tool_window.changed(&change, cx));
         }
+        if let Some(services) = &self.services {
+            services.update(cx, |services, cx| services.changed(&change, cx));
+        }
         self.documents
             .update(cx, |documents, cx| documents.changed(change, cx));
         if everything {
             self.check_root(cx);
         }
+    }
+
+    /// Removes the window after the check of close.rs, in the same update, then ends the language services. The
+    /// window is gone at once; Verstack quits after the ends.
+    pub fn remove_window(&mut self, ending: Ending, window: &mut Window, cx: &mut Context<Self>) {
+        window.remove_window();
+        if let Some(services) = &self.services {
+            services.update(cx, |services, cx| services.end(ending, cx));
+        }
+    }
+
+    /// Show Log: the log of rust-analyzer in a tab.
+    fn show_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.as_ref().map(|services| services.read(cx));
+        if let Some(server) = services.and_then(|services| services.server()) {
+            let log = server.log_path().to_path_buf();
+            self.open(log, true, false, window, cx);
+        }
+    }
+
+    /// Trust Project… in the File menu asks the question again in Safe Mode.
+    fn trust_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(services) = &self.services {
+            services.update(cx, |services, cx| services.ask(Trust::Project, cx));
+        }
+    }
+
+    /// Compare Text with rust-analyzer, for the document of the active tab.
+    fn compare_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(services), Some(file)) = (
+            self.services.clone(),
+            self.active().and_then(|tab| tab.read(cx).file().cloned()),
+        ) else {
+            return;
+        };
+        let (path, buffer) = {
+            let file = file.read(cx);
+            (file.real().to_path_buf(), file.buffer().clone())
+        };
+        services.update(cx, |services, cx| {
+            services.compare(path, buffer, window, cx)
+        });
     }
 
     /// The watcher reports a change of the project folder itself as `Change::Everything`. If the
@@ -1255,7 +1313,14 @@ impl Render for Workspace {
             // ⌥⌘Y (5.2): the same work as a report of the watcher that lost events.
             .on_action(cx.listener(|this, _: &ReloadAllFromDisk, _, cx| {
                 this.changed(Change::Everything, cx)
-            }));
+            }))
+            .on_action(cx.listener(|this, _: &ShowLog, window, cx| this.show_log(window, cx)))
+            .on_action(cx.listener(|this, _: &TrustProject, _, cx| this.trust_project(cx)))
+            .on_action(
+                cx.listener(|this, _: &CompareTextWithRustAnalyzer, window, cx| {
+                    this.compare_text(window, cx)
+                }),
+            );
         if let Some(notice) = &self.notice {
             return root.child(
                 Empty::new()
@@ -1266,17 +1331,22 @@ impl Render for Workspace {
         let Some(tool_window) = &self.tool_window else {
             return root;
         };
+        let status_bar =
+            (self.services.as_ref()).and_then(|services| status_bar::render(services, cx));
         root.child(
-            h_resizable("workspace")
-                .child(
-                    resizable_panel()
-                        .size(px(280.))
-                        .fixed()
-                        .visible(self.tool_window_shown)
-                        .child(tool_window.clone()),
-                )
-                .child(resizable_panel().child(self.render_editor_area(cx))),
+            div().flex_1().min_h_0().child(
+                h_resizable("workspace")
+                    .child(
+                        resizable_panel()
+                            .size(px(280.))
+                            .fixed()
+                            .visible(self.tool_window_shown)
+                            .child(tool_window.clone()),
+                    )
+                    .child(resizable_panel().child(self.render_editor_area(cx))),
+            ),
         )
+        .children(status_bar)
     }
 }
 
