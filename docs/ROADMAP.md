@@ -8,7 +8,8 @@
 
 What the next session must know:
 
-- The specifications are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
+- Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts: search and fast large edits in `text`; brackets, context and indent in `syntax`; the commands in `editor`; Find and Replace in `editor` and `app`.
+- The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
 - `rust-toolchain.toml` installs rust-analyzer. In a project without this component, the program `rust-analyzer` in the path is only a link of rustup, and it fails.
