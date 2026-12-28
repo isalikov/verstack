@@ -784,8 +784,8 @@ impl Editor {
         };
         match frame.shape(line) {
             Some(shape) if frame.snapshot.version() == snapshot.version() => f(shape, columns),
-            _ => f(
-                &LineShape::new(
+            _ => {
+                let mut shape = LineShape::new(
                     snapshot,
                     columns,
                     line,
@@ -793,9 +793,10 @@ impl Editor {
                     &[],
                     &self.style,
                     window,
-                ),
-                columns,
-            ),
+                );
+                shape.snap_to_grid(frame.cell);
+                f(&shape, columns)
+            }
         }
     }
 

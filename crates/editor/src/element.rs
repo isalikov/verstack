@@ -93,8 +93,8 @@ impl LineShape {
     }
 
     /// On a long line, puts each cluster at its cell. The shaper gives some clusters, such as emoji, a width that is
-    /// not a whole number of cells, and without this the error grows along the line.
-    fn snap_to_grid(&mut self, cell: Pixels) {
+    /// not a whole number of cells, and without this the error grows along the line. [`Self::x`] needs it.
+    pub fn snap_to_grid(&mut self, cell: Pixels) {
         let Some(start) = self.grid else {
             return;
         };
@@ -140,9 +140,13 @@ impl LineShape {
         *self.shaped = Arc::new(layout);
     }
 
-    /// The x of `offset` from the start of the line.
+    /// The x of `offset` from the start of the line. On a long line, an offset in the shaped part does not need a
+    /// walk along the line: the clusters of the part are at their cells.
     pub fn x(&self, offset: usize, snapshot: &Snapshot, columns: &Columns, cell: Pixels) -> Pixels {
         match self.grid {
+            Some(start) if self.range.contains(&offset) || offset == self.range.end => {
+                cell * start as f32 + self.shaped.x_for_index(self.display(offset))
+            }
             Some(_) => cell * columns.column(snapshot, offset) as f32,
             None => self.shaped.x_for_index(self.display(offset)),
         }
@@ -488,7 +492,8 @@ fn layout(
 
     let view_width = text_bounds.size.width;
     if editor.autoscroll {
-        let shape = LineShape::new(&snapshot, columns, primary_line, 0..0, &[], style, window);
+        let mut shape = LineShape::new(&snapshot, columns, primary_line, 0..0, &[], style, window);
+        shape.snap_to_grid(cell);
         let x = shape.x(primary.caret, &snapshot, columns, cell);
         let margin = cell * MARGIN_COLUMNS;
         let left = px(editor.scroll.left);
@@ -572,6 +577,28 @@ fn layout(
 
     let visible_range =
         snapshot.line_range(lines.start).start..snapshot.line_range(lines.end - 1).end;
+    // The text that the frame shapes: whole short lines, next ones together, and the shaped part of each long line.
+    // Marks outside it are not on the screen, and on a long line each position outside it costs a walk along the
+    // line.
+    let mut shown: Vec<Range<usize>> = Vec::new();
+    for shape in &frame.lines {
+        match shown.last_mut() {
+            Some(last) if last.end + 1 == shape.range.start => last.end = shape.range.end,
+            _ => shown.push(shape.range.clone()),
+        }
+    }
+    // The shape of the line at `offset`, if the offset is in its shaped part.
+    let shown_at = |offset: usize| {
+        if offset < visible_range.start || offset > visible_range.end {
+            return None;
+        }
+        let shape = frame
+            .shape(snapshot.point(offset).line)
+            .expect("a visible line");
+        (shape.range.start..=shape.range.end)
+            .contains(&offset)
+            .then_some(shape)
+    };
     // The bounds of `start..end` on each visible line, with the height of the line.
     let parts = |start: usize, end: usize| {
         let mut parts = Vec::new();
@@ -582,7 +609,10 @@ fn layout(
         let to = snapshot.point(end.min(visible_range.end)).line;
         for shape in &frame.lines[from - first_line..=to - first_line] {
             let line = snapshot.line_range(shape.line);
-            let (a, b) = (start.max(line.start), end.min(line.end));
+            let (a, b) = (start.max(shape.range.start), end.min(shape.range.end));
+            if a > b {
+                continue;
+            }
             let x0 = shape.x(a, &snapshot, columns, cell);
             let x1 = if end > line.end {
                 left + view_width
@@ -609,29 +639,19 @@ fn layout(
         if end < visible_range.start || start > visible_range.end {
             continue;
         }
-        if show_carets && visible_range.contains(&selection.caret)
-            || selection.caret == visible_range.end
-        {
-            let shape = frame
-                .shape(snapshot.point(selection.caret).line)
-                .expect("a visible line");
+        if show_carets && let Some(shape) = shown_at(selection.caret) {
             let x = frame.line_left() + shape.x(selection.caret, &snapshot, columns, cell);
-            if show_carets {
-                carets.push(Bounds::new(
-                    point(x, frame.line_top(shape.line)),
-                    size(px(CARET_WIDTH), line_height),
-                ));
-            }
+            carets.push(Bounds::new(
+                point(x, frame.line_top(shape.line)),
+                size(px(CARET_WIDTH), line_height),
+            ));
         }
         selections.extend(parts(start, end));
     }
 
     // A bar 2 px wide at an offset of a visible line, as for an empty match.
     let bar = |offset: usize| {
-        (visible_range.start <= offset && offset <= visible_range.end).then(|| {
-            let shape = frame
-                .shape(snapshot.point(offset).line)
-                .expect("a visible line");
+        shown_at(offset).map(|shape| {
             let x = frame.line_left() + shape.x(offset, &snapshot, columns, cell);
             Bounds::new(
                 point(x, frame.line_top(shape.line)),
@@ -646,7 +666,7 @@ fn layout(
             parts(range.start, range.end)
         }
     };
-    let (marks, ask) = editor.find_marks(visible_range.clone()).unzip();
+    let (marks, ask) = editor.find_marks(&shown).unzip();
     let mut find = FindMarks::default();
     if let Some(marks) = &marks {
         find.scope = marks
@@ -753,7 +773,7 @@ fn layout(
     let text_hitbox = window.insert_hitbox(text_bounds, HitboxBehavior::Normal);
     let frame = Rc::new(frame);
     editor.frame = Some(frame.clone());
-    editor.find_frame(ask.flatten(), &snapshot, cx);
+    editor.find_frame(ask.unwrap_or_default(), &snapshot, cx);
     Prepaint {
         hitbox,
         text_hitbox,

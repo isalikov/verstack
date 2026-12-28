@@ -4,7 +4,7 @@
 
 **Stage 1 is done.** On 2026-12-28 the owner tried `target/Verstack.app` and said that all works: Open…, a change and a save in this repository, typed Russian text and emoji, the clipboard, the questions about unsaved text, and the save when another program becomes active.
 
-**Stage 2, steps 1 and 2: in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary. The two steps do not depend on each other, so two engineers can write them at the same time.
+**Stage 2: steps 1 and 2 are done, step 3 is in work.** On 2026-12-28 the owner agreed with the steps of stage 2 and asked the lead to do them in order, without questions that are not necessary.
 
 What the next session must know:
 
@@ -21,7 +21,6 @@ What the next session must know:
 
 Known limits:
 
-- With the find bar open, a line of 100,000 characters with tens of thousands of matches takes seconds for each frame. The repair is in work.
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.
@@ -57,9 +56,9 @@ Steps:
 
 | Step | Result | State |
 |---|---|---|
-| 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | |
-| 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | |
-| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation | |
+| 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | done |
+| 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
+| 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation | in work |
 | 4 | Go to Declaration, Back and Forward, Find Usages | |
 | 5 | Completion, Parameter Info | |
 | 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |

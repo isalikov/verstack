@@ -32,7 +32,9 @@ const REPLACE_LIMIT: usize = 1_000_000;
 const SEED_LIMIT: usize = 1_000;
 /// ⌘⌃G selects at most this many occurrences: the carets of one view.
 const OCCURRENCES: usize = 1_000;
-/// The matches after the last kept one that a view asks for at a time.
+/// The matches after the last kept one that a view asks for in one range of text. A range is a part of the text that
+/// a frame shapes, and as much text again after it. Thus on a usual screen the limit stops only a pattern with
+/// matches of one character or less.
 const BEYOND_LIMIT: usize = 10_000;
 
 /// What goes into the find field when the bar opens.
@@ -94,7 +96,7 @@ pub(super) struct Session {
     running: Option<(Press, Job)>,
     presses: VecDeque<Press>,
     beyond: Option<Beyond>,
-    beyond_job: Option<(Range<usize>, Job)>,
+    beyond_job: Option<(Vec<Range<usize>>, Job)>,
     /// The count of the last Replace All, until the search text or the text of the file changes.
     replaced: Option<usize>,
 }
@@ -105,10 +107,12 @@ struct Found {
     more: bool,
 }
 
-/// Matches after the last kept one, in lines that the view shows.
+/// Matches after the last kept one, around the text that the view shows.
 struct Beyond {
     request: u64,
-    range: Range<usize>,
+    /// The searched ranges, sorted.
+    ranges: Vec<Range<usize>>,
+    /// Sorted, without repeats.
     matches: Vec<Range<usize>>,
 }
 
@@ -223,6 +227,28 @@ impl Session {
 /// `None` for an empty text.
 fn compile(query: &Query) -> Option<Result<Search, SearchError>> {
     (!query.text.is_empty()).then(|| Search::new(query))
+}
+
+/// The ranges of a sorted list of matches that touch `part`. An empty match at either edge of the part counts.
+fn in_part<'a, T>(
+    list: &'a [T],
+    range: fn(&T) -> &Range<usize>,
+    part: &Range<usize>,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let first = list.partition_point(|item| range(item).end < part.start);
+    let end = part.end;
+    list[first..]
+        .iter()
+        .map(range)
+        .take_while(move |found| found.start <= end)
+        .cloned()
+}
+
+/// Whether one of `ranges` contains `part`.
+fn covers(ranges: &[Range<usize>], part: &Range<usize>) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.start <= part.start && part.end <= range.end)
 }
 
 /// The index of `selected` in the sorted list, if it is exactly a match.
@@ -482,49 +508,34 @@ impl Editor {
         state
     }
 
-    /// The matches, the current match and the scope to draw in `visible`, and the range after the last kept match
-    /// that the view must ask the background for.
-    pub(crate) fn find_marks(
-        &self,
-        visible: Range<usize>,
-    ) -> Option<(Marks, Option<Range<usize>>)> {
+    /// The matches, the current match and the scope to draw in `shown`, the sorted ranges of text that the frame
+    /// shapes. Also the parts of `shown` after the last kept match that the view must ask the background for.
+    pub(crate) fn find_marks(&self, shown: &[Range<usize>]) -> Option<(Marks, Vec<Range<usize>>)> {
         let primary = range(self.selections.primary());
         let session = self.find.as_ref()?;
         let ranges = session.ranges();
-        // An empty match at either edge of the visible text counts.
-        let first = ranges.partition_point(|(range, _)| range.end < visible.start);
-        let mut matches: Vec<_> = ranges[first..]
-            .iter()
-            .map(|(range, _)| range.clone())
-            .take_while(|range| range.start <= visible.end)
-            .collect();
-        let after_list = session.found.as_ref().is_some_and(|found| found.more)
-            && ranges
-                .last()
-                .is_some_and(|(last, _)| last.end < visible.end);
-        let mut ask = None;
-        if after_list && session.current {
-            let from = ranges
-                .last()
-                .map_or(0, |(last, _)| last.end)
-                .max(visible.start);
-            match &session.beyond {
-                Some(beyond)
-                    if beyond.request == session.request
-                        && beyond.range.start <= from
-                        && visible.end <= beyond.range.end =>
-                {
-                    matches.extend(
-                        beyond
-                            .matches
-                            .iter()
-                            .filter(|range| {
-                                range.end >= visible.start && range.start <= visible.end
-                            })
-                            .cloned(),
-                    );
-                }
-                _ => ask = Some(from..visible.end),
+        let more = session.found.as_ref().is_some_and(|found| found.more);
+        let last_end = ranges.last().map(|(last, _)| last.end);
+        let beyond = session
+            .beyond
+            .as_ref()
+            .filter(|beyond| beyond.request == session.request);
+        let mut matches = Vec::new();
+        let mut ask = Vec::new();
+        for part in shown {
+            // An empty match at either edge of the part counts.
+            matches.extend(in_part(ranges, |(range, _)| range, part));
+            let Some(last_end) = last_end.filter(|&end| more && session.current && end < part.end)
+            else {
+                continue;
+            };
+            let after = last_end.max(part.start)..part.end;
+            match beyond {
+                Some(beyond) if covers(&beyond.ranges, &after) => matches.extend(
+                    in_part(&beyond.matches, |range| range, part)
+                        .filter(|range| range.start >= last_end),
+                ),
+                _ => ask.push(after),
             }
         }
         let current = Some(primary).filter(|primary| session.is_match(primary));
@@ -540,13 +551,13 @@ impl Editor {
     /// one that the frame needs.
     pub(crate) fn find_frame(
         &mut self,
-        ask: Option<Range<usize>>,
+        ask: Vec<Range<usize>>,
         snapshot: &Snapshot,
         cx: &mut Context<Self>,
     ) {
         self.search_now(cx);
-        if let Some(range) = ask {
-            self.ask_beyond(range, snapshot, cx);
+        if !ask.is_empty() {
+            self.ask_beyond(ask, snapshot, cx);
         }
     }
 
@@ -995,46 +1006,60 @@ impl Editor {
         cx.notify();
     }
 
-    /// Asks the background for the matches after the last kept one in `range` and one screen around it.
-    fn ask_beyond(&mut self, range: Range<usize>, snapshot: &Snapshot, cx: &mut Context<Self>) {
+    /// Asks the background for the matches after the last kept one in `parts`, sorted ranges of shown text, and in as
+    /// much text again after each part. The search starts at each part, so that the limit keeps the matches on the
+    /// screen.
+    fn ask_beyond(
+        &mut self,
+        parts: Vec<Range<usize>>,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = &mut self.find else {
             return;
         };
         let Some(Ok(search)) = &session.search else {
             return;
         };
-        if session
-            .beyond_job
-            .as_ref()
-            .is_some_and(|(asked, _)| asked.start <= range.start && range.end <= asked.end)
+        if let Some((asked, _)) = &session.beyond_job
+            && parts.iter().all(|part| covers(asked, part))
         {
             return;
         }
-        let (first, last) = (
-            snapshot.point(range.start).line,
-            snapshot.point(range.end).line,
-        );
-        let lines = last - first + 1;
-        let wide = range.start
-            ..snapshot
-                .line_range((last + lines).min(snapshot.line_count() - 1))
-                .end;
+        let mut asked: Vec<Range<usize>> = Vec::new();
+        for part in &parts {
+            let wide = part.start..(part.end + part.len()).min(snapshot.len());
+            match asked.last_mut() {
+                Some(last) if wide.start <= last.end => last.end = last.end.max(wide.end),
+                _ => asked.push(wide),
+            }
+        }
         let (search, scope) = (search.clone(), session.scope_in(snapshot));
         let (request, version, snapshot) = (session.request, snapshot.version(), snapshot.clone());
-        let asked = wide.clone();
+        let (ranges, kept) = (asked.clone(), asked.clone());
         let work = job(
             cx,
             move |stop| {
                 let text = snapshot.text(0..snapshot.len());
-                let mut matches = Vec::new();
-                let mut next = search.find_from(&text, scope.clone(), wide.start, stop);
-                while let Some(found) = next.filter(|found| found.start <= wide.end) {
-                    if matches.len() == BEYOND_LIMIT {
-                        break;
+                let mut matches: Vec<Range<usize>> = Vec::new();
+                for range in &ranges {
+                    let first = matches.len();
+                    // A match of the range before can go into this range.
+                    let mut next = match matches.last() {
+                        Some(last) if last.end >= range.start => {
+                            search.find_next(&text, last.end..scope.end, last.end, stop)
+                        }
+                        _ => search.find_from(&text, scope.clone(), range.start, stop),
+                    };
+                    while let Some(found) = next.filter(|found| found.start <= range.end) {
+                        if matches.len() - first == BEYOND_LIMIT {
+                            break;
+                        }
+                        // A search that starts at the end of a match finds the same next match as the whole
+                        // search.
+                        next = search.find_next(&text, found.end..scope.end, found.end, stop);
+                        matches.push(found);
                     }
-                    // A search that starts at the end of a match finds the same next match as the whole search.
-                    next = search.find_next(&text, found.end..scope.end, found.end, stop);
-                    matches.push(found);
                 }
                 (!stop.load(Ordering::Relaxed)).then_some(matches)
             },
@@ -1047,14 +1072,14 @@ impl Editor {
                     session.beyond_job = None;
                     session.beyond = Some(Beyond {
                         request,
-                        range: asked,
+                        ranges: asked,
                         matches,
                     });
                     cx.notify();
                 }
             },
         );
-        session.beyond_job = Some((range.start..wide.end, work));
+        session.beyond_job = Some((kept, work));
     }
 
     /// The search for ⌃G and ⌘⌃G: the one of the bar if it has a search text, else `query` in the whole text.
