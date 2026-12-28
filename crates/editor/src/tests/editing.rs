@@ -239,7 +239,8 @@ fn enter_closers_and_backspace_take_the_indent_from_the_tree() {
 
 /// Mistakes: a bracket pairs before a word, or not in a file without a tree; a quote pairs in a string, after a
 /// word, without a tree or in a file without a language; a lifetime gets a second `'` [O5105]; a string prefix
-/// stops a pair; a surround loses the selection; ⌫ in an empty pair leaves the closer [O14140]; the highlight takes
+/// stops a pair; a surround loses the selection; ⌫ in an empty pair leaves the closer [O14140]; a closer typed above
+/// an inserted one needs a tree, or two carets on that blank line give edits that overlap; the highlight takes
 /// a bracket in a string or without a tree, or the opener after the caret wins over the closer before it.
 #[test]
 fn pairs_follow_the_next_character_and_the_context() {
@@ -252,8 +253,24 @@ fn pairs_follow_the_next_character_and_the_context() {
     let (open, quote, apostrophe) = (typed('('), typed('"'), typed('\''));
     let backspace =
         |s: &Snapshot, code: Code, sel: &Selections| Some(commands::backspace(s, code, sel).0);
-    let (open, quote, apostrophe, backspace): (Command, Command, Command, Command) =
-        (&open, &quote, &apostrophe, &backspace);
+    // Each `}` counts as inserted by the view.
+    let close_inserted = |s: &Snapshot, code: Code, sel: &Selections| {
+        let mut remembered = Remembered::default();
+        remembered.add(
+            s.text(0..s.len())
+                .match_indices('}')
+                .map(|(at, _)| (0, at))
+                .collect(),
+        );
+        pairs::type_char(s, code, &remembered, sel, '}', None).map(|typed| typed.transaction)
+    };
+    let (open, quote, apostrophe, backspace, close_inserted): (
+        Command,
+        Command,
+        Command,
+        Command,
+        Command,
+    ) = (&open, &quote, &apostrophe, &backspace, &close_inserted);
     check(&[
         ("f‸", open, Tree::None, "f(‸)"),
         ("‸word", open, Tree::None, "(‸word"),
@@ -280,6 +297,8 @@ fn pairs_follow_the_next_character_and_the_context() {
         ("(‸)", backspace, Tree::None, "‸"),
         ("\"‸\"", backspace, Tree::None, "‸"),
         ("(‸)", backspace, Tree::Plain, "‸)"),
+        ("{\n    ‸\n}", close_inserted, Tree::None, "{\n}‸"),
+        ("{\n ‸ ‸\n}", close_inserted, Tree::None, "{\n }‸ }‸\n}"),
     ]);
     let matching = |text: &str, tree: Tree| {
         let (document, selections) = marked_with(text, CARET);
@@ -324,6 +343,7 @@ fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
         Compose(&'static str),
         Left,
         Right,
+        Enter,
     }
     use Key::*;
     let cases = [
@@ -344,6 +364,19 @@ fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
         ),
         ("‸", vec![Compose("(")], "(‸)", "‸"),
         ("x = ‸", vec![Compose("\"")], "x = \"‸", "x = ‸"),
+        // A person who types the closer after ⏎ gets one, and ⌘Z gives the blank line back.
+        (
+            "fn f() ‸",
+            vec![Type("{"), Enter, Type("}")],
+            "fn f() {\n}‸",
+            "fn f() {\n    ‸\n}",
+        ),
+        (
+            "fn f() ‸",
+            vec![Type("{"), Enter, Type("a"), Type("}")],
+            "fn f() {\n    a}‸\n}",
+            "fn f() {\n    ‸\n}",
+        ),
     ];
     for (text, keys, expected, undone) in cases {
         let mut app = TestAppContext::single();
@@ -352,6 +385,7 @@ fn typed_pairs_are_typed_over_and_undo_with_the_typing() {
             match key {
                 Left => cx.dispatch_action(actions::Left),
                 Right => cx.dispatch_action(actions::Right),
+                Enter => cx.dispatch_action(actions::Enter),
                 Type(text) => cx.update(|window, cx| {
                     editor.update(cx, |editor, cx| {
                         editor.replace_text_in_range(None, text, window, cx)
@@ -481,8 +515,11 @@ proptest! {
         let columns = Columns::default();
         let whole_line = Clip::read("    x();\n", Some("verstack-pieces 9L"));
         let plain = Clip::read("a\n  b\n", None);
+        // Each closer counts as inserted by the view, so that type over and a closer typed above one take part.
+        let mut remembered = Remembered::default();
+        remembered.add(text.match_indices([')', ']', '}', '"', '\'']).map(|(at, _)| (0, at)).collect());
         let run = |code: Code| {
-            let typed = |c| pairs::type_char(&snapshot, code, &Remembered::default(), &before, c, None)
+            let typed = |c| pairs::type_char(&snapshot, code, &remembered, &before, c, None)
                 .map(|typed| typed.transaction);
             match command {
             0 => comment::toggle(&snapshot, &columns, code, &before),

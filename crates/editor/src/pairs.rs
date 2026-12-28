@@ -94,6 +94,10 @@ pub(crate) fn type_char(
         } else {
             None
         };
+        let next = selections
+            .all()
+            .get(index + 1)
+            .map(|next| range(next).start);
         let at_caret = typed.is_some() || selection.tail == selection.caret;
         let range = typed.unwrap_or_else(|| range(selection));
         if !at_caret {
@@ -112,22 +116,30 @@ pub(crate) fn type_char(
             list.push(oriented(selection, selected.start, selected.end));
             continue;
         }
-        let caret =
-            if remembered.has_closer(range.end) && snapshot.chunk_at(range.end).starts_with(c) {
-                edits.push(range, String::new()) + 1
-            } else if let Some(closer) = closer
-                .filter(|_| pairs_at(snapshot, code, tokens, c, range.clone(), composed.is_some()))
-            {
-                let start = edits.push(range, format!("{c}{closer}"));
-                pairs.push((start, start + 1));
-                start + 1
-            } else if let Some((line, whitespace)) = closer_indent(snapshot, code, c, &range)
-                && edits.end() <= line.start
-            {
-                edits.push(line.start..range.end, format!("{whitespace}{c}")) + whitespace.len() + 1
-            } else {
-                edits.push(range, c.to_string()) + c.len_utf8()
-            };
+        let caret = if remembered.has_closer(range.end)
+            && snapshot.chunk_at(range.end).starts_with(c)
+        {
+            edits.push(range, String::new()) + 1
+        } else if let Some((blank, closer)) =
+            closer_below(snapshot, remembered, c, &range).filter(|(blank, _)| {
+                is_closer && edits.end() <= blank.start && next.is_none_or(|next| next >= blank.end)
+            })
+        {
+            kind = EditKind::Alone;
+            edits.push(blank.clone(), String::new()) + closer - blank.end + c.len_utf8()
+        } else if let Some(closer) = closer
+            .filter(|_| pairs_at(snapshot, code, tokens, c, range.clone(), composed.is_some()))
+        {
+            let start = edits.push(range, format!("{c}{closer}"));
+            pairs.push((start, start + 1));
+            start + 1
+        } else if let Some((line, whitespace)) = closer_indent(snapshot, code, c, &range)
+            && edits.end() <= line.start
+        {
+            edits.push(line.start..range.end, format!("{whitespace}{c}")) + whitespace.len() + 1
+        } else {
+            edits.push(range, c.to_string()) + c.len_utf8()
+        };
         list.push(Selection {
             tail: caret,
             caret,
@@ -222,6 +234,29 @@ fn pairs_at(
                 .text(snapshot.previous_caret(code_end)..code_end)
                 .ends_with(['(', '[', '{', '=', '|'])
     }
+}
+
+/// For `c` typed on a blank line right above the remembered closer `c`, as after `{` ⏎: the blank line with its line
+/// break, which goes, and the closer, which the caret moves over. Thus a person who types the closer does not get two.
+fn closer_below(
+    snapshot: &Snapshot,
+    remembered: &Remembered,
+    c: char,
+    range: &Range<usize>,
+) -> Option<(Range<usize>, usize)> {
+    let line = snapshot.point(range.start).line;
+    let blank = snapshot.line_range(line);
+    let below = snapshot.line_range(
+        line.checked_add(1)
+            .filter(|&below| below < snapshot.line_count())?,
+    );
+    let is_white = |range: Range<usize>| snapshot.text(range).trim().is_empty();
+    if !is_white(blank.start..range.start) || !is_white(range.end..blank.end) {
+        return None;
+    }
+    let closer = leading_end(snapshot, &below, is_blank);
+    (remembered.has_closer(closer) && snapshot.chunk_at(closer).starts_with(c))
+        .then_some((blank.start..below.start, closer))
 }
 
 /// For a closer typed with only whitespace before it on its line: the line and the whitespace of the line of the
