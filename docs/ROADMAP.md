@@ -10,7 +10,7 @@ What the next session must know:
 
 - Step 1 follows [specs/editing.md](specs/editing.md). It goes in four parts. Done: search and fast large edits in `text`; brackets, context and indent in `syntax`. In work: the commands in `editor`. Next: Find and Replace in `editor` and `app`.
 - Step 2 follows [specs/language-server.md](specs/language-server.md). It goes in two parts: the crates `language` and `lsp`; then the start, the trust question and the status bar in `app`. The first part is written and reviewed, the second is in work.
-- A researcher writes the specification of step 3, `docs/specs/diagnostics.md`.
+- Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It starts after step 2.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
 - Nobody told us about a try of a Japanese or Chinese input method. One doubt stays: after a save or a command during a composition, macOS may type the text a second time (checks 21 to 23 of the editor). GPUI has no function to stop a composition.
 - The owner has not confirmed the rule for a paste when the numbers of pieces and carets differ (`Clip::for_carets`).
@@ -90,7 +90,7 @@ macOS stops a downloaded program if it does not know the author, or if Apple did
 3. The check by Apple: `notarytool` sends the build, and `stapler` attaches the answer, so that Verstack also opens without a network.
 4. A disk image (`.dmg`) to download. The owner chose it on 2026-12-28 over an installer with steps (`.pkg`): Verstack is one program without a system service. The person drags Verstack into Applications.
 
-The window of the disk image must look designed, not only show an icon and a folder: our logo, a background that belongs to it, and a hint between the icon and the folder that a programmer likes. The owner showed the window of RustRover as an example: there, the icon and the folder are parts of one line of code. The line and the pictures of Verstack are our own. The background needs a sharp picture for Retina screens. macOS writes the names of the icons in black or white by its own theme, so they must be readable in both. The owner chooses from two or three pictures before we build it.
+The window of the disk image must look designed, not only show an icon and a folder: our logo, a background that belongs to it, and a hint between the icon and the folder that a programmer likes. The owner showed the window of RustRover as an example: there, the icon and the folder are parts of one line of code. The line and the pictures of Verstack are our own. The background needs a sharp picture for Retina screens. Check that the names under the icons are readable in the light and in the dark look of macOS. The owner chooses from two or three pictures before we build it.
 
 The owner must still decide: an account of a person or of an organization.
 
