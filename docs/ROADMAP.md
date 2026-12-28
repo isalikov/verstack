@@ -14,7 +14,7 @@ What the next session must know:
 - The owner likes Sublime Text and asked for six things from it: see "Comfort from Sublime Text" in stage 2. They come between the steps, not before them. The owner also named the languages and formats that Verstack must support: see stage 4.
 - Step 3 follows [specs/diagnostics.md](specs/diagnostics.md). It is done. The problems of rust-analyzer and cargo are in the text, on the scrollbar, in the sign at the top right of the editor and in the Problems tool window ⌘6. F2 visits them, a popup shows the message, and F1 shows Quick Documentation. A popup belongs to one version of the text: a reload closes it. The preview tab (row B of the comfort table) came with this step.
 - Group 2 of the languages follows [specs/languages-2.md](specs/languages-2.md). Done: the files, colours, brackets, indents and limits in `syntax`, and the keys in `editor` (section 5).
-- Step 4 follows [specs/navigation.md](specs/navigation.md). It goes in three parts. Part 1 is done: ⌘B, ⇧⌘B, ⌥⌘B, ⌘ with a click, the chooser at the caret, Show Usages ⌥⌘F7, Back ⌘[ and Forward ⌘], and the lock of library and generated files. Part 2 is done: Find Usages ⌥F7, the Find tool window ⌘3 with Stop and Rerun, and Next and Previous Occurrence ⌥⌘↓ and ⌥⌘↑. Not done: the highlight of the usages in the file (part 3). Banner B8, mouse buttons 4 and 5, and a restart of the server while results show are not tried in the application. Find Action (row C) uses the same chooser (`chooser.rs` in `app`).
+- Step 4 follows [specs/navigation.md](specs/navigation.md). It is done, in three parts. Part 1: ⌘B, ⇧⌘B, ⌥⌘B, ⌘ with a click, the chooser at the caret, Show Usages ⌥⌘F7, Back ⌘[ and Forward ⌘], and the lock of library and generated files. Part 2: Find Usages ⌥F7, the Find tool window ⌘3 with Stop and Rerun, and Next and Previous Occurrence ⌥⌘↓ and ⌥⌘↑. Part 3: the usages of the name at the caret, with marks on the scrollbar, Highlight Usages in File ⇧⌘F7 and Find Usages in File ⌘F7. Banner B8, mouse buttons 4 and 5, and a restart of the server while results show are not tried in the application. Find Action (row C) uses the same chooser (`chooser.rs` in `app`).
 - Step 5 follows [specs/completion.md](specs/completion.md). Done: `language` and `lsp` answer completion, resolve and Parameter Info. Not done: the list, the accept and Parameter Info in `editor` and `app`. They come after the interface of step 4.
 - Step 6 has its specification, [specs/refactor.md](specs/refactor.md). No code exists yet. Its main rule: a change writes all of its files or none, and never writes over a file that it did not see.
 - The specifications of stage 1 are [specs/editor.md](specs/editor.md) and [specs/window.md](specs/window.md). The word "Later" there marks what stage 1 left out.
@@ -63,9 +63,9 @@ Steps:
 | 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | done |
 | 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
 | 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation: [diagnostics.md](specs/diagnostics.md) | done |
-| 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | in work |
-| 5 | Completion, Parameter Info: [completion.md](specs/completion.md) | the part in `language` and `lsp` is done |
-| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files: [refactor.md](specs/refactor.md) | specified |
+| 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | done |
+| 5 | Completion, Parameter Info: [completion.md](specs/completion.md) | the part in `language` and `lsp` is done; the interface comes after the minimap |
+| 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files: [refactor.md](specs/refactor.md) | the part in `language` and `lsp` is in work |
 
 Steps 1 and 2 do not depend on each other. Steps 3 to 6 need step 2. Before each step, a researcher writes its specification.
 
@@ -79,7 +79,7 @@ The owner asked for these on 2026-12-28. The steps above stay first, and these c
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay: [window.md](specs/window.md), section 3.1 | done |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action: [actions.md](specs/actions.md) | done |
 | D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. The owner chose Material Icon Theme (MIT) on 2026-12-28. Our own pictures replace the logos whose owners do not allow a change or a free use: Docker, Node.js, React, Sass, Go and Vue | the pictures are ready: [file-icons.md](specs/file-icons.md). The code comes after step 4 |
-| E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | after step 3, which makes the marks of the errors |
+| E | Minimap: a small picture of the file at the right edge, also with the errors: [minimap.md](specs/minimap.md) | in work |
 | F | Keys: each action of the editor has a key or can get one, and the person can change the keys | C shows the keys; the change of keys comes after step 6 |
 
 A and B exist in JetBrains IDEs as options, but they are off there. In Verstack they are on. If a key means one thing in Sublime Text and another in JetBrains, JetBrains wins: ⌘D duplicates a line, and ⌃G selects the next occurrence.

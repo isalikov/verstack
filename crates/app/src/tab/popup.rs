@@ -413,6 +413,15 @@ impl Tab {
         true
     }
 
+    /// ⎋ with a popup open closes only the popup.
+    pub(super) fn escape_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.popup.is_none() {
+            return false;
+        }
+        self.close_popup(cx);
+        true
+    }
+
     pub(super) fn close_popup(&mut self, cx: &mut Context<Self>) {
         self.asking = None;
         if self.popup.take().is_some() {

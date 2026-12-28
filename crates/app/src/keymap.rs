@@ -11,8 +11,8 @@ use crate::find_bar::{self, KEY_CONTEXT as FIND_BAR};
 use crate::find_window::{self, KEY_CONTEXT as FIND};
 use crate::names;
 use crate::navigate::{
-    Back, FindUsages, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
-    NextOccurrence, PreviousOccurrence, ShowUsages,
+    Back, FindUsages, FindUsagesInFile, Forward, GoToDeclaration, GoToImplementation,
+    GoToTypeDeclaration, HighlightUsagesInFile, NextOccurrence, PreviousOccurrence, ShowUsages,
 };
 use crate::new_file;
 use crate::problems_window::{self, KEY_CONTEXT as PROBLEMS};
@@ -228,6 +228,9 @@ fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-b", GoToImplementation, context),
         KeyBinding::new("alt-cmd-f7", ShowUsages, context),
         KeyBinding::new("alt-f7", FindUsages, context),
+        // Section 6.
+        KeyBinding::new("cmd-f7", FindUsagesInFile, context),
+        KeyBinding::new("cmd-shift-f7", HighlightUsagesInFile, context),
     ]);
 }
 

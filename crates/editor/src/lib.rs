@@ -26,7 +26,9 @@ mod tags;
 mod tests;
 
 pub use buffer::{Buffer, offset_in};
-pub use editor::{AskUndoReload, CloseFind, Editor, FindState, Hover, Notice, Seed};
+pub use editor::{
+    AskUndoReload, AskUsages, CloseFind, Editor, FindState, Hover, Notice, Seed, Usage,
+};
 pub use style::{EditorStyle, KindStyle};
 
 /// The key context of an editor, for key bindings.

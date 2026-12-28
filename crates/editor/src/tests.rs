@@ -681,6 +681,11 @@ fn style() -> EditorStyle {
         find_current: Hsla::default(),
         find_current_border: Hsla::default(),
         find_scope: Hsla::default(),
+        usage_read: Hsla::default(),
+        usage_write: Hsla::default(),
+        usage_border: Hsla::default(),
+        usage_read_mark: Hsla::default(),
+        usage_write_mark: Hsla::default(),
         error: Hsla::default(),
         warning: Hsla::default(),
         weak_warning: Hsla::default(),
@@ -1099,3 +1104,4 @@ fn each_transaction_emits_its_text_before_and_after() {
 
 mod editing;
 mod find;
+mod usages;

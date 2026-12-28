@@ -1,5 +1,5 @@
-//! Go to Declaration, Type Declaration and Implementation, Show Usages, Find Usages, Back and Forward: sections 2, 4
-//! and 5 of `docs/specs/navigation.md`. The questions run in the tab and in the Find tool window, the opening rules
+//! Go to Declaration, Type Declaration and Implementation, Show Usages, Find Usages, the usages in the file, Back
+//! and Forward: sections 2, 4, 5 and 6 of `docs/specs/navigation.md`. The questions run in the tab and in the Find tool window, the opening rules
 //! and the history in the workspace. This module has the actions and makes the rows of the places.
 
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ gpui_kit::actions!(
         GoToImplementation,
         ShowUsages,
         FindUsages,
+        FindUsagesInFile,
+        HighlightUsagesInFile,
         NextOccurrence,
         PreviousOccurrence,
         Back,

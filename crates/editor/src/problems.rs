@@ -163,17 +163,9 @@ pub(crate) fn stripe(
         .collect();
     starts.sort_unstable_by_key(|&(start, _)| start);
     let mut marks: Vec<StripeMark> = Vec::new();
-    // Many problems can be on one line: the line is found again only after it.
-    let (mut line, mut end) = (0, None);
+    let mut rows = Rows::new(snapshot, height, line_scale);
     for (offset, severity) in starts {
-        if end.is_none_or(|end| offset > end) {
-            line = snapshot.point(offset).line;
-            end = Some(snapshot.line_range(line).end);
-        }
-        let top = (line as f32 * line_scale)
-            .min(height - MARK_HEIGHT)
-            .max(0.)
-            .floor();
+        let top = rows.top(offset);
         match marks.last_mut() {
             Some(mark) if mark.top == top => {
                 mark.severity = mark.severity.max(severity);
@@ -188,4 +180,39 @@ pub(crate) fn stripe(
         }
     }
     marks
+}
+
+/// The pixel rows of offsets in the order of the text, on a stripe of `height` pixels where a line takes `line_scale`
+/// pixels. The usage marks of `docs/specs/navigation.md` use them too.
+pub(crate) struct Rows<'a> {
+    snapshot: &'a Snapshot,
+    height: f32,
+    line_scale: f32,
+    line: usize,
+    /// The end of `line`. Many offsets can be on one line: the line is found again only after it.
+    end: Option<usize>,
+}
+
+impl<'a> Rows<'a> {
+    pub fn new(snapshot: &'a Snapshot, height: f32, line_scale: f32) -> Self {
+        Self {
+            snapshot,
+            height,
+            line_scale,
+            line: 0,
+            end: None,
+        }
+    }
+
+    /// The top of the mark of `offset`, which is not before the last offset.
+    pub fn top(&mut self, offset: usize) -> f32 {
+        if self.end.is_none_or(|end| offset > end) {
+            self.line = self.snapshot.point(offset).line;
+            self.end = Some(self.snapshot.line_range(self.line).end);
+        }
+        (self.line as f32 * self.line_scale)
+            .min(self.height - MARK_HEIGHT)
+            .max(0.)
+            .floor()
+    }
 }

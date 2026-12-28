@@ -37,7 +37,7 @@ A comment has one colour from its first sign to its last one, also `///` and `//
 - `syntax` tells the kinds that the table needs. It knows no colours.
 - `editor` gets a colour, italics, bold and underline for each kind from `EditorStyle`. The kinds of Markdown are in `docs/specs/languages.md`, section 3.
 - `app` loads the file of the theme, which is part of the program, and makes `EditorStyle` from it. Our own elements take their colours from the theme of GPUI Kit.
-- The theme format of GPUI Kit has no key for the matching bracket, the matches of Find, the scope of In Selection and a Markdown quote, and its colours of problems do not work without its feature `tree-sitter`. These colours are in the object `verstack` of the file. All but the scope are the values of One Dark Pro, which has none for it. A missing or wrong colour stops Verstack at the start.
+- The theme format of GPUI Kit has no key for the matching bracket, the matches of Find, the scope of In Selection, the usages of the name at the caret with their marks on the scrollbar, and a Markdown quote, and its colours of problems do not work without its feature `tree-sitter`. These colours are in the object `verstack` of the file. All but the scope and the marks of usages are the values of One Dark Pro, which has none for these. A missing or wrong colour stops Verstack at the start.
 - The theme format has no underline. `app` underlines the URLs of Markdown links by its own rule.
 
 ## 5. License

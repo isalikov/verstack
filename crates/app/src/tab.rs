@@ -4,6 +4,7 @@
 
 mod navigate;
 mod popup;
+mod usages;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, Theme, WindowExt as _, h
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use verstack_editor::actions::{ErrorDescription, Escape, QuickDocumentation};
-use verstack_editor::{AskUndoReload, CloseFind, Editor, EditorStyle, Hover, Notice};
+use verstack_editor::{AskUndoReload, AskUsages, CloseFind, Editor, EditorStyle, Hover, Notice};
 use verstack_language::{Diagnostic, Origin, Place, Question};
 use verstack_text::StepId;
 
@@ -23,7 +24,8 @@ use crate::close::Questions;
 use crate::documents::{Disk, Documents, FileState, OUTSIDE_CRATES, OpenFile, Sign};
 use crate::find_bar::{self, FindBar, Memory};
 use crate::navigate::{
-    FindUsages, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, ShowUsages,
+    FindUsages, FindUsagesInFile, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
+    HighlightUsagesInFile, ShowUsages,
 };
 use crate::theme;
 use crate::workspace::{ShowFileProblems, Workspace};
@@ -69,6 +71,8 @@ pub struct Tab {
     asked: Option<navigate::Asked>,
     linking: Option<navigate::Linking>,
     choosing: Option<navigate::Choosing>,
+    /// The question of the usages at the caret (section 6 of `docs/specs/navigation.md`).
+    highlighting: Option<usages::Highlighting>,
     /// A preview tab (3.1 of `docs/specs/window.md`). The task gives the document to the services after
     /// [`ANNOUNCE`].
     preview: Option<Task<()>>,
@@ -121,6 +125,9 @@ impl Tab {
             cx.subscribe_in(&editor, window, |this, _, _: &CloseFind, window, cx| {
                 this.close_find(window, cx)
             }),
+            cx.subscribe_in(&editor, window, |this, _, ask: &AskUsages, window, cx| {
+                this.caret_rested(*ask, window, cx)
+            }),
             cx.subscribe_in(&editor, window, |_, _, notice: &Notice, window, cx| {
                 window.push_notification(Notification::warning(notice.0.clone()), cx)
             }),
@@ -149,6 +156,7 @@ impl Tab {
             asked: None,
             linking: None,
             choosing: None,
+            highlighting: None,
             preview: None,
             loading: None,
             _subscriptions: subscriptions,
@@ -171,6 +179,7 @@ impl Tab {
             asked: None,
             linking: None,
             choosing: None,
+            highlighting: None,
             preview: None,
             loading: None,
             _subscriptions: Vec::new(),
@@ -294,11 +303,16 @@ impl Tab {
     }
 
     /// ⌘G and ⌘⇧G, also ⏎ and ⇧⏎ in the find field. With the bar closed they use the last search of the window, and
-    /// without one they open the bar.
+    /// without one they open the bar. In the text, while kept usages stay, they go to the next or previous usage.
     fn find_step(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor().cloned() else {
             return;
         };
+        if editor.read(cx).focus_handle(cx).is_focused(window)
+            && editor.update(cx, |editor, cx| editor.step_usage(next, cx))
+        {
+            return;
+        }
         let query = self.memory.query();
         if self.find.is_none() && query.is_none() {
             self.open_find(false, window, cx);
@@ -672,11 +686,19 @@ impl Render for Tab {
                 .on_action(
                     cx.listener(|this, _: &FindUsages, window, cx| this.find_usages(window, cx)),
                 )
+                .on_action(cx.listener(|this, _: &FindUsagesInFile, window, cx| {
+                    this.highlight_usages(true, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &HighlightUsagesInFile, window, cx| {
+                        this.highlight_usages(false, window, cx)
+                    },
+                ))
             })
-            // ⎋ first cancels a question at the caret.
+            // ⎋ first cancels a question at the caret, then closes a popup. The view gets it after them.
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if !this.cancel_asked(cx) {
-                    cx.propagate();
+                if this.cancel_asked(cx) || this.escape_popup(cx) {
+                    cx.stop_propagation();
                 }
             }))
             // The next key closes a hint. A key of an action closes it through the view, if the action moves the

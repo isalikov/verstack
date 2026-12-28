@@ -17,7 +17,10 @@ use verstack_text::Snapshot;
 
 use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
-    editor::{Editor, Hover},
+    editor::{
+        Editor, Hover,
+        usages::{self, UsageMark},
+    },
     pairs,
     problems::{self, MARK_HEIGHT, StripeMark},
     scroll::Scroll,
@@ -347,6 +350,8 @@ pub(crate) struct Frame {
     pub track: Bounds<Pixels>,
     pub scrollbar: Option<Scrollbar>,
     pub stripe: Rc<[StripeMark]>,
+    /// The marks of the usages at the caret, below the marks of problems.
+    pub usage_stripe: Rc<[UsageMark]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -407,6 +412,8 @@ pub(crate) struct Prepaint {
     colors: Colors,
     current_line: Option<Bounds<Pixels>>,
     find: FindMarks,
+    /// Behind the usages at the caret: the bounds, and whether the usage writes.
+    usages: Vec<(Bounds<Pixels>, bool)>,
     selections: Vec<Bounds<Pixels>>,
     /// Behind the bracket at the primary caret and its match.
     brackets: Vec<Bounds<Pixels>>,
@@ -439,6 +446,11 @@ struct Colors {
     find_current: Hsla,
     find_current_border: Hsla,
     find_scope: Hsla,
+    usage_read: Hsla,
+    usage_write: Hsla,
+    usage_border: Hsla,
+    usage_read_mark: Hsla,
+    usage_write_mark: Hsla,
     caret: Hsla,
     control: Hsla,
     scrollbar: Hsla,
@@ -524,6 +536,7 @@ fn layout(
     cx: &mut Context<Editor>,
 ) -> Prepaint {
     editor.sync(cx);
+    editor.watch_caret(window, cx);
     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
     editor.drag_outside(window, cx);
     let buffer = editor.buffer.read(cx);
@@ -708,17 +721,35 @@ fn layout(
         f32::from(track.size.height).to_bits(),
         height.to_bits(),
     );
+    let view = f32::from(track.size.height);
+    // The scale of the scrollbar, which also shows the space below the last line.
+    let scale = || {
+        let content = Scroll::max_y(&snapshot, height, view) + view as f64;
+        (height as f64 * view as f64 / content) as f32
+    };
     let stripe = match &editor.stripe {
         Some((old, stripe)) if *old == key => stripe.clone(),
         _ => {
-            // The scale of the scrollbar, which also shows the space below the last line.
-            let view = f32::from(track.size.height);
-            let content = Scroll::max_y(&snapshot, height, view) + view as f64;
-            let scale = (height as f64 * view as f64 / content) as f32;
             let stripe: Rc<[StripeMark]> =
-                problems::stripe(buffer.problems(), &snapshot, view, scale).into();
+                problems::stripe(buffer.problems(), &snapshot, view, scale()).into();
             editor.stripe = Some((key, stripe.clone()));
             stripe
+        }
+    };
+    let usages = editor.usages.as_ref();
+    let usage_stripe = match usages {
+        None => Rc::from([]),
+        Some(usages) => {
+            let key = (key.0, usages.id, key.2, key.3);
+            match &editor.usage_stripe {
+                Some((old, stripe)) if *old == key => stripe.clone(),
+                _ => {
+                    let stripe: Rc<[UsageMark]> =
+                        usages::stripe(&usages.list, &snapshot, view, scale()).into();
+                    editor.usage_stripe = Some((key, stripe.clone()));
+                    stripe
+                }
+            }
         }
     };
     let frame = Frame {
@@ -735,6 +766,7 @@ fn layout(
         track,
         scrollbar: scrollbar(&snapshot, &editor.scroll, track, height),
         stripe,
+        usage_stripe,
     };
 
     // The text that the frame shapes: whole short lines, next ones together, and the shaped part of each long line.
@@ -788,6 +820,14 @@ fn layout(
         }
         parts
     };
+    let usages: Vec<(Bounds<Pixels>, bool)> = usages.map_or_else(Vec::new, |usages| {
+        (usages.touching(visible_range.clone()).iter())
+            .flat_map(|usage| {
+                let parts = parts(usage.range.start, usage.range.end);
+                parts.into_iter().map(|bounds| (bounds, usage.write))
+            })
+            .collect()
+    });
     let mut selections = Vec::new();
     let mut carets = Vec::new();
     let show_carets = editor.caret_visible && editor.focus.is_focused(window);
@@ -990,6 +1030,11 @@ fn layout(
         find_current: style.find_current,
         find_current_border: style.find_current_border,
         find_scope: style.find_scope,
+        usage_read: style.usage_read,
+        usage_write: style.usage_write,
+        usage_border: style.usage_border,
+        usage_read_mark: style.usage_read_mark,
+        usage_write_mark: style.usage_write_mark,
         caret: style.caret,
         control: style.line_number,
         scrollbar: style.scrollbar,
@@ -1016,6 +1061,7 @@ fn layout(
         colors,
         current_line,
         find,
+        usages,
         selections,
         brackets,
         underlines,
@@ -1084,6 +1130,16 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         for bounds in &prepaint.find.scope {
             window.paint_quad(fill(*bounds, colors.find_scope));
         }
+        // Below the matches of Find.
+        for &(bounds, write) in &prepaint.usages {
+            let background = if write {
+                colors.usage_write
+            } else {
+                colors.usage_read
+            };
+            let quad = fill(bounds, background).border_widths(px(1.));
+            window.paint_quad(quad.border_color(colors.usage_border));
+        }
         for bounds in &prepaint.find.matches {
             window.paint_quad(fill(*bounds, colors.find_match));
         }
@@ -1150,15 +1206,23 @@ fn paint(prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
                 .ok();
         }
     });
-    for mark in frame.stripe.iter() {
-        let bounds = Bounds::new(
-            point(
-                frame.track.left() + px(2.),
-                frame.track.top() + px(mark.top),
-            ),
+    let mark_bounds = |top: f32| {
+        Bounds::new(
+            point(frame.track.left() + px(2.), frame.track.top() + px(top)),
             size(px(SCROLLBAR_WIDTH - 4.), px(MARK_HEIGHT)),
-        );
-        window.paint_quad(fill(bounds, colors.of(mark.severity)));
+        )
+    };
+    // Below the marks of problems, so that an error always shows.
+    for mark in frame.usage_stripe.iter() {
+        let color = if mark.write {
+            colors.usage_write_mark
+        } else {
+            colors.usage_read_mark
+        };
+        window.paint_quad(fill(mark_bounds(mark.top), color));
+    }
+    for mark in frame.stripe.iter() {
+        window.paint_quad(fill(mark_bounds(mark.top), colors.of(mark.severity)));
     }
     // Over the marks, so that a file with many problems still shows where it is.
     if let Some(scrollbar) = frame.scrollbar {

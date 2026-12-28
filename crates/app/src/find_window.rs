@@ -294,6 +294,7 @@ struct Running {
     id: u64,
     rerun: bool,
     /// What had the focus at ⌥F7. The first show of the search gives the focus to the window if this still has it.
+    /// An edit before that is the person at work, and the search does not take the focus.
     focus: Option<FocusHandle>,
     /// After [`SLOW`] the header says that the search runs.
     slow: bool,
@@ -301,11 +302,14 @@ struct Running {
     waiting: bool,
     /// The search ran again after an empty answer of a server that was ready, or that became ready.
     retried: bool,
+    /// The code changed before the answer: the search asks again after [`SLOW`] without an edit.
+    outdated: bool,
     /// The asked document, if the search opened it without a tab. It closes when the search ends.
     opened: Option<Entity<OpenFile>>,
     _task: Task<()>,
     _slow: Task<()>,
     _ready: Option<Subscription>,
+    _again: Task<()>,
 }
 
 pub struct FindWindow {
@@ -433,10 +437,12 @@ impl FindWindow {
             slow: false,
             waiting: false,
             retried: false,
+            outdated: false,
             opened,
             _task: Task::ready(()),
             _slow: slow,
             _ready: None,
+            _again: Task::ready(()),
         });
         self.run(cx);
     }
@@ -523,14 +529,10 @@ impl FindWindow {
             return;
         };
         let nothing = format!("No usages of “{}” found.", running.search.name);
-        let changed = match running.rerun {
-            true => CHANGED,
-            false => "The code changed. Try again.",
-        };
         let answer = match answer {
             Ok(answer) => answer,
             Err(Unavailable::NotReady) => return self.wait(nothing, cx),
-            Err(Unavailable::Outdated) => return self.fail(changed.into(), cx),
+            Err(Unavailable::Outdated) => return self.again(cx),
             Err(Unavailable::Stopped) => return self.fail(self.not_running(cx), cx),
             Err(Unavailable::Failed(reason)) => {
                 return self.fail(format!("rust-analyzer could not answer: {reason}"), cx);
@@ -543,6 +545,29 @@ impl FindWindow {
             Some(places) if places.is_empty() => self.wait(nothing, cx),
             Some(places) => self.read_rows(places, answer.complete, cx),
         }
+    }
+
+    /// The code changed before the answer. The place of the search moves with the edits, so it asks again when the
+    /// person rests: after [`SLOW`] without an edit. Each edit starts the wait again.
+    fn again(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let id = running.id;
+        running.outdated = true;
+        running._again = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW).await;
+            this.update(cx, |this, cx| {
+                if let Some(running) = &mut this.running
+                    && running.id == id
+                    && running.outdated
+                {
+                    running.outdated = false;
+                    this.run(cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// The search ends without rows, for the reason `text`. After ⌥F7 the list stays, and the tab shows the text as a
@@ -693,6 +718,14 @@ impl FindWindow {
 
     /// An edit of an open document: its results move. A result whose text the edit removed stays, struck through.
     pub fn edit(&mut self, path: &Path, buffer: EntityId, edited: &Edited, cx: &mut Context<Self>) {
+        if let Some(running) = &mut self.running
+            && !edited.reload
+        {
+            running.focus = None;
+            if running.outdated {
+                self.again(cx);
+            }
+        }
         let patches = std::slice::from_ref(&edited.patch);
         let running = self.running.as_mut().map(|running| &mut running.search);
         for search in (self.search.iter_mut().chain(running)).filter(|search| search.path == path) {
@@ -1091,7 +1124,8 @@ impl Render for FindWindow {
             bar.push(note.into_any_element());
         }
         bar.push(div().flex_1().into_any_element());
-        if self.running.is_some() {
+        let says = (self.running.as_ref()).is_some_and(|running| running.slow || running.waiting);
+        if says {
             let stop = Button::new("find-stop").label("Stop").ghost().xsmall();
             let stop = stop.on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
             bar.push(stop.into_any_element());

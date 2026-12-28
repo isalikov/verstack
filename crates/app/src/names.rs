@@ -8,8 +8,8 @@ use crate::find_action::FindAction;
 use crate::find_bar;
 use crate::find_window::Rerun;
 use crate::navigate::{
-    Back, FindUsages, Forward, GoToDeclaration, GoToImplementation, GoToTypeDeclaration,
-    NextOccurrence, PreviousOccurrence, ShowUsages,
+    Back, FindUsages, FindUsagesInFile, Forward, GoToDeclaration, GoToImplementation,
+    GoToTypeDeclaration, HighlightUsagesInFile, NextOccurrence, PreviousOccurrence, ShowUsages,
 };
 use crate::services::{ShowLog, TrustProject};
 use crate::tool_window::OpenInRightSplit;
@@ -122,6 +122,8 @@ pub fn table() -> Vec<Name> {
         menu(FIND, "Select All Occurrences", editor::SelectAllOccurrences)
             .words(&["Quick Find All"]),
         menu(USAGES, "Find Usages", FindUsages).words(&["Find References"]),
+        menu(USAGES, "Find Usages in File", FindUsagesInFile),
+        menu(USAGES, "Highlight Usages in File", HighlightUsagesInFile),
         menu(USAGES, "Show Usages", ShowUsages).words(&["Go to Reference"]),
         menu(USAGES, "Next Occurrence", NextOccurrence).separated(),
         menu(USAGES, "Previous Occurrence", PreviousOccurrence),

@@ -14,9 +14,11 @@ use verstack_text::{Edit, Selection, Selections, Side, Snapshot, StepId, Version
 
 mod find;
 mod hover;
+pub(crate) mod usages;
 
 pub use find::{CloseFind, FindState, Notice, Seed};
 pub use hover::Hover;
+pub use usages::{AskUsages, Usage};
 
 use crate::{
     KEY_CONTEXT,
@@ -87,6 +89,16 @@ pub struct Editor {
     pub(crate) frame: Option<Rc<Frame>>,
     /// The marks of the error stripe, and what they are for.
     pub(crate) stripe: Option<(StripeKey, Rc<[StripeMark]>)>,
+    /// The usages of the name at the caret.
+    pub(crate) usages: Option<usages::Usages>,
+    /// The count of usage lists, for their numbers.
+    usage_lists: u64,
+    /// Their marks on the scrollbar, and what they are for: the number of the list in place of the set of problems.
+    pub(crate) usage_stripe: Option<(StripeKey, Rc<[usages::UsageMark]>)>,
+    /// In the last frame: the primary caret if it was alone, the version, and the focus.
+    caret_place: Option<(Option<usize>, Version, bool)>,
+    /// The wait for a rest of the caret.
+    usage_rest: Task<()>,
     pub(crate) caret_visible: bool,
     /// The window position of the primary caret that the input method knows, while a composition runs.
     pub(crate) ime_position: Option<Point<Pixels>>,
@@ -120,6 +132,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        usages::add_view(&focus, cx);
         let view = cx.entity_id();
         let subscriptions = vec![
             // A closed view leaves no composition that would hold the checks of the file.
@@ -169,6 +182,11 @@ impl Editor {
             visited: None,
             frame: None,
             stripe: None,
+            usages: None,
+            usage_lists: 0,
+            usage_stripe: None,
+            caret_place: None,
+            usage_rest: Task::ready(()),
             caret_visible: true,
             ime_position: None,
             blink_epoch: 0,
@@ -350,7 +368,7 @@ impl Editor {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.escape_find(cx) {
+        if self.escape_usages(cx) || self.escape_find(cx) {
             return;
         }
         let primary = *self.selections.primary();

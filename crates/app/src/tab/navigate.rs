@@ -321,7 +321,7 @@ impl Tab {
         }
     }
 
-    fn server_ready(&self, cx: &App) -> bool {
+    pub(super) fn server_ready(&self, cx: &App) -> bool {
         (self.file().and_then(|file| file.read(cx).service()))
             .is_some_and(|service| matches!(service.status().state, State::Ready(_)))
     }

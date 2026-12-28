@@ -25,6 +25,13 @@ pub struct EditorStyle {
     pub find_current_border: Hsla,
     /// Behind the scope of In Selection.
     pub find_scope: Hsla,
+    /// Behind the usages of the name at the caret that read it, and that write it, with a border.
+    pub usage_read: Hsla,
+    pub usage_write: Hsla,
+    pub usage_border: Hsla,
+    /// The marks of these usages on the scrollbar, below the marks of problems.
+    pub usage_read_mark: Hsla,
+    pub usage_write_mark: Hsla,
     /// The waves and the stripe marks of problems. Unused code has the colour of a weak warning.
     pub error: Hsla,
     pub warning: Hsla,
