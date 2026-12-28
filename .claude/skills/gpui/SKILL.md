@@ -50,6 +50,7 @@ Only the crates `editor` and `app` know GPUI. Keep the types of GPUI Kit inside 
 - A frame of a view can come before the view gets the notification of another entity. If a view keeps positions of a text, it must compare the version and catch up at the start of each frame, action and mouse event.
 - To give our own elements the colours of the theme, use `cx.observe_global::<Theme>`. The change of the window appearance alone is not enough.
 - `ShapedLine` gives mutable access to `Arc<LineLayout>`. The fields of `LineLayout` are public, so we can move glyphs, for example to a grid of cells.
+- Many quads of one element go into one `window.paint_layer`. Outside a layer, the scene finds the draw order of each quad in a tree of bounds: 3,571 quads took 0.83 ms outside a layer and 0.16 ms in one.
 
 ## Look at the result
 
