@@ -17,6 +17,8 @@ futures = "0.3.34"
 log = "0.4.35"
 notify = "9.0.1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Already a dependency of GPUI Kit. Its search time grows linearly with the text.
+regex = "1.13.2"
 # The same version as in GPUI Kit. See D10 in docs/ARCHITECTURE.md.
 ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_utf16", "simd"] }
 similar = "2.7.0"
@@ -66,3 +68,6 @@ unicode-segmentation = { opt-level = 3 }
 unicode-width = { opt-level = 3 }
 # The listing of a folder with 50,000 entries for the Project tool window.
 verstack-project = { opt-level = 3 }
+# Edits, searches and trees of large files: a slow dev build gave us wrong numbers.
+verstack-syntax = { opt-level = 3 }
+verstack-text = { opt-level = 3 }

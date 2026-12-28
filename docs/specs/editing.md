@@ -92,7 +92,7 @@ The search text, the replace text and the four toggles are common to the window:
 - **Match Case off:** the search ignores case by Unicode simple case folding. `Строка` finds `строка`; `ß` does not find `SS`.
 - **Words:** a match counts only if no word character is right before it and right after it. A word character is a Unicode letter, mark or digit, or `_`. Without Regex, the check at the start applies only if the text starts with a word character, and the check at the end only if it ends with one. Thus `.len` finds `.len` in `v.len()` (proposal).
 - **Regex:** the syntax of the Rust regex library [RG], not of Java as in JetBrains [RX]. `^` and `$` match at each line start and end. `.` does not match a line break, and `\n` does, so a match can have many lines. Look-around and back references in the pattern are not supported; the counter then shows `Bad pattern`. The search time grows linearly with the text, so no pattern can hang the search (lesson from [I142366]).
-- **In Selection:** the scope is the selected range when the toggle turned on. It stays with its text when the text changes, and text that replaces a match at its edge stays inside it. Its background stays light while the toggle is on, so the selection is free to show the current match. Only matches fully inside the scope count, and `^` still means a line start [O8424]. The toggle turns off when the bar closes ([Z35829] shows what goes wrong otherwise).
+- **In Selection:** the scope is the selected range when the toggle turned on. It stays with its text when the text changes, and text that replaces a match at its edge stays inside it. Its background stays light while the toggle is on, so the selection is free to show the current match. A match uses only the text inside the scope, at both edges, and `^` still means a line start [O8424]. So `\s+$` also finds the spaces at the end of the last selected line, and does not run into the next line. The toggle turns off when the bar closes ([Z35829] shows what goes wrong otherwise).
 
 #### 1.8 Highlights
 
@@ -113,7 +113,7 @@ The search text, the replace text and the four toggles are common to the window:
 - **Many presses.** A Replace acts only on a result for the current version. If the search for the current version still runs, the press waits for it. Presses run one by one in their order (proposal).
 - **The replacement text.** Without Regex it is literal. With Regex [RX]:
   - `$` and digits: a group by number. The first digit always belongs to the number; each next digit belongs to it only if the number stays a group of the pattern. `$0` is the whole match.
-  - `${name}`: a named group. `$$`: one `$`.
+  - `${name}`: a named group. `${1}` is the same as `$1`, for a digit after the group. `$$`: one `$`.
   - `\n` a line break, `\t` a tab, `\\` a backslash, `\$` a dollar; a backslash before another character gives that character.
   - A `$` without a digit, `{` or `$` after it, or a group that does not exist, is an error. The replace field then has the colour of an error, its tooltip says why, and Replace does nothing.
 - **Read-only file:** the replace row shows, but Replace and Replace All are disabled. Their tooltip says "The file is read-only." (proposal).
@@ -337,7 +337,7 @@ Each function a person can call is an action with a stable ID, as in stage 1. `e
 | Search in a snapshot | Input: a snapshot, the search text, Regex, Match Case, Words, an optional scope, a stop flag and a limit. Output: the version, sorted matches that do not overlap, a flag "more than the limit", or the error of the pattern. Rules of 1.7. It runs on a background thread and may copy the text of the snapshot once. It checks the stop flag after each match and then drops its result; a newer search never waits for it. |
 | One match near an offset | The first match at or after an offset, and the last match before an offset, with the same input. For Next past the limit, for ⌘G with the bar closed, and for ⌃G. |
 | The replacement of a match | The text for one match by the rules of 1.10, or the error of the replacement. |
-| Large edits | One transaction of 200,000 edits, and its undo, in under 50 ms on the UI thread. Now ⇥ on all lines of such a file takes half a second, because `text` applies the edits one by one (ROADMAP, known limits). This is a condition of S2. |
+| Large edits | One transaction of 200,000 edits, and its undo, in under 50 ms on the UI thread. Measured in a release build: 11 ms, and 7 ms for the undo. |
 | Matches that stay with the text | Exists. The editor keeps old matches in `Anchors` and drops them when `Document::patches_since` gives nothing. The In Selection scope needs the other sides, so the editor moves it with `Patch::move_offset`: its start with `Side::Before`, its end with `Side::After`. |
 
 **Regex over a rope.** We checked the versions in `Cargo.lock` and the current ones:
@@ -467,5 +467,5 @@ Issues:
 | 16 | The syntax indent applies only with a current tree, else the stage 1 rule. | The editor never waits and never moves text later. |
 | 17 | Paste re-indents only whole lines, as "Indent block". | Simple and exact; "Indent each line" needs a parse after the paste. |
 | 18 | The matching bracket highlight is S2; ⌃M is Later. | It reuses the opener rule and costs little. |
-| 19 | `text` must apply 200,000 edits in under 50 ms. | Replace All and ⌘A ⌘/ on large files; now it takes 0.5 s. |
+| 19 | `text` must apply 200,000 edits in under 50 ms. | Replace All and ⌘A ⌘/ on large files. |
 | 20 | Menus Edit and Code show the new functions. | The menu shows the keys. |

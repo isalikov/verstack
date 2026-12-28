@@ -12,6 +12,7 @@ use ropey::Rope;
 use crate::{
     Edit, Hunk, Patch, Selections, Snapshot,
     change::{Change, Replace},
+    reader::{self, Reader},
 };
 
 /// Undo always keeps the newest step. It drops the oldest steps while all steps hold more than `MAX_BYTES`, or
@@ -24,6 +25,11 @@ const MAX_BYTES: usize = 256 << 20;
 /// this many and do not have more hunks together.
 const MAX_PATCHES: usize = 1_000;
 const MAX_HUNKS: usize = 100_000;
+/// A transaction with `MANY_EDITS` edits or more, and with one edit or more for each `EDIT_BYTES` bytes of text,
+/// builds a new rope in one pass. Fewer edits go into the rope one by one. At one edit for each 512 bytes of a
+/// text of 7.6 MB, both ways take about 3 ms.
+const MANY_EDITS: usize = 32;
+const EDIT_BYTES: usize = 512;
 
 /// The number of a state of one document. It grows with each change, also with undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -296,63 +302,74 @@ impl Document {
                 range.start <= range.end && range.end <= len,
                 "edit {range:?} is not in a text of {len} bytes"
             );
-            assert!(
-                self.rope.is_char_boundary(range.start) && self.rope.is_char_boundary(range.end),
-                "edit {range:?} cuts a character"
-            );
         }
         // The sort is stable, so insertions at one offset keep their order, and they go before a range that starts
         // there.
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
-        let mut joined: Vec<Edit> = Vec::with_capacity(edits.len());
-        for edit in edits {
-            if edit.range.is_empty() && edit.text.is_empty() {
+        let mut reader = Reader::new(&self.rope);
+        let mut replaces: Vec<Replace> = Vec::with_capacity(edits.len());
+        for Edit { range, text } in edits {
+            assert!(
+                reader.is_char_boundary(range.start) && reader.is_char_boundary(range.end),
+                "edit {range:?} cuts a character"
+            );
+            if range.is_empty() && text.is_empty() {
                 continue;
             }
-            if let Some(last) = joined.last_mut() {
+            if let Some(last) = replaces.last_mut() {
+                let end = last.start + last.deleted.len();
                 assert!(
-                    last.range.end <= edit.range.start,
-                    "edits {:?} and {:?} overlap",
-                    last.range,
-                    edit.range
+                    end <= range.start,
+                    "edits {:?} and {range:?} overlap",
+                    last.start..end
                 );
-                if last.range.end == edit.range.start {
-                    last.range.end = edit.range.end;
-                    last.text.push_str(&edit.text);
+                if end == range.start {
+                    reader.read(range, |piece| last.deleted.push_str(piece));
+                    last.inserted.push_str(&text);
                     continue;
                 }
             }
-            joined.push(edit);
+            let mut deleted = String::with_capacity(range.len());
+            let start = range.start;
+            reader.read(range, |piece| deleted.push_str(piece));
+            replaces.push(Replace {
+                start,
+                deleted,
+                inserted: text,
+            });
         }
-        joined
-            .into_iter()
-            .map(|edit| Replace {
-                start: edit.range.start,
-                deleted: String::from(self.rope.slice(edit.range)),
-                inserted: edit.text,
-            })
-            .collect()
+        replaces
     }
 
     /// Changes the text and makes the next version. Each edit is (start, length of the old text, new text), sorted,
     /// with positions in the text before all of them.
-    fn edit<'a>(&mut self, edits: impl Iterator<Item = (usize, usize, &'a str)>) -> Arc<Patch> {
+    fn edit<'a>(
+        &mut self,
+        edits: impl Iterator<Item = (usize, usize, &'a str)> + Clone,
+    ) -> Arc<Patch> {
         let mut hunks = Vec::new();
         let (mut added, mut removed) = (0, 0);
-        for (start, len, text) in edits {
+        for (start, len, text) in edits.clone() {
             let at = start + added - removed;
-            if len > 0 {
-                self.rope.remove(at..at + len);
-            }
-            if !text.is_empty() {
-                self.rope.insert(at, text);
-            }
             hunks.push(Hunk {
                 old: start..start + len,
                 new: at..at + text.len(),
             });
             added += text.len();
             removed += len;
+        }
+        if hunks.len() >= MANY_EDITS && hunks.len() * EDIT_BYTES >= self.rope.len() {
+            self.rope = reader::rebuild(&self.rope, edits);
+        } else {
+            for (hunk, (_, len, text)) in hunks.iter().zip(edits) {
+                let at = hunk.new.start;
+                if len > 0 {
+                    self.rope.remove(at..at + len);
+                }
+                if !text.is_empty() {
+                    self.rope.insert(at, text);
+                }
+            }
         }
         let before = self.version;
         self.version = Version(before.0 + 1);

@@ -1,6 +1,11 @@
-use std::{iter, ops::Range, sync::Arc};
+use std::{
+    iter,
+    ops::Range,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use proptest::prelude::*;
+use regex::RegexBuilder;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::*;
@@ -124,8 +129,13 @@ fn op() -> impl Strategy<Value = Op> {
         any::<usize>(),
         prop::collection::vec(0..PIECES.len(), 0..3),
     );
+    // Many edits build a new rope, a few go into the rope one by one.
+    let edits = prop_oneof![
+        5 => prop::collection::vec(edit.clone(), 1..4),
+        1 => prop::collection::vec(edit, 32..40),
+    ];
     prop_oneof![
-        6 => (prop::collection::vec(edit, 1..4), any::<bool>(), any::<usize>())
+        6 => (edits, any::<bool>(), any::<usize>())
             .prop_map(|(edits, reverse, step)| Op::Edit { edits, reverse, step }),
         3 => Just(Op::Undo),
         2 => Just(Op::Redo),
@@ -679,7 +689,8 @@ proptest! {
     /// patches that do not describe the change; anchors that miss a patch; an old snapshot that changes; wrong
     /// lines, points, UTF-16 offsets, caret stops or word moves where the text crosses two pieces of the rope;
     /// carets of another view that land inside a character; edits from `edits_to` that do not make the text;
-    /// `is_modified` that is `false` while the text differs from the saved one.
+    /// `is_modified` that is `false` while the text differs from the saved one; a transaction of many edits that
+    /// builds a new rope and gives another text, other lines or other positions than edits one by one.
     #[test]
     fn edits_and_undo_agree_with_a_model_of_whole_texts(
         initial in initial_text(),
@@ -967,4 +978,189 @@ fn selections_follow_an_edit_of_another_view() {
     assert_eq!(view.all(), [caret(1), selection(5, 5, Some(8))]);
     let view = Selections::new(carets, 2);
     assert_eq!(view.all(), [caret(1), selection(5, 5, Some(9))]);
+}
+
+/// Texts for searches: words, a Russian letter in two cases, an emoji, a single `\r` and line breaks.
+const SEARCH_PIECES: [&str; 10] = ["a", "aa", "b", "_", " ", "я", "Я", "😀", "\r", "\n"];
+/// Regex patterns: overlaps, empty matches, line starts and ends, words, case folding. Then texts for Words
+/// without Regex and with Match Case off: with and without a word character at each end, and with overlaps.
+const QUERIES: [(&str, bool); 12] = [
+    ("aa", true),
+    ("a*", true),
+    ("^", true),
+    ("$", true),
+    (r"\w+", true),
+    ("a|", true),
+    ("(?i)я", true),
+    (r"\s*$", true),
+    ("я", false),
+    ("aa", false),
+    ("a a", false),
+    ("😀_", false),
+];
+
+fn query(text: &str, regex: bool, match_case: bool, words: bool) -> Query {
+    Query {
+        text: text.to_owned(),
+        regex,
+        match_case,
+        words,
+    }
+}
+
+/// The texts of the matches in `scope`.
+fn found<'a>(query: &Query, text: &'a str, scope: Range<usize>) -> Vec<&'a str> {
+    let matches = Search::new(query)
+        .unwrap()
+        .find_all(text, scope, usize::MAX, &AtomicBool::new(false))
+        .unwrap();
+    assert!(!matches.more);
+    matches
+        .ranges
+        .into_iter()
+        .map(|range| &text[range])
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Mistakes: the matches differ from those of the regex library, for example an empty match directly after
+    /// a match, a lost empty match at the end, or a search that does not move on; Words without Regex differs
+    /// from word boundaries in the pattern; a scope keeps a match that crosses its end; Next or Previous disagree
+    /// with the list, also from an offset inside a match; a limit loses matches or the flag.
+    #[test]
+    fn matches_agree_with_the_regex_library(
+        pieces in prop::collection::vec(0..SEARCH_PIECES.len(), 0..30),
+        choice in 0..QUERIES.len(),
+        end in any::<usize>(),
+        offset in any::<usize>(),
+        limit in 0..5usize,
+    ) {
+        let text: String = pieces.iter().map(|&i| SEARCH_PIECES[i]).collect();
+        let (pattern, regex) = QUERIES[choice];
+        let search = Search::new(&query(pattern, regex, regex, !regex)).unwrap();
+        let model = if regex {
+            pattern.to_owned()
+        } else {
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let side = |c, half| if word(c) { half } else { "" };
+            format!(
+                "(?i){}{}{}",
+                side(pattern.chars().next(), r"\b{start-half}"),
+                regex::escape(pattern),
+                side(pattern.chars().next_back(), r"\b{end-half}"),
+            )
+        };
+        let expected: Vec<Range<usize>> = RegexBuilder::new(&model)
+            .multi_line(true)
+            .build()
+            .unwrap()
+            .find_iter(&text)
+            .map(|m| m.range())
+            .collect();
+        let stop = AtomicBool::new(false);
+        let all = 0..text.len();
+        let b = boundaries(&text);
+        let (end, offset) = (b[end % b.len()], b[offset % b.len()]);
+        let scoped: Vec<Range<usize>> = expected.iter().take_while(|m| m.end <= end).cloned().collect();
+        assert_eq!(search.find_all(&text, 0..end, usize::MAX, &stop).unwrap().ranges, scoped);
+        let limited = search.find_all(&text, all.clone(), limit, &stop).unwrap();
+        assert_eq!(limited.ranges, expected[..limit.min(expected.len())]);
+        assert_eq!(limited.more, expected.len() > limit);
+        let next = expected
+            .iter()
+            .find(|m| m.start > offset || (m.start == offset && !m.is_empty()));
+        assert_eq!(search.find_next(&text, all.clone(), offset, &stop).as_ref(), next);
+        let previous = expected.iter().rev().find(|m| m.start < offset);
+        assert_eq!(search.find_previous(&text, all, offset, &stop).as_ref(), previous);
+    }
+}
+
+/// Mistakes: the search cuts the text at the scope, so that `^` matches at its start, `$` at its end, and a cut
+/// word counts as a whole word.
+#[test]
+fn a_scope_keeps_the_text_around_it() {
+    let text = "ab cd\nef";
+    assert_eq!(
+        found(&query(r"^\w+", true, true, false), text, 3..8),
+        ["ef"]
+    );
+    assert!(found(&query(r"\w+$", true, true, false), text, 0..4).is_empty());
+    assert_eq!(
+        found(&query(r"\w+$", true, true, false), text, 0..5),
+        ["cd"]
+    );
+    assert!(found(&query("c", false, true, true), text, 3..4).is_empty());
+    assert_eq!(found(&query("c", false, true, false), text, 3..4), ["c"]);
+}
+
+/// Mistakes: Match Case off does not fold Russian letters, or folds `ß` into `SS`; Words checks a side where the
+/// text has no word character, or misses a whole word inside a part, or behind a shorter match; `.` or `$` take a
+/// single `\r` for a line break; a wrong pattern, also one too large for the library, panics, or becomes correct
+/// with Words.
+#[test]
+fn search_options() {
+    let all = |query: &Query, text: &'static str| found(query, text, 0..text.len());
+    assert_eq!(
+        all(&query("строка", false, false, false), "Строка строка").len(),
+        2
+    );
+    assert_eq!(
+        all(&query("строка", false, true, false), "Строка строка").len(),
+        1
+    );
+    assert_eq!(all(&query("ß", false, false, false), "SS ß"), ["ß"]);
+    assert_eq!(
+        all(&query(".len", false, true, true), "v.len() x.lens"),
+        [".len"]
+    );
+    let text = "counter count recount";
+    assert_eq!(all(&query("count", false, true, true), text), ["count"]);
+    assert_eq!(all(&query("a a", false, true, true), "ba a a"), ["a a"]);
+    assert_eq!(
+        all(&query("ab|abc", true, true, true), "abc ab"),
+        ["abc", "ab"]
+    );
+    assert_eq!(all(&query("x.y", true, true, false), "x\ry").len(), 1);
+    assert!(all(&query("x$", true, true, false), "x\ry").is_empty());
+    assert_eq!(all(&query(r"a\nb", true, true, false), "a\nb").len(), 1);
+    for (pattern, words) in [
+        ("(", false),
+        ("(?=a)", false),
+        (r"(a)\1", false),
+        (r"\w{1000}", false),
+        ("a)|(b", true),
+    ] {
+        assert!(
+            Search::new(&query(pattern, true, true, words)).is_err(),
+            "{pattern}"
+        );
+    }
+}
+
+/// Mistakes: a digit after a group number joins it although the longer group does not exist; `$$`, `\$`, `\n` or
+/// `\t` stay as typed; a group that took no part leaves text; a wrong replacement gives text, not an error;
+/// without Regex, `$1` is not literal.
+#[test]
+fn replacement_rules() {
+    let text = "key: value";
+    let search = Search::new(&query(r"(\w+): (?P<v>\w+)(x)?", true, true, false)).unwrap();
+    let replace = |replacement: &str| {
+        search
+            .replacement(replacement)
+            .map(|r| r.text(text, 0..text.len()))
+    };
+    assert_eq!(
+        replace(r"$2=$1$$\$\n\t\q$3${v}$10[$0]").unwrap(),
+        "value=key$$\n\tqvaluekey0[key: value]"
+    );
+    for wrong in ["$", "$x", "$4", "${w}", "${v"] {
+        assert!(replace(wrong).is_err(), "{wrong}");
+    }
+    let literal = Search::new(&query("key", false, true, false)).unwrap();
+    assert_eq!(
+        literal.replacement(r"$1\n").unwrap().text(text, 0..3),
+        r"$1\n"
+    );
 }

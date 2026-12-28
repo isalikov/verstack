@@ -7683,6 +7683,7 @@ name = "verstack-text"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "regex",
  "ropey",
  "similar",
  "unicode-segmentation",

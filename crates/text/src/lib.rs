@@ -12,6 +12,8 @@ mod clusters;
 mod diff;
 mod document;
 mod patch;
+mod reader;
+mod search;
 mod selections;
 mod snapshot;
 
@@ -21,5 +23,6 @@ mod tests;
 pub use anchors::Anchors;
 pub use document::{Document, NextUndo, Reverted, StepId, Version};
 pub use patch::{Edit, Hunk, Patch, Side};
+pub use search::{Matches, Query, Replacement, Search, SearchError};
 pub use selections::{Selection, Selections};
 pub use snapshot::{Point, Snapshot};

@@ -2,7 +2,9 @@
 
 use std::{iter, mem, ops::Range};
 
-use ropey::Rope;
+use ropey::{Rope, iter::Chunks};
+
+use crate::reader::Reader;
 
 /// At `start`, the text `deleted` gives way to `inserted`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,21 +38,21 @@ impl Change {
 
     /// The edits that make the text after the change: (start, length of the old text, new text).
     /// The positions are in the text before all of them.
-    pub fn forward(&self) -> impl Iterator<Item = (usize, usize, &str)> {
+    pub fn forward(&self) -> impl Iterator<Item = (usize, usize, &str)> + Clone {
         self.replaces
             .iter()
             .map(|r| (r.start, r.deleted.len(), r.inserted.as_str()))
     }
 
     /// The edits that give back the text before the change, in positions of the text after it.
-    pub fn backward(&self) -> impl Iterator<Item = (usize, usize, &str)> {
+    pub fn backward(&self) -> impl Iterator<Item = (usize, usize, &str)> + Clone {
         self.after_ranges()
             .zip(&self.replaces)
             .map(|(range, r)| (range.start, range.len(), r.deleted.as_str()))
     }
 
     /// Where the new text of each replacement is in the text after the change.
-    fn after_ranges(&self) -> impl Iterator<Item = Range<usize>> {
+    fn after_ranges(&self) -> impl Iterator<Item = Range<usize>> + Clone {
         let (mut added, mut removed) = (0, 0);
         self.replaces.iter().map(move |r| {
             let start = r.start + added - removed;
@@ -104,52 +106,62 @@ impl Change {
         if deleted != inserted {
             return false;
         }
-        // Only the part from the first to the last replacement can differ.
+        // If each replacement keeps its length, all positions stay. `new` left out the ones that change nothing.
+        if self
+            .replaces
+            .iter()
+            .all(|r| r.deleted.len() == r.inserted.len())
+        {
+            return self.replaces.is_empty();
+        }
+        // Only the part from the first to the last replacement can differ. Before the change, it is the deleted
+        // texts with the unchanged text of `after` between them.
         let ranges: Vec<Range<usize>> = self.after_ranges().collect();
-        let gaps: Vec<Range<usize>> = ranges
-            .windows(2)
-            .map(|pair| pair[0].end..pair[1].start)
-            .collect();
-        let pieces = |text: fn(&Replace) -> &str| {
-            self.replaces
-                .iter()
-                .zip(gaps.iter().map(Some).chain(iter::once(None)))
-                .flat_map(move |(r, gap)| {
-                    iter::once(text(r)).chain(
-                        gap.into_iter()
-                            .flat_map(|gap| after.slice(gap.clone()).chunks()),
-                    )
-                })
+        let mut expected = Expected {
+            chunks: after
+                .slice(ranges[0].start..ranges[ranges.len() - 1].end)
+                .chunks(),
+            rest: &[],
         };
-        same_text(pieces(|r| &r.deleted), pieces(|r| &r.inserted))
+        let mut gaps = Reader::new(after);
+        for (i, r) in self.replaces.iter().enumerate() {
+            let mut same = expected.take(r.deleted.as_bytes());
+            if let Some(next) = ranges.get(i + 1) {
+                gaps.read(ranges[i].end..next.start, |piece| {
+                    same = same && expected.take(piece.as_bytes());
+                });
+            }
+            if !same {
+                return false;
+            }
+        }
+        true
     }
 }
 
-/// Compares two texts in pieces.
-fn same_text<'a>(
-    mut a: impl Iterator<Item = &'a str>,
-    mut b: impl Iterator<Item = &'a str>,
-) -> bool {
-    let (mut x, mut y): (&[u8], &[u8]) = (&[], &[]);
-    loop {
-        while x.is_empty()
-            && let Some(piece) = a.next()
-        {
-            x = piece.as_bytes();
+/// The text of a rope slice, compared piece by piece.
+struct Expected<'a> {
+    chunks: Chunks<'a>,
+    rest: &'a [u8],
+}
+
+impl Expected<'_> {
+    /// Whether the text goes on with `piece`. Moves past it.
+    fn take(&mut self, mut piece: &[u8]) -> bool {
+        while !piece.is_empty() {
+            if self.rest.is_empty() {
+                match self.chunks.next() {
+                    Some(chunk) => self.rest = chunk.as_bytes(),
+                    None => return false,
+                }
+            }
+            let n = piece.len().min(self.rest.len());
+            if piece[..n] != self.rest[..n] {
+                return false;
+            }
+            (piece, self.rest) = (&piece[n..], &self.rest[n..]);
         }
-        while y.is_empty()
-            && let Some(piece) = b.next()
-        {
-            y = piece.as_bytes();
-        }
-        if x.is_empty() || y.is_empty() {
-            return x.is_empty() && y.is_empty();
-        }
-        let n = x.len().min(y.len());
-        if x[..n] != y[..n] {
-            return false;
-        }
-        (x, y) = (&x[n..], &y[n..]);
+        true
     }
 }
 

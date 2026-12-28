@@ -17,7 +17,6 @@ What the next session must know:
 
 Known limits:
 
-- ⇥ on all lines of a file of 200,000 lines takes half a second, because `text` applies the edits one by one.
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
 - When macOS ends Verstack (Quit in the Dock, log out), there are only 200 ms to save.
 
