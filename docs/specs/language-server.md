@@ -64,10 +64,10 @@ rust-analyzer gets this environment, so `cargo`, the linker and `RUSTFLAGS` are 
 | Found | Message | Action |
 |---|---|---|
 | rustup and the toolchain, no component | rust-analyzer is not installed for the toolchain 1.101.0. | **Install**: `rustup component add rust-analyzer` in the project root, then start |
-| rustup, the toolchain of the project is not installed | The toolchain 1.101.0 of this project is not installed. | **Install Toolchain**: `rustup toolchain install` in the project root, then start |
+| rustup, the toolchain of the project is not installed | The toolchain 1.101.0 of this project is not installed. | **Install Toolchain**: `rustup toolchain install --no-self-update` in the project root, then start |
 | no rustup, nothing in `PATH` | Verstack cannot find rust-analyzer. Install it with rustup or Homebrew, then click Retry. | **Retry** |
 
-The status bar shows the install while it runs, and the log gets its output. Verstack never downloads a server by itself: Zed users objected to downloads without their consent [Z12589]. rust-analyzer needs `rust-src`; if it is missing, rust-analyzer runs `rustup component add rust-src` itself [RAsys].
+A toolchain without `rustc` beside its `rust-analyzer` is not whole, and counts as not installed: an install that stopped in the middle leaves this state, and the same command repairs it. The status bar shows the install while it runs, its popup shows the last line of the output, and the log gets all of it. An install continues after the window or Verstack closes, because a rustup that is killed leaves half a toolchain. Two installs never run at the same time. Verstack never downloads a server by itself: Zed users objected to downloads without their consent [Z12589]. rust-analyzer needs `rust-src`; if it is missing, rust-analyzer runs `rustup component add rust-src` itself [RAsys].
 
 ## 3. Life
 
@@ -89,7 +89,7 @@ All else keeps the defaults of rust-analyzer. A project can change them in its o
 |---|---|---|---|
 | Safe Mode | the project is not trusted | rust-analyzer: Safe Mode | Trust Project… |
 | Not installed | section 2 | rust-analyzer: not installed (warning) | Install, Install Toolchain or Retry |
-| Installing | rustup runs | rust-analyzer: installing… | |
+| Installing | rustup runs | rust-analyzer: installing… | Show Log |
 | Starting | the process runs, `initialize` has no answer yet | rust-analyzer: starting… | Stop, Show Log |
 | Loading | initialized, the server is not `quiescent` | the newest progress, for example "rust-analyzer: Indexing 120/430", and a progress bar | Stop, Show Log |
 | Ready | `quiescent`, health `ok` | the icon only | Restart, Stop, Show Log |
@@ -129,6 +129,10 @@ The server gets each open document with the extension `.rs`, language id `rust`.
 | The file is deleted on disk (cases 5 and 6 of window.md) | `didClose`; `didOpen` again when a file comes back at the path |
 
 **Changes.** rust-analyzer asks for incremental sync [RAcap]. `editor` gives one `Edited` per transaction: the snapshot before, the patch and the snapshot after. `lsp` sends the hunks from the last to the first. The range of each comes from the snapshot before, and its text from the snapshot after at `hunk.new`. The hunks are sorted and do not overlap, so a later hunk never moves an earlier one. rust-analyzer applies the changes one by one and builds its line index again only when a change ends on or after the start line of the change before it [RAutil]. So this order is also its fast path. Transactions that wait in the queue for one document go into one `didChange`, in their order.
+
+**Edits while the server loads (planned with step 3).** Each `didChange` stops the indexing of rust-analyzer, and it begins again. A person who opens a project and types at once would never get an answer. So in the state Loading, `lsp` holds the edits of the open documents. When loading ends, it sends one change per document. `didOpen`, `didClose` and `didSave` do not wait: a save starts `cargo check`, which reads the disk. A close drops the held edits of its document. A question that needs the current text, for example Compare Text, sends the held edits first.
+
+Measured in this repository with 5 keys per second from the start of the indexing: with held edits, rust-analyzer was ready after 11.5 s and gave the right problems after 12.2 s. With edits that go at once, the indexing began 202 times, and rust-analyzer was not ready after 45 s.
 
 **Encoding.** Verstack offers `utf-8` first. rust-analyzer takes UTF-8 if the client offers it, and prefers any encoding to UTF-16 [RAcap]. With UTF-8 an LSP position is our `Point`: a line and a byte column. If a server takes UTF-16 or says nothing, `lsp` converts with `Snapshot::utf16_offset` (D3).
 
@@ -188,10 +192,10 @@ Rule for stage 2 (proposal):
    >
    > rust-analyzer runs the build scripts and procedural macros of this project and its dependencies. They can start any program on this Mac.
    >
-   > [Trust Project] [Trust All in “‹parent›”] [Safe Mode]
+   > [Trust Project] [Safe Mode]
 
    Return chooses Trust Project, and ⎋ chooses Safe Mode. The question comes by itself while the person can be typing, so an answer in the first 700 ms does not count, and the question comes again.
-3. Safe Mode: editing, saving and the tree work. The status bar shows "rust-analyzer: Safe Mode". Its popup and the action Trust Project… in the File menu ask the question again. Safe Mode lasts until the window closes.
+3. Safe Mode: editing, saving and the tree work. The status bar shows "rust-analyzer: Safe Mode". Its popup and the action Trust Project… in the File menu ask the question again. The popup also has Trust All in “‹parent›”…, which asks with the full path of the parent folder. This choice is not in the question that comes by itself: GPUI gives the first focus to a middle button, and Space would trust a folder with many projects. Safe Mode lasts until the window closes.
 4. Verstack keeps trusted real paths in `~/Library/Application Support/Verstack/trusted-projects.txt`, one per line. A trusted folder trusts all folders under it.
 
 ## 7. The interface of `language`
@@ -219,7 +223,8 @@ pub trait LanguageService: Send + Sync {
     fn can(&self, question: Question) -> Can;
 
     // Cheap: they only queue work.
-    fn open(&self, path: &Path, snapshot: &Snapshot);
+    // `saved` is the text of the last save or reload (planned with step 3): cargo reads that one.
+    fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot);
     fn edit(&self, path: &Path, edited: &Edited);
     fn saved(&self, path: &Path, snapshot: &Snapshot);
     fn close(&self, path: &Path);

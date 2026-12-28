@@ -96,7 +96,7 @@ Verstack has no folding yet, so there are no hidden lines. Later: the option "Ne
 
 The Project tab has no weak warnings: cargo gives problems for all files, but weak warnings come only for open files (section 6), so a weak warning list would change with the open tabs.
 
-**Rows.** A file group shows the file name, the folder in grey, and the count. A problem row shows the icon, the first line of the message, the code in grey, and the line and column in grey. Lines and columns start at 1, and a column counts characters.
+**Rows.** A file group shows the file name, the folder in grey, and the count. A problem row shows the icon, the first line of the message, the code in grey, and the line in grey. Lines start at 1. There is no column: for a file that is not open, the server gives it in bytes, and the row opens the exact place anyway.
 
 **Keys and mouse.** ↑ and ↓ select. A click selects. ⏎, F4 or a double click opens the place and focuses the editor [PTW]. ⌘C copies the full rustc text if the problem has one, else the message (proposal). Later: filters, sorting, groups, preview, the context menu, Show Quick-Fixes.
 
@@ -127,14 +127,14 @@ Users see what goes wrong: misplaced and old problems [Z31259]; a cargo problem 
 3. A refresh does not pull at once. It marks all open documents as old. 300 ms after the last edit or refresh, `lsp` pulls the old documents one at a time: the last edited first.
 4. One pull per document waits at a time. If a new pull is due, `lsp` cancels the old one.
 5. "Server cancelled" or "content modified": `lsp` keeps the old set and pulls again by rule 2 or 3. Another error: it keeps the old set and writes the log.
-6. While the state is Loading, `lsp` does not pull. Old sets stay. When loading ends, rust-analyzer sends a refresh, and rule 3 pulls all open documents.
+6. While the state is Loading, `lsp` does not pull, and it holds the edits (language-server.md, section 4). A pull in that time waits until the indexing ends. Old sets stay. When loading ends, rust-analyzer sends a refresh, and rule 3 pulls all open documents.
 7. A set stays on the screen until a new answer replaces it. No edit clears a set.
 8. A closed document loses its native problems.
 9. In the state Ready, the pull after an edit replaces the ping of language-server.md section 3.
 
 ### 6.3 Cargo problems (push)
 
-1. A check begins with the progress of a token that starts with `rust-analyzer/flycheck/` [RAml]. At that moment `lsp` takes, for each open document, the snapshot that matches the disk: the last saved or reloaded one. Pushes up to the next begin belong to that snapshot; a document that opens later takes its opened snapshot. The version in the push is not used.
+1. A check begins with the progress of a token that starts with `rust-analyzer/flycheck/` [RAml]. At that moment `lsp` takes, for each open document, the snapshot that matches the disk: the last saved or reloaded one. Pushes up to the next begin belong to that snapshot; a document that opens later takes the saved snapshot that `open` gives. The version in the push is not used.
 2. `lsp` keeps each open document's snapshot from the disk and the patches since it, in the limits of the log of `Document`: 1,000 patches and 100,000 hunks. Above the limits, the cargo problems of that document go away until the next check.
 3. While the person types, cargo problems stay and move with the text. A problem whose whole range is deleted goes away. A problem in one line also goes away when an edit changes the text inside its range, or adds or removes a word character at its edge: the person repairs it, and the next check tells the truth. A problem over many lines stays. A problem does not turn grey (Later).
 4. Each push replaces the cargo problems of its file, but `lsp` waits until the check ends or no push for this file came for 100 ms. During a check, rust-analyzer often pushes an empty list first and then the list again and again, each time longer: 84 pushes for 5,000 problems. Without the wait, the marks blink.
