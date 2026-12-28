@@ -59,7 +59,7 @@ Steps:
 | 1 | Daily editing without a server: Find and Replace in the file, line comments, Duplicate, Delete and Move Line, paired brackets and quotes, indent from the syntax | done |
 | 2 | `language` and `lsp`: Verstack starts rust-analyzer, sends each edit, shows its state, and continues when it fails | done |
 | 3 | Errors and warnings in the text and in a list, Next Error, Quick Documentation | in work |
-| 4 | Go to Declaration, Back and Forward, Find Usages | |
+| 4 | Go to Declaration, Back and Forward, Find Usages: [navigation.md](specs/navigation.md) | specified |
 | 5 | Completion, Parameter Info | |
 | 6 | `refactor`: Reformat Code, Show Context Actions, Rename with a preview and one undo in all files | |
 

@@ -641,7 +641,7 @@ Issues:
 - We did not run a JetBrains IDE or Zed. Behaviour marked "not documented" is our understanding, not a test: ← and → in the tree, focus after ⏎, ⌘W without tabs, ⌘W with focus in a tool window. [I138563] only suggests that ⌘1 hides a focused tool window.
 - Defaults that the JetBrains documentation does not give: the two autosave options, "Mark modified", "Show directory for non-unique file names", "Folders Always on Top", "Excluded Files", "When the current tab is closed, activate".
 - The tab limit: 10 in [EB], 30 in [I59306].
-- Whether JetBrains sorts names in natural order, how it shortens equal tab names, and where it opens a file that is open only in the other split.
+- Whether JetBrains sorts names in natural order, and how it shortens equal tab names. A file that is open only in the other split: by default a jump activates its tab there ([navigation.md](navigation.md), section 1).
 - How JetBrains acts on a read-only file when the person types in it.
 - Whether the row content of the kit tree can stop the toggle of a folder on one click.
 - Whether the native alert sheet makes the window inactive, and so starts a save. It does no harm.
