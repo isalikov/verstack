@@ -22,6 +22,7 @@ What the next session must know:
 
 Known limits:
 
+- A run of 10,000 or more unclosed brackets in one file makes each frame slow: 80 ms for 10,000 and 7.5 s for 100,000 (languages-2.md, section 6). The repair comes with group 2 of the languages: a stop by time in the query of the colours.
 - If the folder on disk is `Src` and the person types `src/b.rs` in New File, the file opens, but the tree does not select it.
 
 Speed in a release build, in a file of 200,000 lines: no key and no frame takes more than 10 ms on the CPU, without the work of the graphics card. The first syntax tree takes about 1 second and a tree after one key 25 ms, both in the background.
@@ -104,11 +105,11 @@ The owner named this list on 2026-12-28. Colours need only a grammar of tree-sit
 | Group | Colours for | When |
 |---|---|---|
 | 1 | TOML, JSON, Markdown, YAML: they are in almost each Rust project: [languages.md](specs/languages.md). JSON, TOML, YAML and Markdown have their colours and editing rules. A file above its limit opens as plain text with banner B9. Not done: an edit that crosses the limit does not add or remove the tree | between the steps of stage 2, before step 4 |
-| 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf | between the steps of stage 2, after group 1 |
+| 2 | JavaScript, TypeScript, React, CSS, SCSS, Go, protobuf: [languages-2.md](specs/languages-2.md), specified | between the steps of stage 2, after group 1 |
 | 3 | Vue, styled-components and Emotion, code blocks in Markdown: one language inside another, which `syntax` cannot do yet. Vue also needs HTML | stage 4 |
 | 4 | Stylus: we found no grammar of tree-sitter for it, so we write our own | stage 4 |
 
-The grammars of groups 1 and 2 are on crates.io with the MIT license (looked up on 2026-12-28). A release contains their license texts.
+The grammars of groups 1 and 2 have the MIT license. They are on crates.io, except YAML and Go, which come from git at a fixed commit. A release contains their license texts.
 
 Analysis means errors, completion and Go to Declaration. It needs a language server for each language. The names below are candidates: a researcher checks them before the work.
 
