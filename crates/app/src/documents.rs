@@ -576,6 +576,8 @@ impl OpenFile {
                                 self.buffer
                                     .update(cx, |buffer, cx| buffer.mark_saved(&snapshot, cx));
                                 self.saved = snapshot.clone();
+                                // The disk changed: the services check it again, and cargo problems belong to it.
+                                saved = Some(snapshot.clone());
                                 true
                             }
                             // Rule 7: only at the version of the job.
