@@ -294,6 +294,16 @@ impl Connection {
         method: &'static str,
         params: impl Serialize + Send + 'static,
     ) -> Asking<T> {
+        self.ask_with(method, params, Ok)
+    }
+
+    /// As [`Connection::ask`]. `convert` runs on the thread that reads, not on the thread that waits.
+    pub(crate) fn ask_with<T: DeserializeOwned, U: Send + 'static>(
+        &self,
+        method: &'static str,
+        params: impl Serialize + Send + 'static,
+        convert: impl FnOnce(T) -> Result<U, Unavailable> + Send + 'static,
+    ) -> Asking<U> {
         let (sender, receiver) = oneshot::channel();
         let id = self.request(method, Some(params), move |answer| {
             let answer = answer.and_then(|raw| {
@@ -301,7 +311,7 @@ impl Connection {
                     Unavailable::Failed(format!("a broken answer to {method}: {error}"))
                 })
             });
-            let _ = sender.send(answer);
+            let _ = sender.send(answer.and_then(convert));
         });
         Asking {
             receiver,

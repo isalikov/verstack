@@ -69,12 +69,17 @@ pub(super) enum Event {
         encoding: Encoding,
         params: Box<RawValue>,
     },
-    CheckBegin,
+    CheckBegin {
+        generation: u64,
+    },
     CheckEnd {
         generation: u64,
     },
-    /// The server can answer pulls now, or it loads and cannot.
-    Pullable(bool),
+    /// The server can answer pulls now, or it loads and cannot. `generation` is the process that can.
+    Pullable {
+        pullable: bool,
+        generation: u64,
+    },
     /// Stopped, Failed or Not installed: all problems go.
     Gone,
 }
@@ -202,6 +207,8 @@ pub(crate) struct Doc {
     native: Vec<Diagnostic>,
     cargo: Vec<(Diagnostic, bool)>,
     outside_crates: bool,
+    /// Rule 6.4.5: a native answer had a syntax error since the begin of the last check.
+    syntax: bool,
     /// The editor got a set. Before the first native answer, an empty set would be a false "no problems".
     shown: bool,
     /// It needs a pull.
@@ -231,6 +238,7 @@ impl Doc {
             native: Vec::new(),
             cargo: Vec::new(),
             outside_crates: false,
+            syntax: false,
             shown: false,
             old: true,
             rank: now,
@@ -304,7 +312,7 @@ impl Doc {
         encoding: Encoding,
         items: &[Diagnostic<Point>],
     ) -> bool {
-        let native = match self.since(sent.version()) {
+        let mut native: Vec<Diagnostic> = match self.since(sent.version()) {
             None => return false,
             Some(steps) => (items.iter())
                 .map(|item| {
@@ -316,6 +324,14 @@ impl Doc {
                 })
                 .collect(),
         };
+        native.sort_by_key(|item| item.range.start);
+        // Rule 6.4.3: the person fixed the mistake, and the live analysis agrees.
+        let before = twins(&self.native, &self.cargo, &self.newest);
+        let after = twins(&native, &self.cargo, &self.newest);
+        let mut fixed =
+            (before.iter().zip(&after)).map(|(before, after)| before.is_some() && after.is_none());
+        self.cargo.retain(|_| !fixed.next().expect("one for each"));
+        self.syntax |= native.iter().any(syntax_error);
         self.native = native;
         true
     }
@@ -345,12 +361,34 @@ impl Doc {
                 .collect(),
         };
         self.cargo = cargo;
+        self.cargo.sort_by_key(|(item, _)| item.range.start);
     }
 
+    /// Both kinds, with one mark for each mistake (section 6.4).
     pub(crate) fn set(&self, path: &Path) -> FileDiagnostics {
-        let mut items: Vec<Diagnostic> = (self.native.iter().cloned())
-            .chain(self.cargo.iter().map(|(item, _)| item.clone()))
-            .collect();
+        let mut native = self.native.clone();
+        let mut items = Vec::with_capacity(native.len() + self.cargo.len());
+        let twins = twins(&self.native, &self.cargo, &self.newest);
+        for ((cargo, _), twin) in self.cargo.iter().zip(twins) {
+            match twin {
+                Some(index) => {
+                    let native = &mut native[index];
+                    native.severity = native.severity.max(cargo.severity);
+                    if cargo.full_text.is_some() {
+                        native.full_text = cargo.full_text.clone();
+                    }
+                    if !cargo.related.is_empty() {
+                        native.related = cargo.related.clone();
+                    }
+                }
+                // The places of a syntax error differ in the two, and cargo gives no code.
+                None if self.syntax
+                    && cargo.severity == Severity::Error
+                    && cargo.code.is_none() => {}
+                None => items.push(cargo.clone()),
+            }
+        }
+        items.append(&mut native);
         items.sort_by_key(|item| item.range.start);
         FileDiagnostics::Open {
             path: path.to_owned(),
@@ -359,6 +397,85 @@ impl Doc {
             outside_crates: self.outside_crates,
         }
     }
+}
+
+/// For each cargo problem, a native problem that is the same mistake (rule 6.4.1). Both lists are sorted by start,
+/// and both belong to `text`. A wrong join hides a mistake, so an unclear case does not join.
+fn twins(
+    native: &[Diagnostic],
+    cargo: &[(Diagnostic, bool)],
+    text: &Snapshot,
+) -> Vec<Option<usize>> {
+    let mut open = Vec::new();
+    let mut next = 0;
+    let mut twins: Vec<_> = (cargo.iter())
+        .map(|(cargo, _)| {
+            while let Some(item) = native.get(next)
+                && item.range.start <= cargo.range.end
+            {
+                open.push(next);
+                next += 1;
+            }
+            // The next cargo problems start later.
+            open.retain(|&index| native[index].range.end >= cargo.range.start);
+            (open.iter().copied()).find(|&index| {
+                let native = &native[index];
+                let errors =
+                    native.severity == Severity::Error && cargo.severity == Severity::Error;
+                native.range.start <= cargo.range.end
+                    && (same_code(native, cargo) || errors && native.range == cargo.range)
+            })
+        })
+        .collect();
+    // For an argument too many (E0061), rustc marks the name of the function and rust-analyzer the extra argument.
+    // On the line, each list must have one problem of the code without a twin.
+    let mut taken = vec![false; native.len()];
+    twins
+        .iter()
+        .flatten()
+        .for_each(|&index| taken[index] = true);
+    for (index, (item, _)) in cargo.iter().enumerate() {
+        if twins[index].is_some() {
+            continue;
+        }
+        let line = text.line_range(text.point(item.range.start).line);
+        let natives = native.partition_point(|native| native.range.start < line.start)
+            ..native.partition_point(|native| native.range.start <= line.end);
+        let cargos = cargo.partition_point(|(cargo, _)| cargo.range.start < line.start)
+            ..cargo.partition_point(|(cargo, _)| cargo.range.start <= line.end);
+        let mut free = natives.filter(|&other| !taken[other] && same_code(&native[other], item));
+        let alone = (cargos
+            .filter(|&other| twins[other].is_none() && same_code(&cargo[other].0, item)))
+        .count()
+            == 1;
+        if let (Some(other), None, true) = (free.next(), free.next(), alone) {
+            twins[index] = Some(other);
+        }
+    }
+    twins
+}
+
+fn same_code(native: &Diagnostic, cargo: &Diagnostic) -> bool {
+    let name = |item: &Diagnostic| item.code.as_ref().map(|code| code.name.clone());
+    native.code.is_some() && name(native) == name(cargo)
+}
+
+/// Section 7: a message or a full text keeps at most 64 KB, cut at a line end.
+fn cut(text: &str) -> Arc<str> {
+    const MAX: usize = 64 * 1024;
+    if text.len() <= MAX {
+        return text.into();
+    }
+    let lines = text.as_bytes()[..MAX]
+        .iter()
+        .rposition(|&byte| byte == b'\n');
+    text[..lines.unwrap_or_else(|| text.floor_char_boundary(MAX))].into()
+}
+
+fn syntax_error(item: &Diagnostic) -> bool {
+    item.code
+        .as_ref()
+        .is_some_and(|code| &*code.name == "syntax-error")
 }
 
 fn offsets(snapshot: &Snapshot, range: &Range<Point>, encoding: Encoding) -> Range<usize> {
@@ -479,6 +596,8 @@ struct State {
     /// An end that a begin can still follow, with the time of the end or of the last push after it, and the process of
     /// the check.
     ended: Option<(Instant, u64)>,
+    /// The newest process that sent a push, a check or a state.
+    generation: u64,
     /// Sets for the editor, until the next delivery.
     out: HashMap<PathBuf, FileDiagnostics>,
     deliver_checked: bool,
@@ -497,6 +616,7 @@ impl State {
             checked: false,
             checking: false,
             ended: None,
+            generation: 0,
             out: HashMap::new(),
             deliver_checked: false,
         }
@@ -571,6 +691,7 @@ impl State {
                 params,
             } => match serde_json::from_str::<Published>(params.get()) {
                 Ok(published) => {
+                    self.process(generation);
                     if let Some((at, _)) = &mut self.ended {
                         *at = now;
                     }
@@ -586,7 +707,8 @@ impl State {
                 }
                 Err(error) => (inner.log).event(format_args!("A broken push of problems: {error}")),
             },
-            Event::CheckBegin => {
+            Event::CheckBegin { generation } => {
+                self.process(generation);
                 self.ended = None;
                 if self.checking {
                     // The last check stopped. Its short lists are not complete, and the new check pushes again.
@@ -598,11 +720,19 @@ impl State {
                 self.apply(None);
                 for doc in self.docs.values_mut() {
                     doc.checked = doc.disk.clone();
+                    doc.syntax = doc.native.iter().any(syntax_error);
                 }
                 self.checking = true;
             }
-            Event::CheckEnd { generation } => self.ended = Some((now, generation)),
-            Event::Pullable(pullable) => {
+            Event::CheckEnd { generation } => {
+                self.process(generation);
+                self.ended = Some((now, generation));
+            }
+            Event::Pullable {
+                pullable,
+                generation,
+            } => {
+                self.process(generation);
                 self.pullable = pullable;
                 self.quiet = now;
                 for doc in self.docs.values_mut() {
@@ -729,10 +859,10 @@ impl State {
             },
             unused: tags.contains(&1),
             deprecated: tags.contains(&2),
-            message: wire.message.as_str().into(),
+            message: cut(&wire.message),
             full_text: (wire.data.as_ref())
                 .and_then(|data| data.get("rendered")?.as_str())
-                .map(Into::into),
+                .map(cut),
             code: code(wire).map(|name| Code {
                 name: name.into(),
                 url: (wire.code_description.as_ref())
@@ -796,6 +926,25 @@ impl State {
                 })
         });
         waiting.chain(taken).collect()
+    }
+
+    /// A message of a new process. The check of the old one does not go on: it crashed, or a restart stopped it.
+    fn process(&mut self, generation: u64) {
+        if generation <= self.generation {
+            return;
+        }
+        self.generation = generation;
+        match self.ended {
+            Some((_, old)) => self.end(old),
+            None if self.checking => {
+                // If cargo cannot start, the new process sends no begin and no end.
+                let cargo = &self.cargo;
+                self.waiting
+                    .retain(|path, waiting| !shrinks(cargo, path, waiting));
+                self.checking = false;
+            }
+            None => {}
+        }
     }
 
     /// The end of a check that no begin followed.
@@ -998,6 +1147,8 @@ pub(super) fn run(inner: Weak<Inner>, events: mpsc::Receiver<Event>, root: PathB
 mod tests {
     use std::sync::Mutex;
 
+    use verstack_text::Document;
+
     use super::*;
     use crate::{
         process::Launcher,
@@ -1047,31 +1198,33 @@ mod tests {
                 Some(_) => panic!("the file is not open"),
             }
         };
-        let push = |count: usize| {
+        let push_from = |generation: u64, count: usize| {
             let problem = r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"m"}"#;
             let problems = vec![problem; count].join(",");
             let params = format!(r#"{{"uri":"file:///p/a.rs","diagnostics":[{problems}]}}"#);
             Some(Event::Push {
-                generation: 1,
+                generation,
                 encoding: Encoding::Utf8,
                 params: RawValue::from_string(params).unwrap(),
             })
         };
+        let push = |count| push_from(1, count);
+        let begin = || Some(Event::CheckBegin { generation: 1 });
         let end = || Some(Event::CheckEnd { generation: 1 });
         // The last check found 3 problems.
-        at(0, Some(Event::CheckBegin));
+        at(0, begin());
         at(10, push(3));
         at(20, end());
         assert_eq!(at(320, None), Some(3));
         // A save begins a check, and its first list is short.
-        assert_eq!(at(1000, Some(Event::CheckBegin)), None);
+        assert_eq!(at(1000, begin()), None);
         assert_eq!(at(1010, push(1)), None);
         assert_eq!(at(1200, None), None, "a short list waits for the end");
         // Another save stops it. A push of the stopped check comes after its end, and the next begin 230 ms later.
         assert_eq!(at(1300, end()), None);
         assert_eq!(at(1400, push(2)), None);
         assert_eq!(at(1610, None), None, "a push after an end makes it wait");
-        assert_eq!(at(1630, Some(Event::CheckBegin)), None);
+        assert_eq!(at(1630, begin()), None);
         // The new check ends.
         assert_eq!(at(1700, push(1)), None);
         assert_eq!(at(2000, end()), None);
@@ -1080,5 +1233,103 @@ mod tests {
             Some(1),
             "the end of the check takes the short list"
         );
+        // A crash in a check. The next process cannot start cargo: it pushes an empty list, and no begin or end.
+        assert_eq!(at(3000, begin()), None);
+        assert_eq!(at(3010, push_from(2, 0)), None);
+        assert_eq!(at(3110, None), Some(0), "a new process ends the old check");
+    }
+
+    /// Section 6.4: rust-analyzer and cargo find many mistakes both, and their places can differ.
+    #[test]
+    fn one_mistake_has_one_mark() {
+        let snapshot = Document::new("foo(1, 2);\nlet x: u8 = \"\";\nuse(v);\n{\n").snapshot();
+        let problem = |line, columns: Range<usize>, code: Option<&str>| Diagnostic {
+            range: Point {
+                line,
+                column: columns.start,
+            }..Point {
+                line,
+                column: columns.end,
+            },
+            severity: Severity::Error,
+            unused: false,
+            deprecated: false,
+            message: "".into(),
+            full_text: None,
+            code: code.map(|name| Code {
+                name: name.into(),
+                url: None,
+            }),
+            related: Arc::from([]),
+            id: DiagnosticId(0),
+        };
+        let marks = |doc: &Doc| {
+            let FileDiagnostics::Open { items, .. } = doc.set(Path::new("/a.rs")) else {
+                unreachable!("an open document");
+            };
+            (items.iter())
+                .map(|item| (item.range.clone(), item.full_text.is_some()))
+                .collect::<Vec<_>>()
+        };
+        let mut doc = Doc::new(snapshot.clone(), snapshot.clone(), Instant::now());
+        let cargo = [
+            problem(0, 0..3, Some("E0061")),
+            problem(1, 12..14, Some("E0308")),
+            problem(2, 4..5, Some("E0382")),
+            problem(3, 1..1, None),
+        ];
+        let cargo = cargo.map(|item| Diagnostic {
+            full_text: Some("rustc".into()),
+            ..item
+        });
+        doc.cargo_from(&snapshot, Encoding::Utf8, &cargo);
+        // An argument too many: rustc marks the name, rust-analyzer the extra argument. Only cargo finds a borrow
+        // error.
+        let too_many = problem(0, 7..9, Some("E0061"));
+        let native = [
+            too_many.clone(),
+            problem(1, 12..14, Some("E0308")),
+            problem(3, 0..1, Some("syntax-error")),
+        ];
+        assert!(doc.native_from(&snapshot, Encoding::Utf8, &native));
+        let all = [
+            (7..9, true),
+            (23..25, true),
+            (31..32, true),
+            (35..36, false),
+        ];
+        assert_eq!(marks(&doc), all);
+        // The person fixes the type and the brace: the cargo copies go too, until the next check.
+        assert!(doc.native_from(&snapshot, Encoding::Utf8, &[too_many]));
+        assert_eq!(marks(&doc), [(7..9, true), (31..32, true)]);
+        // One line and one code: the cargo problems, the native problems, the marks.
+        let line = Document::new(&"a".repeat(200)).snapshot();
+        let cases: [[&[(usize, usize)]; 3]; 4] = [
+            // rust-analyzer finds only the first of two mistakes.
+            [&[(10, 15), (50, 55)], &[(10, 15)], &[(10, 15), (50, 55)]],
+            // The outer problem reaches far, and the inner one does not touch the native problem.
+            [&[(0, 100), (10, 15)], &[(90, 95)], &[(10, 15), (90, 95)]],
+            // Two calls with an argument too many, and only one list has both: not clear.
+            [
+                &[(0, 3), (20, 23)],
+                &[(27, 29)],
+                &[(0, 3), (20, 23), (27, 29)],
+            ],
+            [&[(0, 3)], &[(7, 9), (27, 29)], &[(0, 3), (7, 9), (27, 29)]],
+        ];
+        for [cargo, native, expected] in cases {
+            let problems = |ranges: &[(usize, usize)]| {
+                (ranges.iter())
+                    .map(|&(start, end)| problem(0, start..end, Some("E0308")))
+                    .collect::<Vec<_>>()
+            };
+            let mut doc = Doc::new(line.clone(), line.clone(), Instant::now());
+            doc.cargo_from(&line, Encoding::Utf8, &problems(cargo));
+            assert!(doc.native_from(&line, Encoding::Utf8, &problems(native)));
+            let ranges: Vec<_> = (marks(&doc).into_iter())
+                .map(|(range, _)| (range.start, range.end))
+                .collect();
+            assert_eq!(ranges, expected, "cargo {cargo:?}, native {native:?}");
+        }
     }
 }

@@ -27,17 +27,18 @@ use gen_lsp_types::{
     ClientCapabilities, ClientDiagnosticsTagOptions, ClientInfo, ConfigurationParams,
     DiagnosticClientCapabilities, DiagnosticTag, DiagnosticWorkspaceClientCapabilities,
     DiagnosticsCapabilities, DidChangeWatchedFilesClientCapabilities, DidSaveTextDocumentParams,
-    GeneralClientCapabilities, InitializeParams, InitializeResult, InitializedParams,
-    LogMessageParams, MessageType, PositionEncodingKind, PublishDiagnosticsClientCapabilities,
-    ShowMessageParams, TextDocumentClientCapabilities, TextDocumentIdentifier,
+    GeneralClientCapabilities, HoverClientCapabilities, HoverParams, InitializeParams,
+    InitializeResult, InitializedParams, LogMessageParams, MarkupContent, MarkupKind, MessageType,
+    PositionEncodingKind, PublishDiagnosticsClientCapabilities, ShowMessageParams,
+    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentPositionParams,
     TextDocumentSyncClientCapabilities, WindowClientCapabilities, WorkspaceClientCapabilities,
     WorkspaceFolder, WorkspaceFoldersInitializeParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use verstack_language::{
-    Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health, LanguageService,
-    Level, Message, Missing, Progress, Question, State, Status, Unavailable,
+    Answer, Ask, Can, Diagnostics, Documentation, Edited, End, FileDiagnostics, Health,
+    LanguageService, Level, Message, Missing, Progress, Question, State, Status, Unavailable,
 };
 use verstack_text::Snapshot;
 
@@ -385,7 +386,10 @@ impl Inner {
         }
         // Under the lock, so that the problems see the changes of the state and of the documents in their order.
         if locked.pullable() != pullable {
-            self.tell(Event::Pullable(!pullable));
+            self.tell(Event::Pullable {
+                pullable: !pullable,
+                generation: locked.live.as_ref().map_or(0, |live| live.generation),
+            });
         }
         if locked.gone() && !gone {
             self.tell(Event::Gone);
@@ -524,7 +528,7 @@ impl Handler for Events {
                 let token = token.to_string();
                 inner.update_live(generation, |locked| {
                     match value.kind.as_str() {
-                        "begin" if check => inner.tell(Event::CheckBegin),
+                        "begin" if check => inner.tell(Event::CheckBegin { generation }),
                         "end" if check => inner.tell(Event::CheckEnd { generation }),
                         _ => {}
                     }
@@ -1195,6 +1199,10 @@ fn initialize_params(config: &Config) -> InitializeParams {
                     diagnostics_capabilities: diagnostics,
                     ..Default::default()
                 }),
+                hover: Some(HoverClientCapabilities {
+                    content_format: Some(vec![MarkupKind::Markdown]),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             window: Some(WindowClientCapabilities {
@@ -1370,6 +1378,14 @@ impl Server {
     }
 }
 
+/// An answer to `textDocument/hover`. The capabilities ask for Markdown, so the older forms of the protocol do not
+/// come.
+#[derive(Deserialize)]
+struct Hover {
+    contents: MarkupContent,
+    range: Option<gen_lsp_types::Range>,
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let (done, _) = oneshot::channel();
@@ -1414,8 +1430,58 @@ impl LanguageService for Server {
         Can::No
     }
 
-    fn documentation(&self, _: &Path, _: &Snapshot, _: usize) -> Ask<Option<Documentation>> {
-        future::ready(Err(Unavailable::NotSupported)).boxed()
+    fn documentation(
+        &self,
+        path: &Path,
+        snapshot: &Snapshot,
+        offset: usize,
+    ) -> Ask<Option<Documentation>> {
+        let not = |reason| future::ready(Err(reason)).boxed();
+        let locked = self.inner.lock();
+        let Some(sent) = locked.documents.get(path) else {
+            return not(Unavailable::NotSupported);
+        };
+        if sent.version() != snapshot.version() {
+            return not(Unavailable::Outdated);
+        }
+        if locked.gone() {
+            return not(Unavailable::Stopped);
+        }
+        // The held edits would start the indexing again.
+        let Some(live) =
+            (locked.live.as_ref()).filter(|live| live.ready && !locked.held.contains_key(path))
+        else {
+            return not(Unavailable::NotReady);
+        };
+        let (sent, encoding, version) = (sent.clone(), live.encoding, sent.version());
+        // While the server loads, it can answer nothing where it knows something later.
+        let complete = locked.pullable();
+        let params = HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: sync::uri(path).into(),
+                },
+                position: sync::position(&sent, offset, encoding),
+            },
+            work_done_progress_params: Default::default(),
+        };
+        let answer = move |hover: Option<Hover>| {
+            let value = hover.map(|hover| Documentation {
+                range: hover.range.map_or(offset..offset, |range| {
+                    sync::offset(&sent, range.start, encoding)
+                        ..sync::offset(&sent, range.end, encoding)
+                }),
+                markdown: hover.contents.value.into(),
+            });
+            Ok(Answer {
+                version,
+                value,
+                complete,
+            })
+        };
+        (live.connection)
+            .ask_with("textDocument/hover", params, answer)
+            .boxed()
     }
 
     fn open(&self, path: &Path, snapshot: &Snapshot, saved: &Snapshot) {
