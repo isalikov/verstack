@@ -173,6 +173,32 @@ fn scroll_keeps_the_text_at_the_top_edge() {
     assert_eq!(top_text(&scroll, &document), "line 51");
 }
 
+/// Space below the last line. Mistakes: the last line cannot come up to the top edge, a text that fits into the view
+/// scrolls, or ⌘End scrolls into the space, so the caret is not at the bottom edge as before.
+#[test]
+fn the_last_line_can_scroll_to_the_top_but_text_end_keeps_it_at_the_bottom() {
+    const LINE: f32 = 20.;
+    let mut scroll = Scroll::default();
+    let long = Document::new(&"line\n".repeat(99)).snapshot();
+    scroll.set_y(f64::MAX, &long, LINE, 200.);
+    assert_eq!((scroll.top_line(&long), scroll.top_offset), (99, 0.));
+    let short = Document::new(&"line\n".repeat(9)).snapshot();
+    scroll.set_y(f64::MAX, &short, LINE, 200.);
+    assert_eq!(scroll.y(&short, LINE), 0.);
+
+    let mut app = TestAppContext::single();
+    let (editor, cx) = open(&mut app, &format!("|{}", "line\n".repeat(300)));
+    cx.dispatch_action(actions::TextEnd);
+    cx.run_until_parked();
+    let frame = editor.read_with(cx, |editor, _| editor.frame.clone().expect("a frame"));
+    let bottom = frame.line_top(300) + frame.line_height;
+    assert!(
+        (f32::from(bottom) - f32::from(frame.text_bounds.bottom())).abs() < 0.5,
+        "{bottom:?} {:?}",
+        frame.text_bounds
+    );
+}
+
 /// Mistake: Shrink Selection after a change in another view or an undo gives back selections of the old text. They
 /// can end inside a character, and the next frame panics. A change of the same length inside the selection keeps
 /// the selection equal, so only the version shows the change.

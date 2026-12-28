@@ -27,11 +27,20 @@ impl Scroll {
         self.top_line(snapshot) as f64 * line_height as f64 + self.top_offset as f64
     }
 
+    /// The largest `y`: the last line can come up to the top edge. A text that fits into the view does not scroll.
+    pub fn max_y(snapshot: &Snapshot, line_height: f32, view_height: f32) -> f64 {
+        let lines = snapshot.line_count() as f64;
+        if lines * line_height as f64 <= view_height as f64 {
+            0.
+        } else {
+            (lines - 1.) * line_height as f64
+        }
+    }
+
     /// Scrolls so that `y` pixels of lines are above the top edge, and not more than the text allows.
     pub fn set_y(&mut self, y: f64, snapshot: &Snapshot, line_height: f32, view_height: f32) {
         let lines = snapshot.line_count();
-        let max = (lines as f64 * line_height as f64 - view_height as f64).max(0.);
-        let y = y.clamp(0., max);
+        let y = y.clamp(0., Self::max_y(snapshot, line_height, view_height));
         let line = ((y / line_height as f64) as usize).min(lines - 1);
         self.top = snapshot.line_range(line).start;
         self.top_offset = (y - line as f64 * line_height as f64) as f32;

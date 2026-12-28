@@ -18,6 +18,7 @@ use crate::{
     columns::{Columns, LONG_LINE, cluster_width, is_control},
     editor::Editor,
     pairs,
+    scroll::Scroll,
     style::{EditorStyle, KindStyle},
 };
 
@@ -468,7 +469,8 @@ fn layout(
 
     let primary = *editor.selections.primary();
     let primary_line = snapshot.point(primary.caret).line;
-    let mut y = editor.scroll.y(&snapshot, height);
+    let current_y = editor.scroll.y(&snapshot, height);
+    let mut y = current_y;
     if editor.autoscroll {
         let line_top = primary_line as f64 * height as f64;
         let hidden = line_top < y || line_top + height as f64 > y + view_height as f64;
@@ -480,6 +482,10 @@ fn layout(
                 (primary_line as f64 + 1. + MARGIN_LINES) * height as f64 - view_height as f64;
             y = y.max(bottom).min(top.max(0.));
         }
+        // The space below the last line is only for the wheel and the scrollbar: a caret at the end keeps the last
+        // line at the bottom edge.
+        let fit = line_count as f64 * height as f64 - view_height as f64;
+        y = y.min(fit.max(current_y));
     }
     editor.scroll.set_y(y, &snapshot, height, view_height);
     let first_line = editor.scroll.top_line(&snapshot);
@@ -793,21 +799,21 @@ fn layout(
 
 fn scrollbar(
     snapshot: &Snapshot,
-    scroll: &crate::scroll::Scroll,
+    scroll: &Scroll,
     text: Bounds<Pixels>,
     line_height: f32,
 ) -> Option<Scrollbar> {
     let view = f32::from(text.size.height) as f64;
-    let content = snapshot.line_count() as f64 * line_height as f64;
-    if content <= view {
+    let max = Scroll::max_y(snapshot, line_height, view as f32);
+    if max == 0. {
         return None;
     }
+    let content = max + view;
     let track = Bounds::new(
         point(text.right() - px(SCROLLBAR_WIDTH), text.top()),
         size(px(SCROLLBAR_WIDTH), text.size.height),
     );
     let thumb_height = (view * view / content).max(MIN_THUMB as f64).min(view);
-    let max = content - view;
     let thumb_top = scroll.y(snapshot, line_height) / max * (view - thumb_height);
     let thumb = Bounds::new(
         point(track.left() + px(2.), track.top() + px(thumb_top as f32)),

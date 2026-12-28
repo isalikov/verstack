@@ -71,7 +71,7 @@ The owner asked for these on 2026-12-28. The steps above stay first, and these c
 
 | | Result | When |
 |---|---|---|
-| A | Space below the last line: the last line can scroll up to the top of the view | before step 3 |
+| A | Space below the last line: the last line can scroll up to the top of the view | done |
 | B | Preview tab: a click on a file in the tree shows it in a preview tab, and a click on another file shows that file in the same tab. A double click or the first change makes the tab stay | before step 3 |
 | C | A list of all actions with a search field, on ⌘⇧P and on ⇧⌘A (Find Action in JetBrains). Each row shows the key of its action | before step 4, which needs such a list too |
 | D | Icons for the files that Verstack understands (the list in "Languages and formats"), in the tree and in the tabs. Our own pictures, or pictures with a free license. The owner chooses from two or three sets | with step 4 |

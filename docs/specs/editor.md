@@ -197,7 +197,7 @@ The other functions have defaults that are enough on macOS. Keep the default con
 | Tabs | To the next tab stop; 4 columns (proposal). | S1 |
 | Control characters | U+0000 to U+001F except tab and LF, and U+007F: a small box with the code, so they never hide (proposal). JetBrains shows special characters by their Unicode abbreviation [SC]. | S1 |
 | Invisible characters | Dots for spaces, arrows for tabs; off by default [AP] [IC]. | Later |
-| Vertical scroll | The last line comes only to the bottom edge; "Show virtual space at the bottom of the file" is off by default [EG] [IC]. The owner wants this space in Verstack: planned in stage 2. The wheel does not move the caret. | S1; space planned |
+| Vertical scroll | The last line can scroll up to the top edge. A text that fits into the view does not scroll. JetBrains has this space as the option "Show virtual space at the bottom of the file", off by default [EG] [IC]. Verstack always has it, because the owner asked for it. ⌘End, typing and Find scroll the least amount, so a caret at the end stays at the bottom edge. The scrollbar counts the space. The wheel does not move the caret. | S1; space S2 |
 | Horizontal scroll | Trackpad, and ⇧ with the wheel, to the widest line (see "Edges"). | S1 |
 | Caret stays visible | After each caret command, scroll the least amount that shows 1 line above and below and 3 columns left and right of the primary caret: the JetBrains defaults [EG] [IC]. | S1 |
 | Highlighting | Colors from `syntax` for the visible part; plain text before the first result. | S1 |
