@@ -1,7 +1,8 @@
-//! Comment with Line Comment: section 2 of `docs/specs/editing.md`, and for CSS and JSX section 5 of
-//! `docs/specs/languages-2.md`. No window: the function reads a snapshot.
+//! Comment with Line Comment: section 2 of `docs/specs/editing.md`, for CSS and JSX section 5 of
+//! `docs/specs/languages-2.md`, and for HTML and XML section 5 of `docs/specs/languages-3.md`. No window: the
+//! function reads a snapshot.
 
-use verstack_syntax::Tokens;
+use verstack_syntax::{Syntax, Tokens};
 use verstack_text::{Edit, Selection, Selections, Side, Snapshot};
 
 use crate::{
@@ -29,12 +30,32 @@ enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Markers {
     Line(&'static str),
-    /// The start and the end of a block comment around the text of the line: CSS has no line comment, and JSX
-    /// children have none.
+    /// The start and the end of a block comment around the text of the line: CSS, HTML and XML have no line
+    /// comment, and JSX children have none.
     Block(&'static str, &'static str),
 }
 
 impl Markers {
+    /// The markers of a language: its line comment, else its block comment.
+    fn of(tokens: &Tokens) -> Option<Self> {
+        match (tokens.line_comment, tokens.block_comment) {
+            (Some(marker), _) => Some(Markers::Line(marker)),
+            (None, Some((open, close))) => Some(Markers::Block(open, close)),
+            (None, None) => None,
+        }
+    }
+
+    /// The markers of a line whose text starts at `offset`, if they differ from those of the language: JSX children
+    /// take `{/* */}`, and the text of `<script>` and `<style>` the markers of JavaScript and CSS.
+    fn at(tokens: &Tokens, syntax: &Syntax, offset: usize) -> Option<Self> {
+        if let Some((open, close)) = tokens.jsx_comment
+            && syntax.in_jsx_children(offset)
+        {
+            return Some(Markers::Block(open, close));
+        }
+        Markers::of(syntax.inner_language(offset)?.tokens())
+    }
+
     /// The texts that go before and after the text of the line.
     fn texts(self) -> (String, String) {
         match self {
@@ -65,12 +86,7 @@ pub(crate) fn toggle(
     selections: &Selections,
 ) -> Option<Transaction> {
     let tokens = code.tokens?;
-    let markers = match (tokens.line_comment, tokens.block_comment) {
-        (Some(marker), _) => Markers::Line(marker),
-        (None, Some((open, close))) => Markers::Block(open, close),
-        (None, None) => return None,
-    };
-    let jsx = tokens.jsx_comment.zip(code.syntax);
+    let markers = Markers::of(tokens)?;
     let numbers = touched_lines(snapshot, selections);
     let mut lines = Vec::with_capacity(numbers.len());
     // The common whitespace of the lines that are not blank, for each block of lines that follow one another.
@@ -79,12 +95,9 @@ pub(crate) fn toggle(
     for_each_line(snapshot, &numbers, |start, text| {
         let number = *numbers_iter.next().expect("one call for each line");
         let indent = text.len() - text.trim_start_matches(is_blank).len();
-        let markers = match jsx {
-            Some(((open, close), syntax)) if syntax.in_jsx_children(start + indent) => {
-                Markers::Block(open, close)
-            }
-            _ => markers,
-        };
+        let markers = (code.syntax)
+            .and_then(|syntax| Markers::at(tokens, syntax, start + indent))
+            .unwrap_or(markers);
         let kind = kind(&text[indent..], markers, tokens);
         if lines
             .last()

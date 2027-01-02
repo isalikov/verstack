@@ -145,6 +145,7 @@ Verstack highlights the usages of the name at the caret and marks them on the sc
 
 - A file of 200,000 lines opens and scrolls without a pause that you can see.
 - A file above the limit of its language opens without colours, and a banner tells why. For Rust the limit is 7 MB.
+- If a parse of a file takes longer than 5 s, for example after a paste of 100,000 unclosed tags, the file loses its colours until you open it again. A banner tells why. Typing does not wait for the parse.
 
 ## Languages and formats
 
@@ -156,12 +157,13 @@ Verstack highlights the usages of the name at the caret and marks them on the sc
 | CSS, SCSS | yes | planned, stage 4 |
 | Go | yes | planned, stage 4 |
 | protobuf | yes | planned, stage 4 |
-| HTML, SVG, `.env` files | planned, stage 2 | HTML planned, stage 4; no server chosen for SVG and `.env` |
+| HTML, SVG and other XML files | yes | HTML planned, stage 4; no server chosen for XML |
+| `.env` files | planned, stage 2 | no server chosen |
 | Vue | planned, stage 4 | planned, stage 4 |
 | styled-components, Emotion, code blocks in Markdown | planned, stage 4 | no server chosen |
 | Stylus | planned, stage 4, with our own grammar | no server chosen |
 
-A file with colours also gets the editing keys: comments, brackets and indent. Code analysis means errors, completion and Go to Declaration. It needs a language server for each language. The [roadmap](docs/ROADMAP.md#stage-4-more-languages) lists the candidates.
+A file with colours also gets the editing keys: comments, brackets and indent. In HTML and XML, `>` and `</` add the closing tag, and `=` after an attribute name adds the quotes. Code analysis means errors, completion and Go to Declaration. It needs a language server for each language. The [roadmap](docs/ROADMAP.md#stage-4-more-languages) lists the candidates.
 
 ## Planned
 
@@ -176,7 +178,7 @@ Stage 2 is done when a full day of work in Rust needs no other editor.
 - **Completion and Parameter Info.** A list of names opens while you type. ⏎ or Tab puts in the name with its parentheses and its `use` line. In a call, a popup shows the parameters. Verstack already gets the answers from rust-analyzer; the interface is planned.
 - **Hex view** of files that are not UTF-8 text, such as fonts and pictures. Today Verstack shows "Cannot open" for them.
 - **Your own keys.** Each action of the editor gets a key or can get one, and you can change the keys.
-- **Colours** for HTML, SVG and `.env` files.
+- **Colours** for `.env` files.
 
 ### Stage 3: an IDE
 

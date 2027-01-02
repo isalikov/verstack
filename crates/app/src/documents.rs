@@ -128,6 +128,7 @@ pub struct OpenFile {
     quiet: bool,
     outside_crates: bool,
     over_limit: Option<usize>,
+    parse_stopped: bool,
     /// A library source or a generated file is read-only (section 3 of `docs/specs/navigation.md`).
     origin: Origin,
     _buffer: Subscription,
@@ -151,6 +152,8 @@ pub struct FileState {
     /// Banner B9: the limit in bytes of the language of the file, when the file was larger and opened without
     /// colours.
     pub over_limit: Option<usize>,
+    /// A parse of the file took longer than 5 s, and the file has no colours until it opens again.
+    pub parse_stopped: bool,
     /// Banners B7 and B8 in place of the banner of a read-only file.
     pub origin: Origin,
 }
@@ -322,6 +325,10 @@ impl Documents {
                     }),
                     _buffer: cx.observe(&buffer, |this: &mut OpenFile, buffer, cx| {
                         let modified = buffer.read(cx).is_modified();
+                        if buffer.read(cx).parse_stopped() && !this.parse_stopped {
+                            this.parse_stopped = true;
+                            cx.notify();
+                        }
                         // A check waits while a composition runs, and goes on when it ends.
                         if this.wanted.check && buffer.read(cx).marked().is_none() {
                             this.run(cx);
@@ -355,6 +362,7 @@ impl Documents {
                     outside_crates: false,
                     origin,
                     over_limit,
+                    parse_stopped: false,
                 });
                 // A change after the read had no file to report to.
                 open.update(cx, |open, cx| {
@@ -809,6 +817,7 @@ impl OpenFile {
             save_error: self.save_error.clone().filter(|_| modified),
             outside_crates: self.outside_crates && self.origin == Origin::Other,
             over_limit: self.over_limit,
+            parse_stopped: self.parse_stopped,
             origin: self.origin.clone(),
         }
     }

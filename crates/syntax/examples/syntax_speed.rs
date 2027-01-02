@@ -48,7 +48,7 @@ fn rust_files() {
     let mut parser = Parser::new(Language::Rust);
     let mut syntax = None;
     time("first parse", 1, || {
-        syntax = Some(parser.parse(&document.snapshot(), &[]));
+        syntax = Some(parser.parse(&document.snapshot(), &[]).unwrap());
     });
     let lines = document.snapshot().line_count();
     let places = [("start", 10), ("middle", lines / 2), ("end", lines - 150)];
@@ -60,7 +60,7 @@ fn rust_files() {
             20,
             || {
                 let patch = type_at(&mut document, at, "x");
-                syntax = Some(parser.parse(&document.snapshot(), &[patch]));
+                syntax = Some(parser.parse(&document.snapshot(), &[patch]).unwrap());
             },
         );
     }
@@ -99,11 +99,11 @@ fn unclosed(language: Language, line: &str, text: String) {
         "\n{language:?}, 100,000 lines of {line:?}\n\n| Operation | Median | Slowest |\n|---|---|---|"
     );
     let mut parser = Parser::new(language);
-    let mut syntax = parser.parse(&document.snapshot(), &[]);
+    let mut syntax = parser.parse(&document.snapshot(), &[]).unwrap();
     let at = text.len();
     time("parse after one typed character, end", 20, || {
         let patch = type_at(&mut document, at, "x");
-        syntax = parser.parse(&document.snapshot(), &[patch]);
+        syntax = parser.parse(&document.snapshot(), &[patch]).unwrap();
     });
     let snapshot = document.snapshot();
     let lines = snapshot.line_count();
@@ -135,13 +135,13 @@ fn long_line() {
     let mut parser = Parser::new(Language::Rust);
     let mut syntax: Option<Syntax> = None;
     time("first parse", 1, || {
-        syntax = Some(parser.parse(&document.snapshot(), &[]));
+        syntax = Some(parser.parse(&document.snapshot(), &[]).unwrap());
     });
     let middle = text.len() / 2;
     let at = middle + text[middle..].find("строка").unwrap() + "ст".len();
     time("parse after one typed character, middle", 20, || {
         let patch = type_at(&mut document, at, "x");
-        syntax = Some(parser.parse(&document.snapshot(), &[patch]));
+        syntax = Some(parser.parse(&document.snapshot(), &[patch]).unwrap());
     });
     let syntax = syntax.unwrap();
     let start = document.snapshot().clip(middle);

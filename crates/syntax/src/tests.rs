@@ -53,7 +53,9 @@ const PIECES: &[&str] = &[
 ];
 
 fn parse(text: &str) -> Syntax {
-    Parser::new(Language::Rust).parse(&Document::new(text).snapshot(), &[])
+    Parser::new(Language::Rust)
+        .parse(&Document::new(text).snapshot(), &[])
+        .unwrap()
 }
 
 /// Each node of the tree with its kind, bytes and points, in the order of a walk.
@@ -167,21 +169,23 @@ proptest! {
             let last = parser.last.clone().unwrap();
             let edited = crate::parse::edited_tree(&last.0.tree, &last.0.snapshot, &snapshot, &patches);
             prop_assert_eq!(edited.is_some(), connects);
-            check(&parser.parse(&snapshot, &patches))?;
+            check(&parser.parse(&snapshot, &patches).unwrap())?;
         }
         // Back to the code without errors, so that the whole trees must be equal.
         let mut patches = Vec::new();
         while let Some(reverted) = document.undo() {
             patches.extend(reverted.patches);
         }
-        check(&parser.parse(&document.snapshot(), &patches))?;
+        check(&parser.parse(&document.snapshot(), &patches).unwrap())?;
     }
 }
 
 /// Compares a tree with the tree of a parse from the start. After a syntax error, the recovery of tree-sitter can
 /// take another way when it reuses old nodes, so then only the tokens are checked.
 fn check(incremental: &Syntax) -> Result<(), TestCaseError> {
-    let full = Parser::new(Language::Rust).parse(&incremental.0.snapshot, &[]);
+    let full = Parser::new(Language::Rust)
+        .parse(&incremental.0.snapshot, &[])
+        .unwrap();
     if full.0.tree.root_node().has_error() {
         prop_assert_eq!(misplaced_tokens(incremental), Vec::<String>::new());
     } else {
@@ -258,7 +262,9 @@ fn extend_selection_takes_a_comment_above_that_ends_with_a_cyrillic_letter() {
 fn extend_selection_takes_a_toml_pair_below_a_comment() {
     let text = "[dependencies]\n# Logging\nlog = \"0.4\"\n";
     let caret = text.find("log ").unwrap() + "log".len();
-    let syntax = Parser::new(Language::Toml).parse(&Document::new(text).snapshot(), &[]);
+    let syntax = Parser::new(Language::Toml)
+        .parse(&Document::new(text).snapshot(), &[])
+        .unwrap();
     let steps: Vec<_> = (syntax.selection_steps(caret..caret).into_iter())
         .map(|range| &text[range])
         .collect();
@@ -271,7 +277,9 @@ fn extend_selection_takes_a_toml_pair_below_a_comment() {
 fn extend_selection_in_markdown_goes_through_the_inner_tree() {
     let text = "# Title\n\nSome **bold word** here\nand more.\n";
     let caret = text.find("bold w").unwrap() + 6;
-    let syntax = Parser::new(Language::Markdown).parse(&Document::new(text).snapshot(), &[]);
+    let syntax = Parser::new(Language::Markdown)
+        .parse(&Document::new(text).snapshot(), &[])
+        .unwrap();
     let steps: Vec<_> = (syntax.selection_steps(caret..caret).into_iter())
         .map(|range| &text[range])
         .collect();
@@ -308,8 +316,8 @@ fn edit_and_parse(
     let patch = document.apply(edits, StepId::new(), None);
     let snapshot = document.snapshot();
     (
-        parser.parse(&snapshot, &[patch]),
-        Parser::new(parser.language).parse(&snapshot, &[]),
+        parser.parse(&snapshot, &[patch]).unwrap(),
+        Parser::new(parser.language).parse(&snapshot, &[]).unwrap(),
     )
 }
 
@@ -324,7 +332,7 @@ fn lines_of_a_large_new_error_keep_the_older_colours() {
     };
     let mut document = Document::new(&format!("jobs:\n{}", (0..40).map(job).collect::<String>()));
     let mut parser = Parser::new(Language::Yaml);
-    let before = parser.parse(&document.snapshot(), &[]);
+    let before = parser.parse(&document.snapshot(), &[]).unwrap();
     let mut edit =
         |range: Range<usize>, text: &str| edit_and_parse(&mut document, &mut parser, range, text);
     let at = before.0.snapshot.line_range(103).start;
@@ -345,6 +353,22 @@ fn lines_of_a_large_new_error_keep_the_older_colours() {
     assert_eq!(fixed.highlights(0..len), fresh.highlights(0..len));
 }
 
+// Guards against a parse that runs to its end in quadratic text, and against a parse after the stop: then each key
+// would cost the whole budget again. A paste of unclosed tags makes the scanner of HTML quadratic.
+#[test]
+fn a_slow_parse_stops_and_the_document_gets_no_more_trees() {
+    let mut parser = Parser::new(Language::Html);
+    parser.budget = std::time::Duration::from_millis(1);
+    let unclosed = Document::new(&"<div>".repeat(10_000)).snapshot();
+    assert!(parser.parse(&unclosed, &[]).is_none());
+    parser.budget = super::BUDGET;
+    assert!(
+        parser
+            .parse(&Document::new("<p>").snapshot(), &[])
+            .is_none()
+    );
+}
+
 // Guards against new lines that take the colours of the older tree, which never parsed them. An open error far
 // above new code is the normal state of a Rust file while a person writes.
 #[test]
@@ -356,6 +380,7 @@ fn new_lines_below_an_open_error_take_the_new_colours() {
     let mut parser = Parser::new(Language::Rust);
     let at = parser
         .parse(&document.snapshot(), &[])
+        .unwrap()
         .0
         .snapshot
         .line_range(13)
@@ -501,7 +526,9 @@ fn context_brackets_and_indent_follow_the_code() {
     }
     // In TOML a comment and its line break are in a hidden node. `goto_first_child_for_byte` goes into it for the
     // line break and does not come back, so a walk down with it does not find the comment on the next line.
-    let toml = Parser::new(Language::Toml).parse(&Document::new("# a\n#\n# b\n").snapshot(), &[]);
+    let toml = Parser::new(Language::Toml)
+        .parse(&Document::new("# a\n#\n# b\n").snapshot(), &[])
+        .unwrap();
     assert_eq!(toml.context(7), Context::LineComment("#"));
 
     // The text from the pair to the end, if there is a pair.
@@ -625,7 +652,9 @@ fn an_error_at_the_top_of_a_long_file_leaves_the_screen_coloured() {
 #[test]
 fn a_screen_in_a_run_of_unclosed_brackets_needs_no_query_through_it() {
     let text = "[\n".repeat(5_000);
-    let syntax = Parser::new(Language::Json).parse(&Document::new(&text).snapshot(), &[]);
+    let syntax = Parser::new(Language::Json)
+        .parse(&Document::new(&text).snapshot(), &[])
+        .unwrap();
     let rules = crate::highlight::rules(Language::Json);
     let (spans, work) = rules.highlights_and_work(&syntax.0.tree, &syntax.0.snapshot, 5_000..5_100);
     assert_eq!(work, 0);
@@ -635,7 +664,9 @@ fn a_screen_in_a_run_of_unclosed_brackets_needs_no_query_through_it() {
 }
 
 fn parse_as(language: Language, text: &str) -> Syntax {
-    Parser::new(language).parse(&Document::new(text).snapshot(), &[])
+    Parser::new(language)
+        .parse(&Document::new(text).snapshot(), &[])
+        .unwrap()
 }
 
 // Guards against the tokens of group 2 that go wrong easily: code in a template, whose node is in the string node; a

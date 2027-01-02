@@ -1,6 +1,7 @@
-//! The closing tags of JSX: section 5 of `docs/specs/languages-2.md`. `>` that ends a new open tag inserts its
-//! closing tag after the caret. `/` after `<` inserts the name of the nearest open tag and `>`, and a person who
-//! types that name goes over it. The last tree decides; without a current tree nothing happens.
+//! The closing tags of JSX, HTML and XML: section 5 of `docs/specs/languages-2.md` and `docs/specs/languages-3.md`.
+//! `>` that ends a new open tag inserts its closing tag after the caret. `/` after `<` inserts the name of the
+//! nearest open tag and `>`, and a person who types that name goes over it. In HTML and XML, `=` after an attribute
+//! name inserts `""`. The last tree decides; without a current tree nothing happens.
 
 use verstack_text::{Selection, Selections, Snapshot};
 
@@ -10,8 +11,8 @@ use crate::{
     pairs::{Edits, Remembered, Typed},
 };
 
-/// Types `c` at each caret if at least one caret closes a tag or goes over inserted text. Each caret decides by its
-/// own place. `None` for other keys and places, and for a composition.
+/// Types `c` at each caret if at least one caret closes a tag, adds the quotes of a value or goes over inserted text.
+/// Each caret decides by its own place. `None` for other keys and places, and for a composition.
 pub(crate) fn type_char(
     snapshot: &Snapshot,
     code: Code,
@@ -24,6 +25,7 @@ pub(crate) fn type_char(
     let mut edits = Edits::default();
     let mut list = Vec::new();
     let mut runs = Vec::new();
+    let mut pairs = Vec::new();
     let mut acts = false;
     for selection in selections.all() {
         let range = range(selection);
@@ -33,6 +35,11 @@ pub(crate) fn type_char(
         let caret = if over {
             acts = true;
             edits.push(range, String::new()) + c.len_utf8()
+        } else if range.is_empty() && c == '=' && syntax.needs_value(at) {
+            acts = true;
+            let start = edits.push(range, "=\"\"".to_owned());
+            pairs.push((start + 1, start + 2));
+            start + 2
         } else if let Some(name) = (range.is_empty() && c == '>')
             .then(|| syntax.tag_to_close(at))
             .flatten()
@@ -80,7 +87,7 @@ pub(crate) fn type_char(
             after: Selections::new(list, primary_index(selections)),
         },
         kind: EditKind::Typing,
-        pairs: Vec::new(),
+        pairs,
         runs,
     })
 }

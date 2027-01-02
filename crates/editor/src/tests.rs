@@ -424,7 +424,9 @@ proptest! {
 fn typed_text_keeps_the_colour_around_it_before_the_parse() {
     let text = "let s = \"abc\"; // note\n";
     let mut document = Document::new(text);
-    let syntax = Parser::new(Language::Rust).parse(&document.snapshot(), &[]);
+    let syntax = Parser::new(Language::Rust)
+        .parse(&document.snapshot(), &[])
+        .unwrap();
     let version = document.version();
     // After "a" in the string, and after "note" (the old line break moves by the first key).
     let in_string = 10;

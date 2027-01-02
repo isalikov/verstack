@@ -36,6 +36,9 @@ pub(crate) struct Rules {
     query: Query,
     /// The kind of each capture of the query, by its index.
     kinds: Vec<Highlight>,
+    /// The names and brackets in an attribute keep their own kinds. Else they are a part of the attribute, as in
+    /// Rust `#[derive(Debug)]`.
+    pub attribute_parts: bool,
 }
 
 static RUST: LazyLock<Rules> =
@@ -55,6 +58,8 @@ pub(crate) fn rules(language: Language) -> &'static Rules {
         Language::Scss => &languages::SCSS,
         Language::Go => &languages::GO,
         Language::Protobuf => &languages::PROTOBUF,
+        Language::Html => &languages::HTML,
+        Language::Xml => &languages::XML,
     }
 }
 
@@ -66,7 +71,11 @@ impl Rules {
             .iter()
             .map(|name| kind(name))
             .collect();
-        Self { query, kinds }
+        Self {
+            query,
+            kinds,
+            attribute_parts: false,
+        }
     }
 
     pub fn highlights(
@@ -138,7 +147,7 @@ impl Rules {
                 }
             }
         }
-        (flatten(captures, range), spent)
+        (flatten(captures, range, self.attribute_parts), spent)
     }
 }
 
@@ -233,9 +242,14 @@ struct Capture {
 
 /// Makes ranges that do not overlap. Captures are nodes, so they nest. The inner one wins, and of two with the same
 /// range, the earlier pattern wins. In an attribute, only literals and comments keep their own kind, because the
-/// names and brackets in it are a part of the attribute. A lifetime is one piece, also if `'static` has a keyword.
-/// A comment is one piece too: `/` in `///` and `!` in `//!` are tokens of the grammar, and they are not operators.
-fn flatten(mut captures: Vec<Capture>, clip: Range<usize>) -> Vec<(Range<usize>, Highlight)> {
+/// names and brackets in it are a part of the attribute, except with `attribute_parts`. A lifetime is one piece, also
+/// if `'static` has a keyword. A comment is one piece too: `/` in `///` and `!` in `//!` are tokens of the grammar, and
+/// they are not operators.
+fn flatten(
+    mut captures: Vec<Capture>,
+    clip: Range<usize>,
+    attribute_parts: bool,
+) -> Vec<(Range<usize>, Highlight)> {
     captures.sort_by_key(|c| (c.range.start, Reverse(c.range.end), c.pattern));
     let mut spans = Spans {
         clip,
@@ -264,7 +278,7 @@ fn flatten(mut captures: Vec<Capture>, clip: Range<usize>) -> Vec<(Range<usize>,
         let piece = inside(Highlight::Lifetime)
             || inside(Highlight::Comment)
             || inside(Highlight::DocComment);
-        if piece || inside(Highlight::Attribute) && !literal {
+        if piece || inside(Highlight::Attribute) && !literal && !attribute_parts {
             continue;
         }
         let mut end = capture.range.end;

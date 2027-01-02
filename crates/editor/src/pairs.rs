@@ -254,8 +254,8 @@ fn pairs_at(
     let Some(syntax) = code.syntax.filter(|_| !composed) else {
         return false;
     };
-    // In the text between JSX tags a quote is only text, as in `Don't`.
-    if syntax.context(range.start) != Context::Code || syntax.in_jsx_children(range.start) {
+    // In the text between tags a quote is only text, as in `Don't`.
+    if syntax.context(range.start) != Context::Code || syntax.in_text(range.start) {
         return false;
     }
     let caret = range.start;

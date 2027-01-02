@@ -331,7 +331,7 @@ mod tests {
         use Highlight::*;
         let mut document = Document::new("# Title `code`\n\n> **bold\n> text**\n\n- *one*\n");
         let mut parser = Parser::new(Language::Markdown);
-        let syntax = parser.parse(&document.snapshot(), &[]);
+        let syntax = parser.parse(&document.snapshot(), &[]).unwrap();
         let expected = [
             ("# Title ", Heading),
             ("`", Marker),
@@ -362,8 +362,10 @@ mod tests {
             },
         ];
         let patch = document.apply(edits, StepId::new(), None);
-        let edited = parser.parse(&document.snapshot(), &[patch]);
-        let fresh = Parser::new(Language::Markdown).parse(&document.snapshot(), &[]);
+        let edited = parser.parse(&document.snapshot(), &[patch]).unwrap();
+        let fresh = Parser::new(Language::Markdown)
+            .parse(&document.snapshot(), &[])
+            .unwrap();
         assert_eq!(pieces(&edited), pieces(&fresh));
     }
 }

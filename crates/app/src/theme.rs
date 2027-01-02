@@ -100,7 +100,9 @@ fn rust_block(
     }
     let code = block.code();
     let snapshot = Document::new(&code).snapshot();
-    let syntax = Parser::new(Language::Rust).parse(&snapshot, &[]);
+    let Some(syntax) = Parser::new(Language::Rust).parse(&snapshot, &[]) else {
+        return Vec::new();
+    };
     (syntax.highlights(0..code.len()).into_iter())
         .filter_map(|(range, kind)| Some((range, *styles.get(&kind)?)))
         .collect()

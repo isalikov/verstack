@@ -494,6 +494,16 @@ impl Tab {
                 cx,
             ));
         }
+        // Section 6 of `docs/specs/languages-3.md`.
+        if state.parse_stopped {
+            banners.push(banner(
+                Level::Info,
+                "Colours are off: this file took longer than 5 s to parse. Reopen it to try again."
+                    .into(),
+                Vec::new(),
+                cx,
+            ));
+        }
         banners
     }
 }

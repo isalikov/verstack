@@ -1,6 +1,6 @@
 # Colours and editing for HTML, SVG and `.env` files
 
-State: accepted, not built. The lead accepted the proposals on 2026-12-28, with the six decisions in "Decisions of the lead". This is group 5 of "Languages and formats" in `docs/ROADMAP.md`. The items marked Later are not part of it.
+State: HTML, XML and the stop of a parse after 5 s are built (2027-01-02). `.env` is in work. The lead accepted the proposals on 2026-12-28, with the six decisions in "Decisions of the lead". This is group 5 of "Languages and formats" in `docs/ROADMAP.md`. The items marked Later are not part of it.
 
 ## Purpose
 
@@ -229,7 +229,7 @@ The budget and the behaviour above the limit are those of languages.md, section 
 | 100,000 `<a` without `>` | more than 60 s | 129 ms |
 | 100,000 tags that leave the list short: `<p>`, `<br>`, `<path/>`, `</div>`, `</g>` | 85 to 181 ms | 90 to 123 ms |
 
-Real pages do not have this. A paste of broken text can. Today the parse of `syntax` has no limit.
+Real pages do not have this. A paste of broken text can. Before group 5 the parse of `syntax` had no limit.
 
 **A parse stops after 5 s** (decision of the lead). This applies to all languages, also those of languages.md and languages-2.md. 5 s is long, so that a computer under load does not lose the colours of a normal file. After the stop the file has no colours and shows a banner, until it opens again. So the person loses 5 s once, not on each key. The text of the banner (proposal): "Colours are off: this file took longer than 5 s to parse. Reopen it to try again."
 

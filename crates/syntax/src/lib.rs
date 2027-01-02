@@ -17,13 +17,15 @@ mod tokens;
 mod tests;
 
 use std::{
-    ops::Range,
+    ops::{ControlFlow, Range},
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 use verstack_text::{Hunk, Patch, Snapshot, Version};
 
 use inner::Inner;
+use tags::Dialect;
 
 pub use layout::Item;
 pub use tokens::{Context, Tokens};
@@ -47,7 +49,14 @@ pub enum Language {
     Scss,
     Go,
     Protobuf,
+    Html,
+    /// Also SVG.
+    Xml,
 }
+
+/// A parse that takes longer stops, and the document gets no more trees: section 6 of `docs/specs/languages-3.md`.
+/// A paste of broken text can make a parse quadratic, and then each key would cost as much again.
+const BUDGET: Duration = Duration::from_secs(5);
 
 /// Makes the syntax of one document. It keeps the last tree, so the next one needs only the changed parts.
 pub struct Parser {
@@ -59,6 +68,9 @@ pub struct Parser {
     good: Option<(tree_sitter::Tree, Vec<Hunk>)>,
     /// One for all versions, so a version keeps the inner trees of the text that did not change.
     inner: Option<Arc<Inner>>,
+    budget: Duration,
+    /// A parse took longer than `budget`.
+    stopped: bool,
 }
 
 impl Parser {
@@ -75,19 +87,26 @@ impl Parser {
             inner: language.inner().map(|(kinds, grammar, rules)| {
                 Arc::new(Inner::new(&language.grammar(), kinds, &grammar, rules))
             }),
+            budget: BUDGET,
+            stopped: false,
         }
     }
 
     /// `patches` are all changes from the last parsed version to `snapshot`, the oldest first.
     /// If they do not start at the last version or do not end at this one, parses the text from the start.
-    pub fn parse(&mut self, snapshot: &Snapshot, patches: &[Arc<Patch>]) -> Syntax {
+    /// `None` if this parse or an earlier one took longer than 5 s: then the document has no tree until it opens
+    /// again.
+    pub fn parse(&mut self, snapshot: &Snapshot, patches: &[Arc<Patch>]) -> Option<Syntax> {
+        if self.stopped {
+            return None;
+        }
         // The query compiles here, on the thread of the parser, and not in the first frame that highlights.
         highlight::rules(self.language);
         if let Some(last) = &self.last
             && patches.is_empty()
             && last.version() == snapshot.version()
         {
-            return last.clone();
+            return Some(last.clone());
         }
         // The last tree and the good one, edited to this text.
         let going = self
@@ -104,14 +123,22 @@ impl Parser {
                 .map(|(good, changes)| (edit(&good), parse::compose(&changes, &hunks)));
             Some((edit(&last.tree), good, hunks))
         });
-        let tree = self
-            .parser
-            .parse_with_options(
-                &mut |offset, _| parse::read(snapshot, offset),
-                moved.as_ref().map(|(old, ..)| old),
-                None,
-            )
-            .expect("the parser has a language and no limits");
+        let (start, budget) = (Instant::now(), self.budget);
+        let mut progress = |_: &tree_sitter::ParseState| match start.elapsed() > budget {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        };
+        let Some(tree) = self.parser.parse_with_options(
+            &mut |offset, _| parse::read(snapshot, offset),
+            moved.as_ref().map(|(old, ..)| old),
+            Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
+        ) else {
+            self.parser.reset();
+            self.stopped = true;
+            self.last = None;
+            self.good = None;
+            return None;
+        };
         let good = moved.and_then(|(_, good, hunks)| {
             let (good, changes) = good?;
             parse::large_error(&good, &tree, snapshot, &hunks, &changes, going)
@@ -131,7 +158,7 @@ impl Parser {
             older,
         }));
         self.last = Some(syntax.clone());
-        syntax
+        Some(syntax)
     }
 }
 
@@ -296,6 +323,10 @@ impl Syntax {
             Language::Rust => tokens::indent(tree, snapshot, offset, first),
             Language::Yaml => layout::yaml_indent(tree, snapshot, offset, first, unit),
             Language::Markdown => tokens::line_whitespace(snapshot, offset),
+            // The text of `<script>` and `<style>` has no tree of its own yet.
+            Language::Html if tags::raw_text(tree, offset).is_some() => {
+                tokens::line_whitespace(snapshot, offset)
+            }
             _ => tokens::bracket_indent(*language, tree, snapshot, offset, first, unit),
         }
     }
@@ -312,6 +343,31 @@ impl Syntax {
     pub fn in_jsx_children(&self, offset: usize) -> bool {
         matches!(self.0.language, Language::JavaScript | Language::Tsx)
             && tokens::in_jsx_children(&self.0.tree, self.clip(offset))
+    }
+
+    /// Whether a quote at `offset` is only text, as in `Don't`: in the children of an element of JSX, or outside the
+    /// tags of HTML and XML.
+    pub fn in_text(&self, offset: usize) -> bool {
+        let offset = self.clip(offset);
+        match tags::dialect(self.0.language) {
+            Some(Dialect::Jsx) => tokens::in_jsx_children(&self.0.tree, offset),
+            Some(_) => !tags::in_tag(&self.0.tree, offset),
+            None => false,
+        }
+    }
+
+    /// The language of the text of a `<script>` or `<style>` element of HTML at `offset`. That text has no tree
+    /// yet, so only ⌘/ takes the comment markers of the language.
+    pub fn inner_language(&self, offset: usize) -> Option<Language> {
+        (self.0.language == Language::Html)
+            .then(|| tags::raw_text(&self.0.tree, self.clip(offset)))
+            .flatten()
+    }
+
+    /// Whether an attribute name of HTML or XML without a value ends at `offset`, so that `=` there gets `""`.
+    pub fn needs_value(&self, offset: usize) -> bool {
+        tags::dialect(self.0.language)
+            .is_some_and(|dialect| tags::needs_value(&self.0.tree, self.clip(offset), dialect))
     }
 
     /// Whether `offset` is in the text of a template string of JavaScript or TypeScript, where `${` starts code.
@@ -334,35 +390,27 @@ impl Syntax {
         tokens::comment_unclosed(*language, tree, snapshot, self.clip(start))
     }
 
-    /// For `>` typed at `offset` in JavaScript or TSX: the name of the open tag that it ends, if the last tree shows
-    /// a new tag without a closing tag. The name is empty for `<>`. The rules are in `docs/specs/languages-2.md`,
-    /// section 5.
+    /// For `>` typed at `offset` in JavaScript, TSX, HTML or XML: the name of the open tag that it ends, if the last
+    /// tree shows a new tag without a closing tag. The name is empty for `<>` of JSX. The rules are in section 5 of
+    /// `docs/specs/languages-2.md` and `docs/specs/languages-3.md`.
     pub fn tag_to_close(&self, offset: usize) -> Option<String> {
-        self.jsx()?;
-        tags::tag_to_close(&self.0.tree, &self.0.snapshot, self.clip(offset))
+        let dialect = tags::dialect(self.0.language)?;
+        tags::tag_to_close(&self.0.tree, &self.0.snapshot, self.clip(offset), dialect)
     }
 
-    /// For `/` typed at `offset` right after `<` in JavaScript or TSX: the name of the nearest open tag without a
-    /// closing tag, and the start of that tag. The name is empty for `<>`.
+    /// For `/` typed at `offset` right after `<` in JavaScript, TSX, HTML or XML: the name of the nearest open tag
+    /// without a closing tag, and the start of that tag. The name is empty for `<>` of JSX.
     pub fn tag_to_end(&self, offset: usize) -> Option<(String, usize)> {
-        self.jsx()?;
-        let open = tags::tag_to_end(&self.0.tree, self.clip(offset))?;
-        let name = open
-            .child_by_field_name("name")
-            .map_or_else(String::new, |name| {
-                self.0.snapshot.text(name.byte_range()).into_owned()
-            });
+        let dialect = tags::dialect(self.0.language)?;
+        let (open, name) =
+            tags::tag_to_end(&self.0.tree, &self.0.snapshot, self.clip(offset), dialect)?;
         Some((name, open.start_byte()))
     }
 
-    /// For a closing tag of JSX that starts at `offset`: the start of the open tag of its element.
+    /// For a closing tag of JSX, HTML or XML that starts at `offset`: the start of the open tag of its element.
     pub fn opening_tag(&self, offset: usize) -> Option<usize> {
-        self.jsx()?;
-        tags::opening_of(&self.0.tree, self.clip(offset))
-    }
-
-    fn jsx(&self) -> Option<()> {
-        matches!(self.0.language, Language::JavaScript | Language::Tsx).then_some(())
+        let dialect = tags::dialect(self.0.language)?;
+        tags::opening_of(&self.0.tree, self.clip(offset), dialect)
     }
 
     /// The innermost list item of YAML or Markdown whose marker is on the line of `offset` and starts before it.

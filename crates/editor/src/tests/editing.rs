@@ -32,7 +32,7 @@ impl Tree {
         };
         let syntax = language
             .filter(|_| self != Tree::None)
-            .map(|language| Parser::new(language).parse(snapshot, &[]));
+            .and_then(|language| Parser::new(language).parse(snapshot, &[]));
         (language, syntax)
     }
 }
@@ -793,8 +793,9 @@ fn keys_of_group_2_follow_comments_tags_and_clauses() {
     }
 }
 
-/// Mistakes: the closing tag of `>` or the ` */` of ⏎ is an undo step of its own; a typed name goes before the name
-/// that `</` inserted and not over it, so the tag has the name two times.
+/// Mistakes: the closing tag of `>`, the quotes of `=` or the ` */` of ⏎ is an undo step of its own; a typed name
+/// goes before the name that `</` inserted and not over it, so the tag has the name two times; a typed quote goes
+/// before the quote that `=` inserted.
 #[test]
 fn tags_and_comment_ends_undo_with_their_key_and_are_typed_over() {
     use Key::*;
@@ -814,6 +815,13 @@ fn tags_and_comment_ends_undo_with_their_key_and_are_typed_over() {
             "const a = (\n  <div>\n    <‸\n);",
         ),
         (
+            Language::Html,
+            "<div class‸>",
+            vec![Type("="), Type("a"), Type("\"")],
+            "<div class=\"a\"‸>",
+            "<div class‸>",
+        ),
+        (
             Language::Go,
             "package a\n\n/*‸",
             vec![Enter],
@@ -826,6 +834,103 @@ fn tags_and_comment_ends_undo_with_their_key_and_are_typed_over() {
         assert_eq!(typed, expected, "{text:?} {keys:?}");
         assert_eq!(after_undo, undone, "undo after {text:?} {keys:?}");
     }
+}
+
+/// Mistakes of the keys of group 5: a void element, or a tag in the text of `<script>`, in a comment or in CDATA, gets
+/// a closing tag; HTML compares names with case, or XML without; `</p>` that closes a `<p>` without its end is not
+/// seen, so a closed tag gets a second closing tag; `</` gives no name; `=` gives no quotes, or quotes in text; a
+/// quote pairs in text or not in a tag; ⌘/ in `<script>` or `<style>` gives `<!-- -->`; ⏎ between tags keeps the
+/// closing tag on the line, or ⏎ after a void element goes deeper.
+#[test]
+fn keys_of_group_5_follow_the_tags_of_html_and_xml() {
+    let toggle = |s: &Snapshot, code: Code, sel: &Selections| {
+        comment::toggle(s, &Columns::default(), code, sel)
+    };
+    let typed = |c: char| {
+        move |s: &Snapshot, code: Code, sel: &Selections| {
+            tags::type_char(s, code, &Remembered::default(), sel, c, false)
+                .or_else(|| pairs::type_char(s, code, &Remembered::default(), sel, c, None))
+                .map(|typed| typed.transaction)
+        }
+    };
+    let enter = |s: &Snapshot, code: Code, sel: &Selections| Some(indent::enter(s, code, sel));
+    let (gt, slash, equals, quote) = (typed('>'), typed('/'), typed('='), typed('"'));
+    let (toggle, enter, gt, slash, equals, quote): (
+        Command,
+        Command,
+        Command,
+        Command,
+        Command,
+        Command,
+    ) = (&toggle, &enter, &gt, &slash, &equals, &quote);
+    let (html, xml) = (Tree::In(Language::Html), Tree::In(Language::Xml));
+    check(&[
+        ("<div class=\"a\"‸", gt, html, "<div class=\"a\">‸</div>"),
+        ("<p>\n  <br‸\n</p>", gt, html, "None"),
+        ("<div>\n  <DIV‸\n</div>\n</div>", gt, html, "None"),
+        (
+            "<svg>\n  <G‸\n  </g>\n</svg>",
+            gt,
+            xml,
+            "<svg>\n  <G>‸</G>\n  </g>\n</svg>",
+        ),
+        ("<div‸\n  <p>a\n  <p>b\n</div>", gt, html, "None"),
+        (
+            "<div‸\n<script>if (a</div>) {}</script>\n</div>",
+            gt,
+            html,
+            "None",
+        ),
+        (
+            "<p>a <b‸\n<!-- </b> -->\n</p>",
+            gt,
+            html,
+            "<p>a <b>‸</b>\n<!-- </b> -->\n</p>",
+        ),
+        (
+            "<svg>\n  <g‸\n  <![CDATA[ </g> ]]>\n</svg>",
+            gt,
+            xml,
+            "<svg>\n  <g>‸</g>\n  <![CDATA[ </g> ]]>\n</svg>",
+        ),
+        (
+            "<ul>\n  <li>a\n  <‸",
+            slash,
+            html,
+            "<ul>\n  <li>a\n  </‸li>",
+        ),
+        ("<div class‸>", equals, html, "<div class=\"‸\">"),
+        ("<rect width‸/>", equals, xml, "<rect width=\"‸\"/>"),
+        ("<p>a ‸</p>", equals, html, "None"),
+        ("<p>say ‸ hi</p>", quote, html, "<p>say \"‸ hi</p>"),
+        ("<p id=‸ >", quote, html, "<p id=\"‸\" >"),
+        (
+            "<p>\n  «<b>a</b>»\n</p>",
+            toggle,
+            html,
+            "<p>\n  «<!-- <b>a</b> -->»\n</p>",
+        ),
+        (
+            "<script>\n  «a();»\n</script>",
+            toggle,
+            html,
+            "<script>\n  «// a();»\n</script>",
+        ),
+        (
+            "<style>\n  «p {}»\n</style>",
+            toggle,
+            html,
+            "<style>\n  «/* p {} */»\n</style>",
+        ),
+        ("<div>‸</div>", enter, html, "<div>\n  ‸\n</div>"),
+        ("<g>‸</g>", enter, xml, "<g>\n  ‸\n</g>"),
+        (
+            "<div>\n  <img src=\"a.png\">‸",
+            enter,
+            html,
+            "<div>\n  <img src=\"a.png\">\n  ‸",
+        ),
+    ]);
 }
 
 /// Mistakes: a whole line keeps its old indent in code; the lines of a block lose their inner shape; text pasted in
@@ -923,11 +1028,11 @@ proptest! {
     ) {
         // The tree is of an older text, of this text, or there is none, or the file has no language.
         let mut document = Document::new(&older);
-        let old_syntax = Parser::new(language).parse(&document.snapshot(), &[]);
+        let old_syntax = Parser::new(language).parse(&document.snapshot(), &[]).unwrap();
         let edits = vec![Edit { range: 0..older.len(), text: text.clone() }];
         document.apply(edits, StepId::new(), None);
         let snapshot = document.snapshot();
-        let current = Parser::new(language).parse(&snapshot, &[]);
+        let current = Parser::new(language).parse(&snapshot, &[]).unwrap();
         let (language, syntax) = match tree {
             0 => (Some(language), Some(&old_syntax)),
             1 => (Some(language), Some(&current)),

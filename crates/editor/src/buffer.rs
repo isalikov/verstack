@@ -36,6 +36,8 @@ pub struct Buffer {
     parser: Option<Parser>,
     syntax: Option<Syntax>,
     _parse: Task<()>,
+    /// A parse took longer than 5 s, and the file has no colours until it opens again.
+    parse_stopped: bool,
     /// The views refuse edits: the person may not write the file.
     read_only: bool,
     /// The undo steps that reloaded the file. The person must agree before one of them is undone.
@@ -80,6 +82,7 @@ impl Buffer {
             parser: language.map(Parser::new),
             syntax: None,
             _parse: Task::ready(()),
+            parse_stopped: false,
             read_only: false,
             reloads: HashSet::new(),
             marked: None,
@@ -284,6 +287,12 @@ impl Buffer {
     /// Grows with each new or cleared set.
     pub fn problems_set(&self) -> u64 {
         self.problems_set
+    }
+
+    /// Whether a parse took longer than 5 s. Then the file has no colours and no tree until it opens again:
+    /// section 6 of `docs/specs/languages-3.md`.
+    pub fn parse_stopped(&self) -> bool {
+        self.parse_stopped
     }
 
     /// The newest syntax. It can be for an older version.
@@ -502,9 +511,14 @@ impl Buffer {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                cx.notify();
+                let Some(syntax) = syntax else {
+                    this.syntax = None;
+                    this.parse_stopped = true;
+                    return;
+                };
                 this.parser = Some(parser);
                 this.syntax = Some(syntax);
-                cx.notify();
                 this.parse(cx);
             })
             .ok();

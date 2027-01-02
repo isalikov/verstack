@@ -1,6 +1,6 @@
 //! What each language has: the files that have it, its grammar, its query, its tokens and its size limit. The rules
-//! are in `docs/specs/languages.md` and, for JavaScript, TypeScript, CSS, SCSS, Go and protobuf, in
-//! `docs/specs/languages-2.md`.
+//! are in `docs/specs/languages.md`, for JavaScript, TypeScript, CSS, SCSS, Go and protobuf in
+//! `docs/specs/languages-2.md`, and for HTML and XML in `docs/specs/languages-3.md`.
 
 use std::{path::Path, sync::LazyLock};
 
@@ -46,6 +46,14 @@ pub(crate) static GO: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(&Language::Go.grammar(), include_str!("go.scm")));
 pub(crate) static PROTOBUF: LazyLock<Rules> =
     LazyLock::new(|| Rules::new(&Language::Protobuf.grammar(), include_str!("protobuf.scm")));
+pub(crate) static HTML: LazyLock<Rules> = LazyLock::new(|| {
+    let mut rules = Rules::new(&Language::Html.grammar(), include_str!("html.scm"));
+    // `<!DOCTYPE html>` is an attribute with a name and brackets of their own.
+    rules.attribute_parts = true;
+    rules
+});
+pub(crate) static XML: LazyLock<Rules> =
+    LazyLock::new(|| Rules::new(&Language::Xml.grammar(), include_str!("xml.scm")));
 
 const ECMA_QUERY: &str = include_str!("ecma.scm");
 const JSX_QUERY: &str = include_str!("jsx.scm");
@@ -58,8 +66,8 @@ const MB: usize = 1_000_000;
 impl Language {
     /// The language of a file by its name, its folder and, for a few names, the first character of `text` that is
     /// not whitespace. A whole name wins over an extension. A file without an extension can have the program of a
-    /// script on its first line, after `#!`. `None`: Verstack does not know this language, and the file is plain
-    /// text.
+    /// script on its first line, after `#!`, or start with `<?xml`. `None`: Verstack does not know this language, and
+    /// the file is plain text.
     pub fn of_path(path: &Path, text: &Snapshot) -> Option<Self> {
         use Language::*;
         let name = path.file_name()?.to_str()?;
@@ -93,7 +101,9 @@ impl Language {
             _ => None,
         };
         let Some(extension) = path.extension() else {
-            return by_name.or_else(|| script(text));
+            return by_name.or_else(|| script(text)).or_else(|| {
+                (text.text(0..text.clip(5.min(text.len()))) == "<?xml").then_some(Xml)
+            });
         };
         by_name.or_else(|| match extension.to_str()? {
             "rs" => Some(Rust),
@@ -109,6 +119,10 @@ impl Language {
             "scss" => Some(Scss),
             "go" => Some(Go),
             "proto" => Some(Protobuf),
+            "html" | "htm" | "xhtml" => Some(Html),
+            "svg" | "xml" | "xsd" | "xsl" | "xslt" | "plist" | "rss" | "atom" | "csproj"
+            | "props" | "targets" | "xaml" | "storyboard" | "xib" | "iml" | "wsdl" | "kml"
+            | "gpx" | "xlf" | "xliff" => Some(Xml),
             _ => None,
         })
     }
@@ -124,12 +138,13 @@ impl Language {
             Language::TypeScript | Language::Go => &tokens::JAVASCRIPT_AND_GO,
             Language::Css => &tokens::CSS,
             Language::Scss | Language::Protobuf => &tokens::SCSS_AND_PROTOBUF,
+            Language::Html | Language::Xml => &tokens::MARKUP,
         }
     }
 
     /// One unit of indent. Rust has 4 spaces, and Go a tab, as gofmt does. Another language takes the unit of the
-    /// file, else 2 spaces, and 4 in TOML. In JavaScript, TypeScript, CSS, SCSS and protobuf the unit of the file can
-    /// be a tab. The rules are in section 5 of `docs/specs/languages.md` and `docs/specs/languages-2.md`.
+    /// file, else 2 spaces, and 4 in TOML. In JavaScript, TypeScript, CSS, SCSS, protobuf, HTML and XML the unit of
+    /// the file can be a tab. The rules are in section 5 of `docs/specs/languages.md` and `docs/specs/languages-2.md`.
     pub fn indent_unit(self, text: &Snapshot) -> &'static str {
         match self {
             Language::Rust => "    ",
@@ -156,6 +171,9 @@ impl Language {
             Language::TypeScript | Language::Tsx | Language::Css | Language::Scss => 12 * MB,
             Language::Go => 7 * MB,
             Language::Protobuf => 20 * MB,
+            Language::Html => 15 * MB,
+            // The XML grammar keeps each character of an attribute value as a node.
+            Language::Xml => 5 * MB / 2,
         }
     }
 
@@ -175,6 +193,8 @@ impl Language {
             Language::Scss => tree_sitter_scss_modern::LANGUAGE.into(),
             Language::Go => tree_sitter_go::LANGUAGE.into(),
             Language::Protobuf => tree_sitter_proto::LANGUAGE.into(),
+            Language::Html => tree_sitter_html::LANGUAGE.into(),
+            Language::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
         }
     }
 
@@ -246,6 +266,8 @@ mod tests {
             Language::Scss,
             Language::Go,
             Language::Protobuf,
+            Language::Html,
+            Language::Xml,
         ] {
             Parser::new(language);
             highlight::rules(language);
@@ -279,6 +301,8 @@ mod tests {
             ),
             ("bin/serve", "#!/bin/sh\nnode x.js\n", None),
             ("serve.sh", "#!/usr/bin/env node\n", None),
+            ("Info", "<?xml version=\"1.0\"?>\n<plist/>", Some(Xml)),
+            ("Info", "  <?xml", None),
         ];
         for (path, text, language) in cases {
             let snapshot = Document::new(text).snapshot();

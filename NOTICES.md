@@ -63,6 +63,7 @@ Verstack links these tree-sitter grammars. All of them have the MIT license.
 |---|---|---|---|
 | tree-sitter-css | 0.25.0 | crates.io | Copyright (c) 2018 Max Brunsfeld |
 | tree-sitter-go | 0.25.2 | https://github.com/stefanvanburen/tree-sitter-go, commit cdcf601f23c1101bd614b7cd2077ca4801a4ff65 | Copyright (c) 2014 Max Brunsfeld |
+| tree-sitter-html | 0.23.2 | crates.io | Copyright (c) 2014 Max Brunsfeld |
 | tree-sitter-javascript | 0.25.0 | crates.io | Copyright (c) 2014 Max Brunsfeld |
 | tree-sitter-json | 0.24.8 | crates.io | Copyright (c) 2014 Max Brunsfeld |
 | tree-sitter-md | 0.5.4 | crates.io | Copyright (c) 2021 Matthias Deiml |
@@ -71,13 +72,14 @@ Verstack links these tree-sitter grammars. All of them have the MIT license.
 | tree-sitter-scss-modern | 0.4.1 | crates.io | Copyright (c) 2024 Amaan Qureshi |
 | tree-sitter-toml-ng | 0.7.0 | crates.io | Copyright (c) Ika |
 | tree-sitter-typescript | 0.23.2 | crates.io | Copyright (c) 2017 Max Brunsfeld |
+| tree-sitter-xml | 0.7.0 | crates.io | Copyright (c) 2023 ObserverOfTime |
 | tree-sitter-yaml | 0.7.2 | https://github.com/tree-sitter-grammars/tree-sitter-yaml, commit a2dfd3c043867b672b0efe2062a714f0366193db | Copyright (c) 2024 tree-sitter-grammars contributors; Copyright (c) 2019-2021 Ika |
 
 The license texts follow, one for each different copyright.
 
-### tree-sitter-go, tree-sitter-javascript, tree-sitter-json
+### tree-sitter-go, tree-sitter-html, tree-sitter-javascript, tree-sitter-json
 
-The crate `tree-sitter-json` has no license file. This text comes from the tag v0.24.8 of https://github.com/tree-sitter/tree-sitter-json. The license files of tree-sitter-go and tree-sitter-javascript have the same text.
+The crate `tree-sitter-json` has no license file. This text comes from the tag v0.24.8 of https://github.com/tree-sitter/tree-sitter-json. The license files of tree-sitter-go and tree-sitter-javascript have the same text. The crate `tree-sitter-html` has no license file either. Its repository added one after the release 0.23.2, with the same text: commit 73a3947324f6efddf9e17c0ea58d454843590cc0 of https://github.com/tree-sitter/tree-sitter-html.
 
 ```text
 The MIT License (MIT)
@@ -280,6 +282,32 @@ The crate `tree-sitter-toml-ng` has no license file. This text comes from the ta
 The MIT License (MIT)
 
 Copyright (c) Ika <ikatyang@gmail.com> (https://github.com/ikatyang)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### tree-sitter-xml
+
+The crate `tree-sitter-xml` has no license file. Its repository added one after the release 0.7.0. This text comes from commit e1c7ecca3858f3b014a5ac010eb297dea3d931f7 of https://github.com/tree-sitter-grammars/tree-sitter-xml.
+
+```text
+Copyright (c) 2023 ObserverOfTime
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

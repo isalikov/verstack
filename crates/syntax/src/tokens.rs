@@ -112,6 +112,13 @@ pub(crate) static CSS: Tokens = Tokens {
     ..C_LIKE
 };
 
+/// HTML and XML: ⌘/ puts `<!-- -->` around a line. Quotes pair only in tags: `docs/specs/languages-3.md`, section 5.
+pub(crate) static MARKUP: Tokens = Tokens {
+    block_comment: Some(("<!--", "-->")),
+    quotes: &['"', '\''],
+    ..PLAIN
+};
+
 /// The kind of text at an offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
@@ -165,15 +172,18 @@ pub(crate) fn context(
             | (JavaScript | TypeScript | Tsx, "string" | "template_string")
             | (Css | Scss, "string_value")
             | (Go, "interpreted_string_literal" | "raw_string_literal")
-                if inside && n.is_named() =>
-            {
-                Some(Context::String)
-            }
+            | (Html, "quoted_attribute_value")
+            | (
+                Xml,
+                "AttValue" | "EntityValue" | "PubidLiteral" | "SystemLiteral" | "PseudoAttValue",
+            ) if inside && n.is_named() => Some(Context::String),
             (JavaScript | TypeScript | Tsx, "template_substitution") if inside => {
                 Some(Context::Code)
             }
             (Rust, "char_literal") | (Go, "rune_literal") if inside => Some(Context::Char),
-            (Rust, "block_comment") if inside => Some(Context::BlockComment),
+            (Rust, "block_comment") | (Html, "comment") | (Xml, "Comment") if inside => {
+                Some(Context::BlockComment)
+            }
             (Rust, "line_comment") if in_line() => Some(Context::LineComment(marker(n))),
             (Css | Scss, "js_comment") if in_line() => Some(Context::LineComment("//")),
             (
@@ -249,7 +259,9 @@ pub(crate) fn comment_unclosed(
     snapshot: &Snapshot,
     start: usize,
 ) -> bool {
-    if snapshot.text(start..snapshot.clip(start + 2)) != "/*" {
+    if language.tokens().block_comment != Some(("/*", "*/"))
+        || snapshot.text(start..snapshot.clip(start + 2)) != "/*"
+    {
         return false;
     }
     match tree.root_node().descendant_for_byte_range(start, start + 2) {
@@ -657,9 +669,9 @@ pub(crate) fn bracket_indent(
     }
 }
 
-/// For a new line at `offset` after the `:` of a `case` clause, or in the children of a JSX element: the start of
-/// the clause or of the open tag of the element. The new line goes one unit deeper than its line. If it starts with
-/// the closing tag of the element (`true`), it goes to the level of the open tag.
+/// For a new line at `offset` after the `:` of a `case` clause, or in the children of an element of JSX, HTML or XML:
+/// the start of the clause or of the open tag of the element. The new line goes one unit deeper than its line. If it
+/// starts with the closing tag of the element (`true`), it goes to the level of the open tag.
 fn clause(
     language: Language,
     tree: &Tree,
@@ -676,7 +688,7 @@ fn clause(
             "type_case",
             "communication_case",
         ],
-        _ => return None,
+        _ => &[],
     };
     let path = select::path(tree, &(offset.saturating_sub(1)..offset));
     let case = path.iter().rev().find(|node| {
@@ -686,9 +698,8 @@ fn clause(
                 .any(|child| child.kind() == ":" && child.end_byte() <= offset)
     });
     let case = case.map(|case| (case.start_byte(), false));
-    let tag = matches!(language, JavaScript | Tsx)
-        .then(|| tags::open_tag(&path, offset))
-        .flatten()
+    let tag = tags::dialect(language)
+        .and_then(|dialect| tags::open_tag(&path, offset, snapshot, dialect))
         .map(|(open, _)| {
             let next = (snapshot.chunks(offset..snapshot.len()))
                 .flat_map(str::chars)
