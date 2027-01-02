@@ -100,7 +100,7 @@ The owner asked for it on 2026-12-28. The person sees what they changed since th
 | 2 | Beside the line numbers, a mark shows each added line, each changed line and each place where lines were deleted. The marks follow each edit, also before a save | the same |
 | 3 | A click on a mark shows the old text and can put it back | after 1 and 2 (proposal of the lead) |
 
-The owner sees a picture of it before the interface is built. Two questions are open with the owner: the colours of the names, and if a name follows unsaved text. Two facts from the measurements: paths under `.git` count toward the limit of 1,000 of the watcher, so a large checkout reads all again (the first step repairs it); and a reload of a file of 200,000 lines waits 1 s if each line changed (`text::diff`, not urgent).
+The owner accepted the picture on 2027-01-02: the colours of the names, and that a name follows unsaved text. Two facts from the measurements: paths under `.git` count toward the limit of 1,000 of the watcher, so a large checkout reads all again (the first step repairs it); and a reload of a file of 200,000 lines waits 1 s if each line changed (`text::diff`, not urgent).
 
 It comes before the interface of step 5. The comparison is with the last commit, as in JetBrains. The colours are those of One Dark Pro. Commit, branches and history stay in stage 3.
 

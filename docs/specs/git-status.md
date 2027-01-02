@@ -2,7 +2,7 @@
 
 Row "Git status" of the [roadmap](../ROADMAP.md). File names show which files differ from the last commit. Marks beside the line numbers show which lines are added, changed and deleted. The marks follow the text in the editor also before a save.
 
-State: accepted, not built. The lead accepted the ten proposals on 2026-12-29. The two questions at the end are open with the owner; until an answer comes, the proposals of this file count.
+State: accepted, not built. The lead accepted the ten proposals on 2026-12-29. The owner saw the picture and accepted the look on 2027-01-02.
 
 Marks: **Proposal**: our decision, not a fact of another product. **Later**: not in this row. Codes in square brackets point to "Sources". [M] is our measurement on 2026-12-28 and 2026-12-29 on an M2 Pro, with scratch programs outside this repository. During some runs other builds loaded the computer (load average 40 to 48), so we give ranges and the lowest of three runs.
 
@@ -30,7 +30,7 @@ These came from the owner and the lead with the brief.
 
 ## 2. What the person sees (proposal)
 
-The owner sees a picture of this section before the interface is built. The picture is not in the repository.
+The owner accepted a picture of this section on 2027-01-02. The picture is not in the repository.
 
 ### 2.1 File names
 
@@ -353,10 +353,12 @@ Then open `/tmp/gs` in Verstack.
 9. Lines compare without a final CR; no marks above 500,000 lines or 32 MB, for new files and for files that are not text.
 10. The cases of section 7, and a new crate `verstack-git`.
 
-## Questions for the owner
+## Decisions of the owner
 
-1. **Which colours for names?** One Dark Pro sets only the ignored colour. We took the VS Code defaults that a One Dark Pro user sees: `#e2c08d`, `#73c991`, `#e4676b`. The other choice is the palette of One Dark Pro itself: `#e5c07b`, `#98c379`, `#e06c75`. These are also the colours of types, strings and errors in the code.
-2. **Does the name colour follow unsaved text?** We propose yes, as the marks do. The other choice: the colour follows the disk, and only the dot tells about unsaved text.
+On 2027-01-02 the owner accepted the picture, and with it:
+
+1. **The colours of names** are the defaults of VS Code that a One Dark Pro user sees: `#e2c08d`, `#73c991`, `#e4676b`. The palette of One Dark Pro itself was the other choice; the code uses it for types, strings and errors.
+2. **The name follows unsaved text**, as the marks do. The dot tells that the file is not saved.
 
 ## Not found
 
