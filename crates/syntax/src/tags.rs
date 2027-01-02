@@ -145,8 +145,8 @@ const VOID: [&str; 13] = [
     "wbr",
 ];
 
-/// The elements of HTML whose end the standard allows to leave out. In the count after the caret, a closing tag
-/// closes such elements above the element that it closes.
+/// The elements of HTML whose end the standard allows to leave out. The count after the caret closes such an element
+/// at the next one of its name at its level, or at the end of its parent.
 const OPTIONAL_END: [&str; 19] = [
     "html", "head", "body", "li", "dt", "dd", "p", "rt", "rp", "optgroup", "option", "colgroup",
     "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
@@ -429,7 +429,12 @@ fn is_new(
     let optional = |tag: &[u8]| dialect == Html && is_one_of(&OPTIONAL_END, tag);
     loop {
         match reader.item()? {
-            Item::Open(tag) => open.push(tag),
+            Item::Open(tag) => {
+                if optional(tag) && open.last().is_some_and(|last| dialect.same(last, tag)) {
+                    open.pop();
+                }
+                open.push(tag);
+            }
             Item::SelfClosing => {}
             Item::Close(close) => {
                 while let Some(last) = open.last()
